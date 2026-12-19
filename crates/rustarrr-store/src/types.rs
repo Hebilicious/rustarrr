@@ -1,0 +1,199 @@
+use std::path::PathBuf;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use rustarrr_domain::{DownloadState, MediaKind, RuleScore, Title};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreEndpoint {
+    Memory,
+    SurrealKv(PathBuf),
+    WebSocket(String),
+    Url(String),
+}
+
+impl StoreEndpoint {
+    pub(crate) fn to_connect_uri(&self) -> String {
+        match self {
+            Self::Memory => "mem://".to_owned(),
+            Self::SurrealKv(path) => format!("surrealkv://{}", path.display()),
+            Self::WebSocket(url) | Self::Url(url) => url.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreConfig {
+    pub endpoint: StoreEndpoint,
+    pub namespace: String,
+    pub database: String,
+}
+
+impl StoreConfig {
+    pub fn memory() -> Self {
+        Self {
+            endpoint: StoreEndpoint::Memory,
+            namespace: "rustarrr".to_owned(),
+            database: "main".to_owned(),
+        }
+    }
+
+    pub fn surrealkv(path: impl Into<PathBuf>) -> Self {
+        Self {
+            endpoint: StoreEndpoint::SurrealKv(path.into()),
+            namespace: "rustarrr".to_owned(),
+            database: "main".to_owned(),
+        }
+    }
+
+    pub fn websocket(url: impl Into<String>) -> Self {
+        Self {
+            endpoint: StoreEndpoint::WebSocket(url.into()),
+            namespace: "rustarrr".to_owned(),
+            database: "main".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRecord {
+    pub seq: u64,
+    pub event_type: String,
+    pub entity_id: Option<String>,
+    pub payload: JsonValue,
+    pub occurred_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexerRecord {
+    pub id: String,
+    pub name: String,
+    pub definition: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub settings: JsonValue,
+    pub backoff_until: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub kind: MediaKind,
+    pub cutoff_score: i32,
+    pub upgrade_allowed: bool,
+    pub required_subtitle_languages: Vec<String>,
+    pub config: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulePackRecord {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    pub rego_source: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "_tag", rename_all = "snake_case")]
+pub enum MediaTarget {
+    Title { id: String },
+    Episode { id: String },
+}
+
+impl MediaTarget {
+    pub(crate) fn table(&self) -> &'static str {
+        match self {
+            Self::Title { .. } => "title",
+            Self::Episode { .. } => "episode",
+        }
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Title { id } | Self::Episode { id } => id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseEvaluationSummary {
+    pub release_id: String,
+    pub release_title: String,
+    pub indexer_id: String,
+    pub accepted: bool,
+    pub score: i32,
+    pub matched_rules: Vec<RuleScore>,
+    pub rejections: Vec<String>,
+    pub grabbed: bool,
+    pub download_id: Option<String>,
+    pub download_state: Option<DownloadState>,
+    pub media_file_id: Option<String>,
+    pub media_file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrabProvenance {
+    pub target: MediaTarget,
+    pub winner: Option<ReleaseEvaluationSummary>,
+    pub candidates: Vec<ReleaseEvaluationSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingSubtitleTarget {
+    pub title_id: String,
+    pub title_name: String,
+    pub episode_id: String,
+    pub season_number: u32,
+    pub episode_number: u32,
+    pub air_date: NaiveDate,
+    pub media_file_id: String,
+    pub media_file_path: String,
+    pub required_languages: Vec<String>,
+    pub verified_languages: Vec<String>,
+    pub missing_languages: Vec<String>,
+    pub unverified_languages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RecordRef {
+    pub table: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "_tag", rename_all = "snake_case")]
+pub enum DeleteScope {
+    Title { id: String },
+    Episode { id: String },
+    MediaFile { id: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteTargets {
+    pub db_records: Vec<RecordRef>,
+    pub file_paths: Vec<String>,
+    pub jellyfin_item_ids: Vec<String>,
+    pub active_download_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadStateUpdate {
+    pub state: DownloadState,
+    pub progress_bps: u16,
+    pub downloaded_bytes: u64,
+    pub output_path: Option<String>,
+    pub error: Option<String>,
+    pub event_type: String,
+    pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TitleSearchHit {
+    pub title: Title,
+    pub score: f64,
+}
