@@ -1569,3 +1569,106 @@ fn store_credentials_redacts_secrets_in_debug() {
     assert!(rendered_token.contains("[REDACTED]"));
     assert!(!rendered_token.contains("jwt-secret-token"));
 }
+
+#[tokio::test]
+async fn cross_target_import_rejected_and_regrab_replaces_stale_release_edge() {
+    let store = Store::connect_memory().await.unwrap();
+    let t_a = sample_title("t_guard_a", MediaKind::Movie, "Guard Film A", &[], None);
+    let t_b = sample_title("t_guard_b", MediaKind::Movie, "Guard Film B", &[], None);
+    store.upsert_title(&t_a).await.unwrap();
+    store.upsert_title(&t_b).await.unwrap();
+    let target_a = MediaTarget::Title {
+        id: "t_guard_a".to_owned(),
+    };
+    let target_b = MediaTarget::Title {
+        id: "t_guard_b".to_owned(),
+    };
+
+    let rel_1 = IndexerRelease {
+        guid: "guard-rel-1".to_owned(),
+        indexer_id: "idx_nyaa".to_owned(),
+        title: "Guard.Film.A.2026.1080p".to_owned(),
+        download_url: None,
+        magnet_uri: None,
+        info_hash: Some("hash1".to_owned()),
+        size_bytes: Some(1_000),
+        seeders: Some(10),
+        leechers: Some(1),
+        published_at: None,
+        categories: vec![2000],
+    };
+    let rel_2 = IndexerRelease {
+        guid: "guard-rel-2".to_owned(),
+        title: "Guard.Film.A.2026.2160p".to_owned(),
+        info_hash: Some("hash2".to_owned()),
+        ..rel_1.clone()
+    };
+    let accept = PolicyDecision {
+        accepted: true,
+        total_score: 100,
+        matched_rules: vec![],
+        rejections: vec![],
+    };
+    store
+        .record_release_evaluation("rel_guard_1", &rel_1, None, &target_a, &accept)
+        .await
+        .unwrap();
+    store
+        .record_release_evaluation("rel_guard_2", &rel_2, None, &target_a, &accept)
+        .await
+        .unwrap();
+
+    let dl = DownloadItem {
+        id: "dl_guard".to_owned(),
+        protocol: DownloadProtocol::BitTorrent,
+        name: "Guard.Film.A".to_owned(),
+        state: DownloadState::Downloading,
+        progress_bps: 5_000,
+        total_bytes: 1_000,
+        downloaded_bytes: 500,
+        output_path: Some("/staging/guard.mkv".to_owned()),
+        error: None,
+    };
+    store
+        .grab_release_atomic("rel_guard_1", &target_a, &dl, json!({}))
+        .await
+        .unwrap();
+
+    let mf_wrong = MediaFile {
+        id: "mf_wrong_target".to_owned(),
+        path: "/media/movies/Guard Film B.mkv".to_owned(),
+        size_bytes: 1_000,
+        crc32: None,
+        jellyfin_item_id: None,
+        probe: sample_probe(),
+        imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 0, 0, 0).unwrap(),
+    };
+    let cross_err = store
+        .import_media_file_atomic(&target_b, Some("dl_guard"), &mf_wrong, &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(cross_err, StoreError::Database(_)));
+
+    store
+        .grab_release_atomic("rel_guard_2", &target_a, &dl, json!({}))
+        .await
+        .unwrap();
+
+    let prov = store.grab_provenance(&target_a).await.unwrap();
+    let r1 = prov
+        .candidates
+        .iter()
+        .find(|c| c.release_id == "rel_guard_1")
+        .expect("rel_guard_1 candidate");
+    assert!(r1.attempts.is_empty());
+
+    let r2 = prov
+        .candidates
+        .iter()
+        .find(|c| c.release_id == "rel_guard_2")
+        .expect("rel_guard_2 candidate");
+    assert_eq!(r2.attempts.len(), 1);
+    assert_eq!(r2.attempts[0].download_id, "dl_guard");
+
+    store.shutdown().await.unwrap();
+}
