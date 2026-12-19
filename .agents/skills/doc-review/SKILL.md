@@ -1,15 +1,14 @@
 ---
 name: doc-review
-description: "Review Documentation work before its human QA handoff: skills, `AGENTS.md`, `CLAUDE.md`, PRDs, READMEs, and comments. Use at `$implement`'s Doc-review state."
+description: "Review Documentation work before it merges to `main`: skills, `AGENTS.md`, `CLAUDE.md`, PRDs, READMEs, and comments. Use at `$implement`'s Doc-review state."
 ---
 
 # Doc review
 
-One reviewer, one lane, before the human sees the change.
+One cross-provider reviewer, one lane, before the documentation merges to `main`.
 
-1. **Pin the change.** The base is the merge base with `main`, or the head of the
-   previous handoff after QA feedback. The change set is `git diff <base>` and
-   `git ls-files --others --exclude-standard`.
+1. **Pin the change.** The base is the merge base with `main`. The change set is
+   `git diff <base>` and `git ls-files --others --exclude-standard`.
 2. **Dispatch one reviewer**, read-only, following the cross-model selection,
    dispatch, and re-review continuation rules in
    [`$code-review`'s dispatch](../code-review/references/review.md#2-dispatch-one-reviewer)

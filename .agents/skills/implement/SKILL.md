@@ -45,33 +45,26 @@ Sustained work on one metric is [`$hillclimb`](../hillclimb/SKILL.md).
 | `Working`     | Documentation work is inspected and format-clean                           | `Doc-review`  |
 | `Working`     | work that reconciliation exposed is complete                               | `Reconciling` |
 | `Doc-review`  | real findings remain                                                       | `Working`     |
-| `Doc-review`  | clear                                                                      | `Awaiting-QA` |
+| `Doc-review`  | clear                                                                      | `Reconciling` |
 | `Review`      | Act-on findings remain                                                     | `Working`     |
-| `Review`      | clear                                                                      | `Awaiting-QA` |
-| `Awaiting-QA` | QA reports a defect                                                        | `Working`     |
-| `Awaiting-QA` | the owner accepts                                                          | `Reconciling` |
+| `Review`      | clear                                                                      | `Reconciling` |
 | `Reconciling` | `origin/main` is an ancestor of `HEAD`                                   | `Integrating` |
 | `Reconciling` | reconciliation exposes work that is still incomplete                       | `Working`     |
 | `Integrating` | `$integrate` merged the pull request and cleaned up                        | terminal      |
 | `Integrating` | one of its steps fails                                                     | the state that step names |
 
-A **human surface** is anything a user sees or runs (web app, TV UI, CLI,
-MCP server). Data, docs, and test-only changes have none: hand off the PR and
-Review, and still wait for acceptance.
+**Orchestrator-owned delivery.** `rustarrr` has no human PR review or
+`Awaiting-QA` wait gate. The orchestrator owns delivery and outcomes end-to-end:
+verify every change on its real surface, clear cross-provider `$code-review`
+(or `$doc-review`) and `$razor`, open the PR, and advance directly through
+`Reconciling` and `$integrate` to `main`.
 
-**Acceptance** is only the owner's response to an `Awaiting-QA` handoff of
-finished work ("looks good", "ship it", "merge it"). Requests, plan approvals,
-or prior instructions are never acceptance. Only an explicit instruction in the
-owner's current message to merge without review waives remaining gates.
+A **found fix** (out-of-scope bug fixed on its own branch) goes through
+`Review`, `Reconciling`, and `$integrate` on its own branch. For shipped code,
+commit its proof before the fix and leave the proof unchanged after. If work
+depends on a found fix, integrate the found fix first.
 
-A **found fix** (out-of-scope bug fixed on its own branch) goes through `Review`
-and `Awaiting-QA`. For shipped code, commit its proof before the fix and leave
-the proof unchanged after. If accepted work depends on a found fix, say so in
-both handoffs and integrate the fix first once accepted.
-
-After acceptance, run to a terminal state unsupervised and report once
-([`$integrate`'s Reporting rule](../integrate/SKILL.md#reporting)). Every branch
-reaches `main` through a pull request and `$integrate`.
+Every branch reaches `main` through a pull request and `$integrate`.
 
 ## Problems a task finds
 
@@ -122,30 +115,16 @@ checks pass. State what code or tests do only after reading and running them.
 
 ## Review
 
-Run `$code-review` before every human handoff, including after QA feedback. Fix
+Run cross-provider `$code-review` before opening and integrating the PR. Fix
 Act-on findings in `Working`. Once clear, run [`$razor`](../razor/SKILL.md) over
-the whole change set, then push and open or update the PR
-([Pull requests](references/pull-request.md)).
+the whole change set, push and open or update the PR
+([Pull requests](references/pull-request.md)), and advance directly to
+`Reconciling`.
 
 ## Doc-review
 
-Run `$doc-review` before every human handoff of Documentation work, including
-after QA feedback. Fix real findings in `Working`, then push and open or update
-the PR.
-
-## Awaiting-QA
-
-Produce the handoff before asking for QA:
-
-1. For a browser surface, keep the worktree's dev server running on an unused
-   port and save its PID.
-2. Include branch, worktree, completed issues, clickable PR URL, and dev-server
-   URL when applicable.
-3. State in plain words what changed and what the evidence showed. Settle visual
-   and behavioral checks yourself; ask the owner only for product calls, showing
-   each option's effect.
-
-Wait for the owner; never advance to `Reconciling` on your own.
+Run cross-provider `$doc-review` on Documentation work. Fix real findings in
+`Working`, push and open or update the PR, and advance directly to `Reconciling`.
 
 ## Reconciling
 
@@ -162,7 +141,7 @@ Bring the task up to date with `main`:
 
 Run focused verification only for inputs changed by reconciliation. If
 reconciliation exposes unfinished work, return to `Working` and re-enter
-`Reconciling` (do not restart `Review` or QA).
+`Reconciling` (do not restart `Review`).
 
 ## Integrating
 
@@ -182,7 +161,8 @@ the [Release-fix playbook](playbooks/release-fix.md).
   code.
 - **Documentation:** prose nothing runs (skills, `AGENTS.md`, `CLAUDE.md`,
   PRDs, READMEs, comments). Inspect diff, format if a
-  formatter exists, run `$doc-review` instead of `Review`, open PR and hand off
-  for QA, then reconcile and integrate via `$integrate` (skips verify).
+  formatter exists, run `$doc-review` instead of `Review`, open PR, then
+  reconcile and integrate via `$integrate` (skips verify).
 - **Stack:** Implementation for multi-PR work ([Stack playbook](playbooks/stack.md)).
-  `Review` and QA run once on the whole stack at the top branch.
+  `Review` runs once on the whole stack at the top branch, then `$integrate`
+  lands the linked stack.
