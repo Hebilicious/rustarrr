@@ -1174,15 +1174,61 @@ fn publish_staged_files(staged: &[(std::path::PathBuf, String)]) -> Result<(), O
         temp_paths.push(tmp_path);
     }
 
+    let mut backups: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> =
+        Vec::with_capacity(staged.len());
+    for (path, _) in staged {
+        if path.exists() {
+            let bak_path = path.with_extension("json.bak");
+            if let Err(source) = std::fs::copy(path, &bak_path) {
+                for tmp in &temp_paths {
+                    let _ = std::fs::remove_file(tmp);
+                }
+                for (_, bak) in &backups {
+                    if let Some(b) = bak {
+                        let _ = std::fs::remove_file(b);
+                    }
+                }
+                return Err(OracleError::IoWrite {
+                    path: bak_path,
+                    source,
+                });
+            }
+            backups.push((path.clone(), Some(bak_path)));
+        } else {
+            backups.push((path.clone(), None));
+        }
+    }
+
     for (idx, (path, _)) in staged.iter().enumerate() {
         if let Err(source) = std::fs::rename(&temp_paths[idx], path) {
             for remaining in &temp_paths[idx..] {
                 let _ = std::fs::remove_file(remaining);
             }
+            for (published_path, bak) in &backups[..idx] {
+                match bak {
+                    Some(bak_path) => {
+                        let _ = std::fs::rename(bak_path, published_path);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(published_path);
+                    }
+                }
+            }
+            for (_, bak) in &backups[idx..] {
+                if let Some(bak_path) = bak {
+                    let _ = std::fs::remove_file(bak_path);
+                }
+            }
             return Err(OracleError::IoWrite {
                 path: path.clone(),
                 source,
             });
+        }
+    }
+
+    for (_, bak) in backups {
+        if let Some(bak_path) = bak {
+            let _ = std::fs::remove_file(bak_path);
         }
     }
     Ok(())
