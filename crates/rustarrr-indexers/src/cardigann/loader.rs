@@ -1,16 +1,19 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reqwest::Method;
 use rustarrr_domain::ExtensionError;
 
 use crate::cardigann::schema::CardigannDefinition;
-use crate::http::HttpClient;
+use crate::http::{HttpClient, redact_url};
 
 pub const DEFAULT_V12_BASE_URL: &str =
     "https://raw.githubusercontent.com/Prowlarr/Indexers/master/definitions/v12";
 pub const DEFAULT_V11_BASE_URL: &str =
     "https://raw.githubusercontent.com/Prowlarr/Indexers/master/definitions/v11";
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub struct DefinitionLoader {
@@ -52,12 +55,16 @@ impl DefinitionLoader {
         if let Some(dir) = &self.cache_dir {
             let cached_path = dir.join(format!("{clean_id}.yml"));
             if cached_path.exists() {
-                let yaml = tokio::fs::read_to_string(&cached_path).await.map_err(|e| {
-                    ExtensionError::Internal {
-                        message: format!("failed reading cached definition {clean_id}: {e}"),
+                match tokio::fs::read_to_string(&cached_path)
+                    .await
+                    .ok()
+                    .and_then(|yaml| CardigannDefinition::from_yaml_str(&yaml).ok())
+                {
+                    Some(def) => return Ok(def),
+                    None => {
+                        let _ = tokio::fs::remove_file(&cached_path).await;
                     }
-                })?;
-                return CardigannDefinition::from_yaml_str(&yaml);
+                }
             }
         }
 
@@ -65,9 +72,7 @@ impl DefinitionLoader {
         let def = CardigannDefinition::from_yaml_str(&yaml)?;
 
         if let Some(dir) = &self.cache_dir {
-            let _ = tokio::fs::create_dir_all(dir).await;
-            let cached_path = dir.join(format!("{clean_id}.yml"));
-            let _ = tokio::fs::write(&cached_path, &yaml).await;
+            write_cache_atomic(dir, &clean_id, &yaml).await?;
         }
 
         Ok(def)
@@ -84,18 +89,21 @@ impl DefinitionLoader {
         let mut last_err = None;
         for base in &self.base_urls {
             let url = format!("{base}/{clean_id}.yml");
+            let safe_url = redact_url(&url);
             match self.http.request(Method::GET, &url, None, None, true).await {
                 Ok(resp) if (200..=299).contains(&resp.status) => {
                     return Ok(resp.body);
                 }
                 Ok(resp) if resp.status == 404 => {
                     last_err = Some(ExtensionError::NotFound {
-                        message: format!("cardigann definition '{clean_id}' not found at {url}"),
+                        message: format!(
+                            "cardigann definition '{clean_id}' not found at {safe_url}"
+                        ),
                     });
                 }
                 Ok(resp) => {
                     last_err = Some(ExtensionError::Unavailable {
-                        message: format!("HTTP {} fetching definition {url}", resp.status),
+                        message: format!("HTTP {} fetching definition {safe_url}", resp.status),
                     });
                 }
                 Err(e) => {
@@ -107,6 +115,31 @@ impl DefinitionLoader {
             message: format!("no registry base_urls configured for '{clean_id}'"),
         }))
     }
+}
+
+async fn write_cache_atomic(dir: &Path, clean_id: &str, yaml: &str) -> Result<(), ExtensionError> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| ExtensionError::Internal {
+            message: format!("failed creating definition cache dir: {e}"),
+        })?;
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".{clean_id}.yml.tmp.{}.{seq}", std::process::id()));
+    let final_path = dir.join(format!("{clean_id}.yml"));
+
+    if let Err(e) = tokio::fs::write(&tmp_path, yaml).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(ExtensionError::Internal {
+            message: format!("failed writing temp definition cache file: {e}"),
+        });
+    }
+    if let Err(e) = tokio::fs::rename(&tmp_path, &final_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(ExtensionError::Internal {
+            message: format!("failed committing definition cache file: {e}"),
+        });
+    }
+    Ok(())
 }
 
 fn sanitize_id(id: &str) -> Result<String, ExtensionError> {

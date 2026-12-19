@@ -5,10 +5,10 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::future::join_all;
 use rustarrr_domain::{ExtensionError, HealthIssue, Indexer, IndexerQuery, IndexerRelease};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::backoff::{
-    BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, FailureKind, GateDecision,
+    AttemptGate, BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, FailureKind,
     classify_error,
 };
 
@@ -90,13 +90,61 @@ pub struct FeedSyncReport {
     pub from_cache: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum FeedSyncState {
-    Empty,
-    Synced {
+    Idle,
+    InFlight {
+        rx: watch::Receiver<Option<FeedSyncReport>>,
+    },
+    Fresh {
         synced_at: DateTime<Utc>,
         releases: Vec<IndexerRelease>,
     },
+}
+
+struct InFlightFeedGuard<'a> {
+    state: &'a Mutex<FeedSyncState>,
+    completed: bool,
+}
+
+impl Drop for InFlightFeedGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Ok(mut guard) = self.state.lock()
+            && matches!(*guard, FeedSyncState::InFlight { .. })
+        {
+            *guard = FeedSyncState::Idle;
+        }
+    }
+}
+
+struct ProbeGuard {
+    backoff: Arc<Mutex<BackoffMachine>>,
+    attempt_id: u64,
+    is_probe: bool,
+    settled: bool,
+}
+
+impl ProbeGuard {
+    fn disarm(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        if self.is_probe
+            && !self.settled
+            && let Ok(mut guard) = self.backoff.lock()
+        {
+            guard.apply(
+                BackoffEvent::ProbeCancelled {
+                    attempt_id: self.attempt_id,
+                },
+                Utc::now(),
+            );
+        }
+    }
 }
 
 struct ManagedIndexer {
@@ -111,7 +159,7 @@ pub struct IndexerManager {
     default_timeout: Duration,
     feed_sync_interval: ChronoDuration,
     clock: Arc<dyn Clock>,
-    feed_cache: Mutex<FeedSyncState>,
+    feed_state: Mutex<FeedSyncState>,
 }
 
 impl IndexerManager {
@@ -136,7 +184,7 @@ impl IndexerManager {
             default_timeout,
             feed_sync_interval,
             clock,
-            feed_cache: Mutex::new(FeedSyncState::Empty),
+            feed_state: Mutex::new(FeedSyncState::Idle),
         }
     }
 
@@ -211,26 +259,92 @@ impl IndexerManager {
     }
 
     pub async fn sync_feed(&self) -> FeedSyncReport {
-        let now = self.clock.now();
-        if let Ok(guard) = self.feed_cache.lock()
-            && let FeedSyncState::Synced {
-                synced_at,
-                releases,
-            } = &*guard
-            && now.signed_duration_since(*synced_at) < self.feed_sync_interval
-        {
-            return FeedSyncReport {
-                releases: releases.clone(),
-                outcomes: Vec::new(),
-                synced_at: *synced_at,
-                from_cache: true,
+        loop {
+            let action = {
+                let now = self.clock.now();
+                let mut guard = self.feed_state.lock().expect("feed_state lock poisoned");
+                match &*guard {
+                    FeedSyncState::Fresh {
+                        synced_at,
+                        releases,
+                    } if now.signed_duration_since(*synced_at) < self.feed_sync_interval => {
+                        FeedSyncAction::ReturnCached(FeedSyncReport {
+                            releases: releases.clone(),
+                            outcomes: Vec::new(),
+                            synced_at: *synced_at,
+                            from_cache: true,
+                        })
+                    }
+                    FeedSyncState::InFlight { rx } => FeedSyncAction::WaitInFlight(rx.clone()),
+                    FeedSyncState::Idle | FeedSyncState::Fresh { .. } => {
+                        let (tx, rx) = watch::channel(None);
+                        *guard = FeedSyncState::InFlight { rx };
+                        FeedSyncAction::Lead(tx)
+                    }
+                }
             };
-        }
 
-        self.force_sync_feed().await
+            match action {
+                FeedSyncAction::ReturnCached(report) => return report,
+                FeedSyncAction::WaitInFlight(mut rx) => {
+                    if rx.wait_for(|opt| opt.is_some()).await.is_ok()
+                        && let Some(mut report) = rx.borrow().clone()
+                    {
+                        report.from_cache = true;
+                        return report;
+                    }
+                }
+                FeedSyncAction::Lead(tx) => {
+                    return self.execute_feed_leader(tx).await;
+                }
+            }
+        }
     }
 
     pub async fn force_sync_feed(&self) -> FeedSyncReport {
+        let tx = {
+            let mut guard = self.feed_state.lock().expect("feed_state lock poisoned");
+            let (tx, rx) = watch::channel(None);
+            *guard = FeedSyncState::InFlight { rx };
+            tx
+        };
+        self.execute_feed_leader(tx).await
+    }
+
+    pub async fn run_feed_sync_loop(
+        self: Arc<Self>,
+        interval: Duration,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        let mut ticker = tokio::time::interval(interval.max(Duration::from_millis(1)));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                    let _ = self.sync_feed().await;
+                }
+            }
+        }
+    }
+
+    async fn execute_feed_leader(
+        &self,
+        tx: watch::Sender<Option<FeedSyncReport>>,
+    ) -> FeedSyncReport {
+        let mut in_flight_guard = InFlightFeedGuard {
+            state: &self.feed_state,
+            completed: false,
+        };
+
         let now = self.clock.now();
         let futures = self.indexers.iter().map(|entry| {
             let indexer = Arc::clone(&entry.indexer);
@@ -244,20 +358,29 @@ impl IndexerManager {
         let releases = collect_and_dedup(&outcomes);
         let synced_at = self.clock.now();
 
-        if let Ok(mut guard) = self.feed_cache.lock() {
-            *guard = FeedSyncState::Synced {
-                synced_at,
-                releases: releases.clone(),
-            };
-        }
-
-        FeedSyncReport {
-            releases,
+        let report = FeedSyncReport {
+            releases: releases.clone(),
             outcomes,
             synced_at,
             from_cache: false,
+        };
+
+        if let Ok(mut guard) = self.feed_state.lock() {
+            *guard = FeedSyncState::Fresh {
+                synced_at,
+                releases,
+            };
         }
+        in_flight_guard.completed = true;
+        let _ = tx.send(Some(report.clone()));
+        report
     }
+}
+
+enum FeedSyncAction {
+    ReturnCached(FeedSyncReport),
+    WaitInFlight(watch::Receiver<Option<FeedSyncReport>>),
+    Lead(watch::Sender<Option<FeedSyncReport>>),
 }
 
 async fn run_one_search(
@@ -269,18 +392,35 @@ async fn run_one_search(
     query: &IndexerQuery,
 ) -> IndexerOutcome {
     let indexer_id = indexer.id().to_owned();
-    if let Ok(guard) = backoff.lock()
-        && let GateDecision::Blocked { retry_after, cause } = guard.gate(now)
-    {
-        return IndexerOutcome::BackedOff {
-            indexer_id,
-            cause,
-            retry_after,
-        };
-    }
+    let (attempt_id, is_probe) = match reserve_attempt(&backoff, now) {
+        Ok(reserved) => reserved,
+        Err((retry_after, cause)) => {
+            return IndexerOutcome::BackedOff {
+                indexer_id,
+                cause,
+                retry_after,
+            };
+        }
+    };
+
+    let mut guard = ProbeGuard {
+        backoff: Arc::clone(&backoff),
+        attempt_id,
+        is_probe,
+        settled: false,
+    };
 
     let result = tokio::time::timeout(timeout, indexer.search(query)).await;
-    settle_outcome(&indexer_id, &backoff, clock.now(), timeout, result)
+    let outcome = settle_outcome(
+        &indexer_id,
+        &backoff,
+        attempt_id,
+        clock.now(),
+        timeout,
+        result,
+    );
+    guard.disarm();
+    outcome
 }
 
 async fn run_one_feed(
@@ -291,31 +431,70 @@ async fn run_one_feed(
     now: DateTime<Utc>,
 ) -> IndexerOutcome {
     let indexer_id = indexer.id().to_owned();
-    if let Ok(guard) = backoff.lock()
-        && let GateDecision::Blocked { retry_after, cause } = guard.gate(now)
-    {
-        return IndexerOutcome::BackedOff {
-            indexer_id,
-            cause,
-            retry_after,
-        };
-    }
+    let (attempt_id, is_probe) = match reserve_attempt(&backoff, now) {
+        Ok(reserved) => reserved,
+        Err((retry_after, cause)) => {
+            return IndexerOutcome::BackedOff {
+                indexer_id,
+                cause,
+                retry_after,
+            };
+        }
+    };
+
+    let mut guard = ProbeGuard {
+        backoff: Arc::clone(&backoff),
+        attempt_id,
+        is_probe,
+        settled: false,
+    };
 
     let result = tokio::time::timeout(timeout, indexer.feed()).await;
-    settle_outcome(&indexer_id, &backoff, clock.now(), timeout, result)
+    let outcome = settle_outcome(
+        &indexer_id,
+        &backoff,
+        attempt_id,
+        clock.now(),
+        timeout,
+        result,
+    );
+    guard.disarm();
+    outcome
+}
+
+fn reserve_attempt(
+    backoff: &Mutex<BackoffMachine>,
+    now: DateTime<Utc>,
+) -> Result<(u64, bool), (DateTime<Utc>, String)> {
+    let Ok(mut guard) = backoff.lock() else {
+        return Ok((0, false));
+    };
+    match guard.begin_attempt(now) {
+        AttemptGate::Allowed { attempt_id } => Ok((attempt_id, false)),
+        AttemptGate::ProbeReserved { attempt_id } => Ok((attempt_id, true)),
+        AttemptGate::Blocked { retry_after, cause }
+        | AttemptGate::ProbeInFlight { retry_after, cause } => Err((retry_after, cause)),
+    }
 }
 
 fn settle_outcome(
     indexer_id: &str,
     backoff: &Mutex<BackoffMachine>,
+    attempt_id: u64,
     now: DateTime<Utc>,
     timeout: Duration,
     result: Result<Result<Vec<IndexerRelease>, ExtensionError>, tokio::time::error::Elapsed>,
 ) -> IndexerOutcome {
+    let attempt_opt = (attempt_id > 0).then_some(attempt_id);
     match result {
         Ok(Ok(releases)) => {
             if let Ok(mut guard) = backoff.lock() {
-                guard.apply(BackoffEvent::Success, now);
+                guard.apply(
+                    BackoffEvent::Success {
+                        attempt_id: attempt_opt,
+                    },
+                    now,
+                );
             }
             IndexerOutcome::Succeeded {
                 indexer_id: indexer_id.to_owned(),
@@ -324,7 +503,14 @@ fn settle_outcome(
         }
         Ok(Err(err)) => {
             let (kind, cause, retry_after_secs) = classify_error(&err);
-            let retry_after = record_failure(backoff, cause.clone(), kind, retry_after_secs, now);
+            let retry_after = record_failure(
+                backoff,
+                attempt_opt,
+                cause.clone(),
+                kind,
+                retry_after_secs,
+                now,
+            );
             IndexerOutcome::Failed {
                 indexer_id: indexer_id.to_owned(),
                 cause,
@@ -333,8 +519,14 @@ fn settle_outcome(
         }
         Err(_) => {
             let cause = format!("indexer timed out after {}ms", timeout.as_millis());
-            let retry_after =
-                record_failure(backoff, cause.clone(), FailureKind::Timeout, None, now);
+            let retry_after = record_failure(
+                backoff,
+                attempt_opt,
+                cause.clone(),
+                FailureKind::Timeout,
+                None,
+                now,
+            );
             IndexerOutcome::Failed {
                 indexer_id: indexer_id.to_owned(),
                 cause,
@@ -346,6 +538,7 @@ fn settle_outcome(
 
 fn record_failure(
     backoff: &Mutex<BackoffMachine>,
+    attempt_id: Option<u64>,
     cause: String,
     kind: FailureKind,
     retry_after_secs: Option<u64>,
@@ -354,6 +547,7 @@ fn record_failure(
     let mut guard = backoff.lock().ok()?;
     let state = guard.apply(
         BackoffEvent::Failure {
+            attempt_id,
             cause,
             kind,
             retry_after_secs,
@@ -362,7 +556,8 @@ fn record_failure(
     );
     match state {
         BackoffState::Degraded { next_retry_at, .. }
-        | BackoffState::Tripped { next_retry_at, .. } => Some(*next_retry_at),
+        | BackoffState::Tripped { next_retry_at, .. }
+        | BackoffState::Probing { next_retry_at, .. } => Some(*next_retry_at),
         BackoffState::Healthy => None,
     }
 }

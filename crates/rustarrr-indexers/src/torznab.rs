@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::http::{
     HttpClient, HttpResponse, ResolvedDownload, check_http_status, extract_infohash_from_magnet,
-    is_magnet_uri, magnet_from_infohash, parse_flexible_date, parse_size_bytes,
+    is_magnet_uri, magnet_from_infohash, parse_flexible_date, parse_size_bytes, redact_url,
 };
 use crate::solver::{FlareSolverrClient, is_cloudflare_challenge};
 
@@ -99,7 +99,10 @@ impl TorznabIndexer {
     fn build_search_url(&self, query: Option<&IndexerQuery>) -> Result<String, ExtensionError> {
         let mut url =
             Url::parse(&self.config.base_url).map_err(|e| ExtensionError::InvalidInput {
-                message: format!("invalid torznab base_url '{}': {e}", self.config.base_url),
+                message: format!(
+                    "invalid torznab base_url '{}': {e}",
+                    redact_url(&self.config.base_url)
+                ),
             })?;
 
         {
@@ -171,7 +174,10 @@ impl TorznabIndexer {
     fn build_caps_url(&self) -> Result<String, ExtensionError> {
         let mut url =
             Url::parse(&self.config.base_url).map_err(|e| ExtensionError::InvalidInput {
-                message: format!("invalid torznab base_url '{}': {e}", self.config.base_url),
+                message: format!(
+                    "invalid torznab base_url '{}': {e}",
+                    redact_url(&self.config.base_url)
+                ),
             })?;
         {
             let mut pairs = url.query_pairs_mut();

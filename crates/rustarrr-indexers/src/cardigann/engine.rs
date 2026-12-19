@@ -18,7 +18,7 @@ use crate::cardigann::filters::apply_filters;
 use crate::cardigann::schema::{CardigannDefinition, LoginDef, SearchPath};
 use crate::cardigann::template::{TemplateContext, render_template};
 use crate::http::{
-    HttpClient, HttpResponse, check_http_status, is_magnet_uri, resolve_relative_url,
+    HttpClient, HttpResponse, check_http_status, is_magnet_uri, redact_url, resolve_relative_url,
 };
 use crate::solver::{FlareSolverrClient, is_cloudflare_challenge};
 
@@ -158,6 +158,13 @@ impl CardigannIndexer {
         Ok(cookie_header)
     }
 
+    async fn invalidate_login(&self) {
+        let mut guard = self.login_state.lock().await;
+        if matches!(*guard, LoginState::Authenticated { .. }) {
+            *guard = LoginState::LoggedOut;
+        }
+    }
+
     async fn perform_login(&self, login: &LoginDef) -> Result<Option<String>, ExtensionError> {
         let ctx = self.base_context(None);
         let method = login
@@ -210,8 +217,7 @@ impl CardigannIndexer {
                 let submit_url = resolve_relative_url(&self.sitelink, submit_path)?;
                 let headers = self.render_headers(&login.headers, &ctx, None)?;
                 let resp = self
-                    .http
-                    .post_form(&submit_url, headers.as_ref(), &form_fields)
+                    .send_form_request(&submit_url, headers.as_ref(), &form_fields)
                     .await?;
                 check_http_status(&resp, &self.definition.id)?;
                 check_login_errors(&self.definition.id, login, &resp.body, &ctx)?;
@@ -291,7 +297,7 @@ impl CardigannIndexer {
             }
 
             let resp = self
-                .fetch_search_path(search_path, &ctx, cookie_header.as_deref())
+                .fetch_search_path_with_reauth(search_path, &ctx, cookie_header.as_deref())
                 .await?;
 
             if let Some(no_res) = search_path
@@ -352,6 +358,61 @@ impl CardigannIndexer {
         Ok(all_releases)
     }
 
+    async fn fetch_search_path_with_reauth(
+        &self,
+        search_path: &SearchPath,
+        ctx: &TemplateContext,
+        cookie_header: Option<&str>,
+    ) -> Result<HttpResponse, ExtensionError> {
+        match self
+            .fetch_search_path(search_path, ctx, cookie_header)
+            .await
+        {
+            Ok(resp) if self.looks_like_login_redirect(&resp) => {
+                self.invalidate_login().await;
+                let fresh_cookie = self.ensure_logged_in().await?;
+                let retry_resp = self
+                    .fetch_search_path(search_path, ctx, fresh_cookie.as_deref())
+                    .await?;
+                if self.looks_like_login_redirect(&retry_resp) {
+                    return Err(ExtensionError::Unauthorized {
+                        message: format!(
+                            "session expired and re-authentication redirected to login for '{}'",
+                            self.definition.id
+                        ),
+                    });
+                }
+                Ok(retry_resp)
+            }
+            Ok(resp) => Ok(resp),
+            Err(ExtensionError::Unauthorized { .. }) if self.definition.login.is_some() => {
+                self.invalidate_login().await;
+                let fresh_cookie = self.ensure_logged_in().await?;
+                self.fetch_search_path(search_path, ctx, fresh_cookie.as_deref())
+                    .await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn looks_like_login_redirect(&self, resp: &HttpResponse) -> bool {
+        let Some(login_path) = self
+            .definition
+            .login
+            .as_ref()
+            .and_then(|l| l.path.as_deref())
+            .map(|p| p.trim_start_matches('/'))
+            .filter(|p| !p.is_empty())
+        else {
+            return false;
+        };
+        Url::parse(&resp.url).ok().is_some_and(|u| {
+            u.path()
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(login_path)
+        })
+    }
+
     async fn fetch_search_path(
         &self,
         search_path: &SearchPath,
@@ -398,13 +459,12 @@ impl CardigannIndexer {
                     .into_iter()
                     .filter(|(_, v)| self.definition.search.allow_empty_inputs || !v.is_empty())
                     .collect();
-                self.http
-                    .post_form(&full_url, headers.as_ref(), &form_pairs)
+                self.send_form_request(&full_url, headers.as_ref(), &form_pairs)
                     .await?
             }
         } else {
             let mut url = Url::parse(&full_url).map_err(|e| ExtensionError::InvalidInput {
-                message: format!("invalid search url '{full_url}': {e}"),
+                message: format!("invalid search url '{}': {e}", redact_url(&full_url)),
             })?;
             let raw_query = merged_inputs.shift_remove("$raw");
             let query_items: Vec<(String, String)> = merged_inputs
@@ -436,6 +496,26 @@ impl CardigannIndexer {
 
         check_http_status(&resp, &self.definition.id)?;
         Ok(resp)
+    }
+
+    async fn send_form_request(
+        &self,
+        url: &str,
+        headers: Option<&HeaderMap>,
+        form: &[(String, String)],
+    ) -> Result<HttpResponse, ExtensionError> {
+        match &self.solver {
+            Some(solver) => solver.post_form(url, headers, form).await,
+            None => {
+                let resp = self.http.post_form(url, headers, form).await?;
+                if is_cloudflare_challenge(resp.status, &resp.headers, &resp.body) {
+                    return Err(ExtensionError::Unavailable {
+                        message: "cloudflare challenge (no solver configured)".to_owned(),
+                    });
+                }
+                Ok(resp)
+            }
+        }
     }
 
     async fn send_request(

@@ -195,3 +195,36 @@ async fn torznab_maps_error_100_to_unauthorized() {
     let err = indexer.test().await.unwrap_err();
     assert!(matches!(err, ExtensionError::Unauthorized { .. }));
 }
+
+#[tokio::test]
+async fn torznab_transport_error_never_leaks_api_key_or_query_string() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let secret = "supersecretapikey999";
+    let mut cfg = TorznabConfig::new("dead-torznab", format!("http://{dead_addr}/api"));
+    cfg.api_key = Some(secret.to_owned());
+    let indexer = Arc::new(TorznabIndexer::new(cfg).unwrap());
+
+    let err = indexer.feed().await.unwrap_err();
+    let err_str = err.to_string();
+    assert!(
+        !err_str.contains(secret) && !err_str.contains("apikey="),
+        "transport error leaked secret: {err_str}"
+    );
+
+    let mut manager = rustarrr_indexers::IndexerManager::new(
+        rustarrr_indexers::BackoffPolicy::default(),
+        std::time::Duration::from_secs(5),
+    );
+    manager.register(indexer);
+    let _ = manager.search(&IndexerQuery::default()).await;
+    let issues = manager.health_issues();
+    assert_eq!(issues.len(), 1);
+    assert!(
+        !issues[0].cause.contains(secret) && !issues[0].cause.contains("apikey="),
+        "health issue leaked secret: {}",
+        issues[0].cause
+    );
+}

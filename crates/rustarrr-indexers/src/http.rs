@@ -1,8 +1,11 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, TimeZone, Utc};
+use indexmap::IndexMap;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{
+    COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER, USER_AGENT,
+};
 use reqwest::{Client, Method, StatusCode, redirect::Policy};
 use rustarrr_domain::ExtensionError;
 use url::Url;
@@ -38,7 +41,7 @@ impl HttpClient {
             .timeout(timeout)
             .build()
             .map_err(|e| ExtensionError::Internal {
-                message: format!("http client build failed: {e}"),
+                message: format!("http client build failed: {}", e.without_url()),
             })?;
 
         let no_redirect_client = Client::builder()
@@ -48,7 +51,7 @@ impl HttpClient {
             .timeout(timeout)
             .build()
             .map_err(|e| ExtensionError::Internal {
-                message: format!("no-redirect http client build failed: {e}"),
+                message: format!("no-redirect http client build failed: {}", e.without_url()),
             })?;
 
         Ok(Self {
@@ -159,20 +162,21 @@ impl HttpClient {
                 current = resolve_relative_url(&current, location)?;
                 continue;
             }
+            let safe_target = redact_url(&current);
             if status == StatusCode::TOO_MANY_REQUESTS {
                 return Err(ExtensionError::RateLimited {
-                    message: format!("HTTP 429 downloading {current}"),
+                    message: format!("HTTP 429 downloading {safe_target}"),
                     retry_after_secs: parse_retry_after(resp.headers()),
                 });
             }
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
                 return Err(ExtensionError::Unauthorized {
-                    message: format!("HTTP {} downloading {current}", status.as_u16()),
+                    message: format!("HTTP {} downloading {safe_target}", status.as_u16()),
                 });
             }
             if !status.is_success() {
                 return Err(ExtensionError::Unavailable {
-                    message: format!("HTTP {} downloading {current}", status.as_u16()),
+                    message: format!("HTTP {} downloading {safe_target}", status.as_u16()),
                 });
             }
             let bytes = resp.bytes().await.map_err(map_reqwest_error)?;
@@ -181,6 +185,17 @@ impl HttpClient {
 
         Ok(ResolvedDownload::RedirectedUrl(current))
     }
+}
+
+pub fn redact_url(raw: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw) else {
+        return raw.split(['?', '#']).next().unwrap_or(raw).to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.to_string()
 }
 
 pub fn build_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, ExtensionError> {
@@ -198,6 +213,29 @@ pub fn build_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, Extensi
     Ok(map)
 }
 
+pub fn merge_cookie_headers(existing: Option<&str>, overlay: &str) -> String {
+    let mut cookies: IndexMap<String, String> = IndexMap::new();
+    for source in existing.into_iter().chain(std::iter::once(overlay)) {
+        for pair in source.split(';') {
+            let trimmed = pair.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((name, value)) = trimmed.split_once('=') {
+                let key = name.trim();
+                if !key.is_empty() {
+                    cookies.insert(key.to_owned(), value.trim().to_owned());
+                }
+            }
+        }
+    }
+    cookies
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub fn with_clearance_headers(
     base: Option<&HeaderMap>,
     cookie: &str,
@@ -205,10 +243,21 @@ pub fn with_clearance_headers(
 ) -> Result<HeaderMap, ExtensionError> {
     let mut map = base.cloned().unwrap_or_default();
     if !cookie.is_empty() {
-        let val = HeaderValue::from_str(cookie).map_err(|e| ExtensionError::InvalidInput {
+        let existing = map
+            .get_all(COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let merged = if existing.is_empty() {
+            cookie.to_owned()
+        } else {
+            merge_cookie_headers(Some(&existing), cookie)
+        };
+        let val = HeaderValue::from_str(&merged).map_err(|e| ExtensionError::InvalidInput {
             message: format!("invalid clearance cookie header: {e}"),
         })?;
-        map.insert(reqwest::header::COOKIE, val);
+        map.insert(COOKIE, val);
     }
     if !user_agent.is_empty() {
         let val = HeaderValue::from_str(user_agent).map_err(|e| ExtensionError::InvalidInput {
@@ -217,6 +266,14 @@ pub fn with_clearance_headers(
         map.insert(USER_AGENT, val);
     }
     Ok(map)
+}
+
+pub fn encode_form_pairs(pairs: &[(String, String)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        serializer.append_pair(k, v);
+    }
+    serializer.finish()
 }
 
 pub fn check_http_status(resp: &HttpResponse, context: &str) -> Result<(), ExtensionError> {
@@ -254,13 +311,15 @@ pub fn parse_retry_after(headers: &HeaderMap) -> Option<u64> {
 }
 
 pub fn map_reqwest_error(err: reqwest::Error) -> ExtensionError {
-    if err.is_timeout() {
+    let is_timeout = err.is_timeout();
+    let sanitized = err.without_url();
+    if is_timeout {
         ExtensionError::Unavailable {
-            message: format!("request timed out: {err}"),
+            message: format!("request timed out: {sanitized}"),
         }
     } else {
         ExtensionError::Unavailable {
-            message: format!("http request failed: {err}"),
+            message: format!("http request failed: {sanitized}"),
         }
     }
 }
@@ -299,13 +358,17 @@ pub fn resolve_relative_url(base: &str, path: &str) -> Result<String, ExtensionE
         return Ok(trimmed.to_owned());
     }
     let base_url = Url::parse(base).map_err(|e| ExtensionError::InvalidInput {
-        message: format!("invalid base url '{base}': {e}"),
+        message: format!("invalid base url '{}': {e}", redact_url(base)),
     })?;
     base_url
         .join(trimmed)
         .map(|u| u.to_string())
         .map_err(|e| ExtensionError::InvalidInput {
-            message: format!("failed to resolve '{trimmed}' against '{base}': {e}"),
+            message: format!(
+                "failed to resolve '{}' against '{}': {e}",
+                redact_url(trimmed),
+                redact_url(base)
+            ),
         })
 }
 

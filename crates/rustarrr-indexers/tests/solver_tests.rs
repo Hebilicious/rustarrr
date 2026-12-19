@@ -171,3 +171,135 @@ async fn solver_outage_reports_solver_unavailable() {
         other => panic!("expected solver Unavailable error, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn solver_merges_clearance_cookie_with_existing_auth_cookie() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let solver_calls = Arc::new(AtomicUsize::new(0));
+    let solver_calls_route = solver_calls.clone();
+
+    let html_row = r#"<html><body><table><tr class="row">
+      <td class="title">Auth.And.Clearance.2026.1080p</td>
+      <td><a class="mag" href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">m</a></td>
+      <td class="size">2 GiB</td>
+      <td class="seed">15</td>
+    </tr></table></body></html>"#;
+
+    let app = Router::new()
+        .route(
+            "/site/search",
+            get(move |headers: HeaderMap| async move {
+                let cookie = headers
+                    .get(header::COOKIE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !cookie.contains("cf_clearance=cf-ok") {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        [(header::CONTENT_TYPE, "text/html")],
+                        "<html><title>Just a moment...</title><body>_cf_chl_opt</body></html>"
+                            .to_owned(),
+                    );
+                }
+                if !cookie.contains("auth_session=user-42") {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        [(header::CONTENT_TYPE, "text/plain")],
+                        "missing auth cookie".to_owned(),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/html")],
+                    html_row.to_owned(),
+                )
+            }),
+        )
+        .route(
+            "/solver/v1",
+            post(move || {
+                let solver_calls = solver_calls_route.clone();
+                async move {
+                    solver_calls.fetch_add(1, Ordering::SeqCst);
+                    let payload = json!({
+                        "status": "ok",
+                        "solution": {
+                            "url": format!("http://{addr}/site/search"),
+                            "status": 200,
+                            "response": html_row,
+                            "userAgent": "SolverBrowser/1.0",
+                            "cookies": [
+                                {"name": "cf_clearance", "value": "cf-ok"}
+                            ]
+                        }
+                    });
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        payload.to_string(),
+                    )
+                }
+            }),
+        );
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let yaml = format!(
+        r#"
+id: cf-auth
+name: CF Auth Tracker
+links:
+  - http://{addr}/site/
+caps:
+  categorymappings:
+    - {{id: 1, cat: Movies}}
+  modes:
+    search: [q]
+settings:
+  - name: cookie
+    type: text
+    default: "auth_session=user-42"
+login:
+  method: cookie
+search:
+  paths:
+    - path: search
+  rows:
+    selector: tr.row
+  fields:
+    title:
+      selector: td.title
+    category:
+      text: 1
+    magnet:
+      selector: a.mag
+      attribute: href
+    size:
+      selector: td.size
+    seeders:
+      selector: td.seed
+"#
+    );
+
+    let opts = rustarrr_indexers::CardigannOptions {
+        solver_url: Some(format!("http://{addr}/solver")),
+        ..Default::default()
+    };
+    let indexer = rustarrr_indexers::CardigannIndexer::new(
+        rustarrr_indexers::CardigannDefinition::from_yaml_str(&yaml).unwrap(),
+        opts,
+    )
+    .unwrap();
+
+    let r1 = indexer.feed().await.unwrap();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(solver_calls.load(Ordering::SeqCst), 1);
+
+    let r2 = indexer.feed().await.unwrap();
+    assert_eq!(r2.len(), 1);
+    assert_eq!(r2[0].title, "Auth.And.Clearance.2026.1080p");
+    assert_eq!(solver_calls.load(Ordering::SeqCst), 1);
+}

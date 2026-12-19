@@ -32,15 +32,28 @@ pub enum BackoffState {
         last_cause: String,
         last_kind: FailureKind,
     },
+    Probing {
+        attempt_id: u64,
+        previous_failures: u32,
+        next_retry_at: DateTime<Utc>,
+        last_cause: String,
+        last_kind: FailureKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackoffEvent {
-    Success,
+    Success {
+        attempt_id: Option<u64>,
+    },
     Failure {
+        attempt_id: Option<u64>,
         cause: String,
         kind: FailureKind,
         retry_after_secs: Option<u64>,
+    },
+    ProbeCancelled {
+        attempt_id: u64,
     },
 }
 
@@ -48,6 +61,28 @@ pub enum BackoffEvent {
 pub enum GateDecision {
     Allowed,
     ProbeAllowed,
+    ProbeInFlight {
+        retry_after: DateTime<Utc>,
+        cause: String,
+    },
+    Blocked {
+        retry_after: DateTime<Utc>,
+        cause: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttemptGate {
+    Allowed {
+        attempt_id: u64,
+    },
+    ProbeReserved {
+        attempt_id: u64,
+    },
+    ProbeInFlight {
+        retry_after: DateTime<Utc>,
+        cause: String,
+    },
     Blocked {
         retry_after: DateTime<Utc>,
         cause: String,
@@ -106,6 +141,8 @@ impl BackoffPolicy {
 pub struct BackoffMachine {
     policy: BackoffPolicy,
     state: BackoffState,
+    next_attempt_id: u64,
+    latest_failure_epoch: u64,
 }
 
 impl BackoffMachine {
@@ -113,6 +150,8 @@ impl BackoffMachine {
         Self {
             policy: policy.normalized(),
             state: BackoffState::Healthy,
+            next_attempt_id: 1,
+            latest_failure_epoch: 0,
         }
     }
 
@@ -127,6 +166,14 @@ impl BackoffMachine {
     pub fn gate(&self, now: DateTime<Utc>) -> GateDecision {
         match &self.state {
             BackoffState::Healthy => GateDecision::Allowed,
+            BackoffState::Probing {
+                next_retry_at,
+                last_cause,
+                ..
+            } => GateDecision::ProbeInFlight {
+                retry_after: *next_retry_at,
+                cause: last_cause.clone(),
+            },
             BackoffState::Degraded {
                 next_retry_at,
                 last_cause,
@@ -149,16 +196,98 @@ impl BackoffMachine {
         }
     }
 
+    pub fn begin_attempt(&mut self, now: DateTime<Utc>) -> AttemptGate {
+        match self.state.clone() {
+            BackoffState::Healthy => {
+                let attempt_id = self.allocate_attempt_id();
+                AttemptGate::Allowed { attempt_id }
+            }
+            BackoffState::Probing {
+                next_retry_at,
+                last_cause,
+                ..
+            } => AttemptGate::ProbeInFlight {
+                retry_after: next_retry_at,
+                cause: last_cause,
+            },
+            BackoffState::Degraded {
+                consecutive_failures,
+                next_retry_at,
+                last_cause,
+                last_kind,
+            }
+            | BackoffState::Tripped {
+                consecutive_failures,
+                next_retry_at,
+                last_cause,
+                last_kind,
+            } => {
+                if now < next_retry_at {
+                    return AttemptGate::Blocked {
+                        retry_after: next_retry_at,
+                        cause: last_cause,
+                    };
+                }
+                let attempt_id = self.allocate_attempt_id();
+                self.state = BackoffState::Probing {
+                    attempt_id,
+                    previous_failures: consecutive_failures,
+                    next_retry_at,
+                    last_cause,
+                    last_kind,
+                };
+                AttemptGate::ProbeReserved { attempt_id }
+            }
+        }
+    }
+
     pub fn apply(&mut self, event: BackoffEvent, now: DateTime<Utc>) -> &BackoffState {
         match event {
-            BackoffEvent::Success => {
+            BackoffEvent::Success { attempt_id } => {
+                if let Some(id) = attempt_id {
+                    if id < self.latest_failure_epoch {
+                        return &self.state;
+                    }
+                    if let BackoffState::Probing {
+                        attempt_id: probe_id,
+                        ..
+                    } = self.state
+                        && id < probe_id
+                    {
+                        return &self.state;
+                    }
+                }
                 self.state = BackoffState::Healthy;
             }
+            BackoffEvent::ProbeCancelled { attempt_id } => {
+                if let BackoffState::Probing {
+                    attempt_id: probe_id,
+                    previous_failures,
+                    next_retry_at,
+                    last_cause,
+                    last_kind,
+                } = &self.state
+                    && *probe_id == attempt_id
+                {
+                    let prev = *previous_failures;
+                    let retry = *next_retry_at;
+                    let cause = last_cause.clone();
+                    let kind = *last_kind;
+                    self.state = self.failed_state(prev, retry, cause, kind);
+                }
+            }
             BackoffEvent::Failure {
+                attempt_id,
                 cause,
                 kind,
                 retry_after_secs,
             } => {
+                if let Some(id) = attempt_id {
+                    if id < self.latest_failure_epoch {
+                        return &self.state;
+                    }
+                    self.latest_failure_epoch = id;
+                }
                 let prev_failures = match &self.state {
                     BackoffState::Healthy => 0,
                     BackoffState::Degraded {
@@ -169,6 +298,9 @@ impl BackoffMachine {
                         consecutive_failures,
                         ..
                     } => *consecutive_failures,
+                    BackoffState::Probing {
+                        previous_failures, ..
+                    } => *previous_failures,
                 };
                 let consecutive_failures = prev_failures.saturating_add(1);
                 let delay_secs = self
@@ -179,21 +311,7 @@ impl BackoffMachine {
                     .checked_add_signed(Duration::seconds(delay_i64))
                     .unwrap_or(now);
 
-                self.state = if consecutive_failures >= self.policy.trip_threshold {
-                    BackoffState::Tripped {
-                        consecutive_failures,
-                        next_retry_at,
-                        last_cause: cause,
-                        last_kind: kind,
-                    }
-                } else {
-                    BackoffState::Degraded {
-                        consecutive_failures,
-                        next_retry_at,
-                        last_cause: cause,
-                        last_kind: kind,
-                    }
-                };
+                self.state = self.failed_state(consecutive_failures, next_retry_at, cause, kind);
             }
         }
         &self.state
@@ -222,6 +340,51 @@ impl BackoffMachine {
                 cause: last_cause.clone(),
                 retry_after: Some(*next_retry_at),
             }),
+            BackoffState::Probing {
+                previous_failures,
+                next_retry_at,
+                last_cause,
+                ..
+            } => Some(HealthIssue {
+                component: component.to_owned(),
+                severity: if *previous_failures >= self.policy.trip_threshold {
+                    HealthSeverity::Error
+                } else {
+                    HealthSeverity::Warning
+                },
+                cause: last_cause.clone(),
+                retry_after: Some(*next_retry_at),
+            }),
+        }
+    }
+
+    fn allocate_attempt_id(&mut self) -> u64 {
+        let id = self.next_attempt_id;
+        self.next_attempt_id = self.next_attempt_id.saturating_add(1);
+        id
+    }
+
+    fn failed_state(
+        &self,
+        consecutive_failures: u32,
+        next_retry_at: DateTime<Utc>,
+        last_cause: String,
+        last_kind: FailureKind,
+    ) -> BackoffState {
+        if consecutive_failures >= self.policy.trip_threshold {
+            BackoffState::Tripped {
+                consecutive_failures,
+                next_retry_at,
+                last_cause,
+                last_kind,
+            }
+        } else {
+            BackoffState::Degraded {
+                consecutive_failures,
+                next_retry_at,
+                last_cause,
+                last_kind,
+            }
         }
     }
 }

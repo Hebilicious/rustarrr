@@ -7,7 +7,8 @@ pub mod solver;
 pub mod torznab;
 
 pub use backoff::{
-    BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, FailureKind, GateDecision,
+    AttemptGate, BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, FailureKind,
+    GateDecision,
 };
 pub use builtin::{
     DEFAULT_KNABEN_API_URL, DEFAULT_SUBSPLEASE_BASE_URL, KnabenConfig, KnabenIndexer,
@@ -19,7 +20,7 @@ pub use cardigann::{
 };
 pub use http::{
     HttpClient, ResolvedDownload, extract_infohash_from_magnet, is_magnet_uri,
-    magnet_from_infohash, parse_flexible_date, parse_size_bytes,
+    magnet_from_infohash, merge_cookie_headers, parse_flexible_date, parse_size_bytes, redact_url,
 };
 pub use manager::{
     Clock, DEFAULT_FEED_SYNC_INTERVAL_SECS, FanoutReport, FeedSyncReport, IndexerManager,

@@ -151,6 +151,40 @@ impl FlareSolverrClient {
         Ok(solved)
     }
 
+    pub async fn post_form(
+        &self,
+        url: &str,
+        extra_headers: Option<&HeaderMap>,
+        form: &[(String, String)],
+    ) -> Result<HttpResponse, ExtensionError> {
+        let host = host_key(url);
+        let cached = self.cached_session(&host);
+
+        let direct_headers = match &cached {
+            Some(session) => Some(with_clearance_headers(
+                extra_headers,
+                &session.cookie_header,
+                &session.user_agent,
+            )?),
+            None => extra_headers.cloned(),
+        };
+
+        let resp = self
+            .http
+            .post_form(url, direct_headers.as_ref(), form)
+            .await?;
+
+        if !is_cloudflare_challenge(resp.status, &resp.headers, &resp.body) {
+            return Ok(resp);
+        }
+
+        self.transition(&host, ClearanceEvent::Refused);
+        let encoded = crate::http::encode_form_pairs(form);
+        let (solved, session) = self.solve(Method::POST, url, Some(&encoded)).await?;
+        self.transition(&host, ClearanceEvent::Solved(session));
+        Ok(solved)
+    }
+
     async fn solve(
         &self,
         method: Method,

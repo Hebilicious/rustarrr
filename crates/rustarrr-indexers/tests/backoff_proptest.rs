@@ -2,7 +2,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use proptest::prelude::*;
 use rustarrr_domain::HealthSeverity;
 use rustarrr_indexers::{
-    BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, FailureKind, GateDecision,
+    AttemptGate, BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, FailureKind,
+    GateDecision,
 };
 
 #[derive(Debug, Clone)]
@@ -56,6 +57,23 @@ fn step_strategy() -> impl Strategy<Value = Step> {
     ]
 }
 
+fn independent_expected_delay(
+    base_delay: u64,
+    max_delay: u64,
+    failures: u32,
+    retry_after_secs: Option<u64>,
+) -> u64 {
+    let mut doubled = base_delay;
+    for _ in 1..failures {
+        doubled = doubled.saturating_mul(2).min(max_delay);
+    }
+    let bounded = doubled.min(max_delay);
+    match retry_after_secs {
+        Some(hint) => bounded.max(hint).min(max_delay),
+        None => bounded,
+    }
+}
+
 struct ReferenceModel {
     failures: u32,
     next_retry_at: Option<DateTime<Utc>>,
@@ -74,15 +92,16 @@ impl ReferenceModel {
 
 proptest! {
     #[test]
-    fn backoff_machine_matches_reference_model_and_invariants(
+    fn backoff_machine_matches_independent_reference_model(
         base_delay in 1u64..=120,
         max_mult in 1u64..=64,
         trip_threshold in 1u32..=6,
         steps in prop::collection::vec(step_strategy(), 1..80),
     ) {
+        let max_delay = base_delay * max_mult;
         let policy = BackoffPolicy {
             base_delay_secs: base_delay,
-            max_delay_secs: base_delay * max_mult,
+            max_delay_secs: max_delay,
             trip_threshold,
         };
         let mut machine = BackoffMachine::new(policy);
@@ -93,7 +112,7 @@ proptest! {
             match step {
                 Step::Success { delta_secs } => {
                     now += Duration::seconds(delta_secs);
-                    machine.apply(BackoffEvent::Success, now);
+                    machine.apply(BackoffEvent::Success { attempt_id: None }, now);
                     model.failures = 0;
                     model.next_retry_at = None;
                     model.last_cause = None;
@@ -106,6 +125,7 @@ proptest! {
                     now += Duration::seconds(delta_secs);
                     machine.apply(
                         BackoffEvent::Failure {
+                            attempt_id: None,
                             cause: cause.clone(),
                             kind,
                             retry_after_secs,
@@ -114,16 +134,12 @@ proptest! {
                     );
 
                     model.failures = model.failures.saturating_add(1);
-                    let expected_delay = policy.compute_delay_secs(model.failures, retry_after_secs);
-                    prop_assert!(expected_delay >= policy.base_delay_secs);
-                    prop_assert!(expected_delay <= policy.max_delay_secs);
-                    if let Some(hint) = retry_after_secs
-                        && hint >= policy.base_delay_secs
-                        && hint <= policy.max_delay_secs
-                    {
-                        prop_assert!(expected_delay >= hint);
-                    }
-
+                    let expected_delay = independent_expected_delay(
+                        base_delay,
+                        max_delay,
+                        model.failures,
+                        retry_after_secs,
+                    );
                     let expected_retry = now + Duration::seconds(expected_delay as i64);
                     model.next_retry_at = Some(expected_retry);
                     model.last_cause = Some(cause.clone());
@@ -132,7 +148,7 @@ proptest! {
                     prop_assert_eq!(issue.cause, cause);
                     prop_assert_eq!(issue.retry_after, Some(expected_retry));
 
-                    if model.failures >= policy.trip_threshold {
+                    if model.failures >= trip_threshold {
                         let is_tripped = matches!(machine.state(), BackoffState::Tripped { .. });
                         prop_assert!(is_tripped, "expected Tripped state");
                         prop_assert_eq!(issue.severity, HealthSeverity::Error);
@@ -169,7 +185,7 @@ proptest! {
     }
 
     #[test]
-    fn consecutive_failures_have_monotonic_capped_exponential_delay(
+    fn consecutive_failures_double_exponentially_up_to_cap(
         base_delay in 1u64..=300,
         max_delay in 300u64..=86_400,
     ) {
@@ -178,14 +194,104 @@ proptest! {
             max_delay_secs: max_delay,
             trip_threshold: 3,
         };
-        let mut prev = 0u64;
-        for attempt in 1u32..=35 {
-            let delay = policy.compute_delay_secs(attempt, None);
-            prop_assert!(delay >= prev);
-            prop_assert!(delay >= base_delay);
-            prop_assert!(delay <= max_delay);
-            prev = delay;
+        let mut machine = BackoffMachine::new(policy);
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+
+        let mut expected = base_delay.min(max_delay);
+        for _ in 1..=12 {
+            machine.apply(
+                BackoffEvent::Failure {
+                    attempt_id: None,
+                    cause: "err".to_owned(),
+                    kind: FailureKind::Network,
+                    retry_after_secs: None,
+                },
+                now,
+            );
+            let actual_retry = machine.health_issue("indexer:exp").unwrap().retry_after.unwrap();
+            prop_assert_eq!(actual_retry, now + Duration::seconds(expected as i64));
+            expected = expected.saturating_mul(2).min(max_delay);
         }
-        prop_assert_eq!(policy.compute_delay_secs(35, None), max_delay);
     }
+}
+
+#[test]
+fn probe_reservation_prevents_stampede_and_stale_success_cannot_clear_newer_failure() {
+    let policy = BackoffPolicy {
+        base_delay_secs: 30,
+        max_delay_secs: 300,
+        trip_threshold: 2,
+    };
+    let mut machine = BackoffMachine::new(policy);
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+
+    let AttemptGate::Allowed { attempt_id: a1 } = machine.begin_attempt(t0) else {
+        panic!("a1 must be allowed");
+    };
+    let AttemptGate::Allowed { attempt_id: a2 } = machine.begin_attempt(t0) else {
+        panic!("a2 must be allowed");
+    };
+    assert!(a2 > a1);
+
+    machine.apply(
+        BackoffEvent::Failure {
+            attempt_id: Some(a2),
+            cause: "HTTP 503".to_owned(),
+            kind: FailureKind::HttpStatus(503),
+            retry_after_secs: None,
+        },
+        t0,
+    );
+    assert!(matches!(
+        machine.state(),
+        BackoffState::Degraded {
+            consecutive_failures: 1,
+            ..
+        }
+    ));
+
+    machine.apply(
+        BackoffEvent::Success {
+            attempt_id: Some(a1),
+        },
+        t0,
+    );
+    assert!(matches!(
+        machine.state(),
+        BackoffState::Degraded {
+            consecutive_failures: 1,
+            ..
+        }
+    ));
+
+    let t_probe = t0 + Duration::seconds(30);
+    let AttemptGate::ProbeReserved { attempt_id: p1 } = machine.begin_attempt(t_probe) else {
+        panic!("first caller at retry_after must reserve probe");
+    };
+    assert!(matches!(
+        machine.begin_attempt(t_probe),
+        AttemptGate::ProbeInFlight { .. }
+    ));
+    assert!(machine.health_issue("indexer:test").is_some());
+
+    machine.apply(BackoffEvent::ProbeCancelled { attempt_id: p1 }, t_probe);
+    assert!(matches!(
+        machine.state(),
+        BackoffState::Degraded {
+            consecutive_failures: 1,
+            ..
+        }
+    ));
+
+    let AttemptGate::ProbeReserved { attempt_id: p2 } = machine.begin_attempt(t_probe) else {
+        panic!("probe should be re-reservable after cancellation");
+    };
+    machine.apply(
+        BackoffEvent::Success {
+            attempt_id: Some(p2),
+        },
+        t_probe,
+    );
+    assert_eq!(machine.state(), &BackoffState::Healthy);
+    assert!(machine.health_issue("indexer:test").is_none());
 }

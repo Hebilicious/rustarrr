@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -26,6 +26,7 @@ const HASH_LIME: &str = "4444444444444444444444444444444444444444";
 struct ReplayState {
     registry_hits: Arc<AtomicUsize>,
     login_hits: Arc<AtomicUsize>,
+    expire_next_private_search: Arc<AtomicBool>,
 }
 
 async fn spawn_replay_server() -> (String, ReplayState) {
@@ -40,8 +41,8 @@ async fn spawn_replay_server() -> (String, ReplayState) {
             "/tpb/precompiled/data_top100_recent.json",
             get(handle_tpb_feed),
         )
-        .route("/lime/latest100", get(handle_lime_page))
-        .route("/lime/search/all/{query}/date/1/", get(handle_lime_page))
+        .route("/lime/latest100", get(handle_lime_feed))
+        .route("/lime/search/all/{query}/date/1/", get(handle_lime_search))
         .route(
             "/lime/Dune-Part-Two-2024-1080p-torrent-12345.html",
             get(handle_lime_details),
@@ -67,11 +68,17 @@ async fn spawn_replay_server() -> (String, ReplayState) {
 }
 
 async fn handle_knaben(body: String) -> impl IntoResponse {
-    let is_search = body.contains("\"query\"");
-    let title = if is_search {
-        "Dune.Part.Two.2024.1080p.BluRay.x264-GROUP"
-    } else {
-        "Recent.Movie.2026.2160p.WEB-DL"
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let title = match parsed.get("query").and_then(|v| v.as_str()) {
+        Some("Dune") => "Dune.Part.Two.2024.1080p.BluRay.x264-GROUP",
+        Some(_) => {
+            return (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"hits":[]}"#.to_owned(),
+            );
+        }
+        None => "Recent.Movie.2026.2160p.WEB-DL",
     };
     let json = format!(
         r#"{{"hits":[{{"id":"kn-1","title":"{title}","hash":"{HASH_KNABEN}","magnetUrl":"magnet:?xt=urn:btih:{HASH_KNABEN}&dn=Dune","link":null,"details":"https://knaben.org/details/1","bytes":6517612871,"liveSeeders":104,"livePeers":59,"date":"2026-12-19T15:35:00+00:00","category":"Movies / HD","categoryId":[3000000]}}]}}"#
@@ -89,6 +96,15 @@ async fn handle_tpb_search(Query(q): Query<HashMap<String, String>>) -> impl Int
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
             r#"[{"id":"0","name":"No results returned","info_hash":"0000000000000000000000000000000000000000","leechers":"0","seeders":"0","num_files":"0","size":"0","username":"","added":"0","status":"member","category":"0","imdb":""}]"#.to_owned(),
+        );
+    }
+    if q.get("q").map(String::as_str) != Some("Secret World")
+        || q.get("cat").map(String::as_str) != Some("208")
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"unexpected query"}"#.to_owned(),
         );
     }
     let json = format!(
@@ -112,19 +128,39 @@ async fn handle_tpb_feed() -> impl IntoResponse {
     )
 }
 
-async fn handle_lime_page() -> impl IntoResponse {
-    let html = r##"<html><body>
-      <table class="table2"><tbody>
-        <tr bgcolor="#F4F4F4">
-          <td><div class="tt-name"><a href="/Dune-Part-Two-2024-1080p-torrent-12345.html">Dune Part Two 2024 1080p</a></div></td>
-          <td>2 days ago - in Movies</td>
-          <td>3.50 GB</td>
-          <td class="tdseed">120</td>
-          <td class="tdleech">14</td>
-        </tr>
-      </tbody></table>
-    </body></html>"##;
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html")], html)
+const LIME_HTML: &str = r##"<html><body>
+  <table class="table2"><tbody>
+    <tr bgcolor="#F4F4F4">
+      <td><div class="tt-name"><a href="/Dune-Part-Two-2024-1080p-torrent-12345.html">Dune Part Two 2024 1080p</a></div></td>
+      <td>2 days ago - in Movies</td>
+      <td>3.50 GB</td>
+      <td class="tdseed">120</td>
+      <td class="tdleech">14</td>
+    </tr>
+  </tbody></table>
+</body></html>"##;
+
+async fn handle_lime_feed() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html")],
+        LIME_HTML,
+    )
+}
+
+async fn handle_lime_search(Path(query): Path<String>) -> impl IntoResponse {
+    if query != "Dune" {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html")],
+            "<html><body><table class=\"table2\"><tbody></tbody></table></body></html>",
+        );
+    }
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html")],
+        LIME_HTML,
+    )
 }
 
 async fn handle_lime_details() -> impl IntoResponse {
@@ -136,7 +172,16 @@ async fn handle_lime_details() -> impl IntoResponse {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/html")], html)
 }
 
-async fn handle_yts() -> impl IntoResponse {
+async fn handle_yts(Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    if let Some(term) = q.get("query_term")
+        && term != "tt37370906"
+    {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"status":"ok","data":{"movie_count":0,"movies":[]}}"#.to_owned(),
+        );
+    }
     let json = format!(
         r#"{{
           "status": "ok",
@@ -165,6 +210,15 @@ async fn handle_yts() -> impl IntoResponse {
 }
 
 async fn handle_nyaa(Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    if let Some(term) = q.get("q")
+        && term != "Frieren"
+    {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html")],
+            "<html><body><table><tbody></tbody></table></body></html>".to_owned(),
+        );
+    }
     let page = q.get("p").map(String::as_str).unwrap_or("1");
     let row = if page == "2" {
         format!(
@@ -218,7 +272,16 @@ async fn handle_subsplease_rss() -> impl IntoResponse {
     )
 }
 
-async fn handle_subsplease_api() -> impl IntoResponse {
+async fn handle_subsplease_api(Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    if q.get("f").map(String::as_str) == Some("search")
+        && q.get("s").map(String::as_str) != Some("Frieren")
+    {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            "[]",
+        );
+    }
     let json = r#"{
       "Frieren - 12": {
         "show": "Frieren",
@@ -304,7 +367,16 @@ async fn handle_private_login_post(
     )
 }
 
-async fn handle_private_search(headers: HeaderMap) -> impl IntoResponse {
+async fn handle_private_search(
+    State(state): State<ReplayState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if state
+        .expire_next_private_search
+        .swap(false, Ordering::SeqCst)
+    {
+        return (StatusCode::UNAUTHORIZED, "session expired".to_owned());
+    }
     let cookie = headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
@@ -503,6 +575,14 @@ search:
         .await
         .unwrap();
     assert_eq!(lime_search.len(), 1);
+    let lime_miss = lime
+        .search(&IndexerQuery {
+            text: Some("NotDune".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(lime_miss.is_empty());
 
     let yts_yaml = format!(
         r#"
@@ -587,6 +667,15 @@ search:
         "Wind Breaker (2025) 2160p BRRip x265 -YTS"
     );
     assert_eq!(yts_search[1].categories, vec![2045]);
+    let yts_wrong = yts
+        .search(&IndexerQuery {
+            imdb_id: Some("tt0000000".to_owned()),
+            kind: Some(MediaKind::Movie),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(yts_wrong.is_empty());
     let yts_feed = yts.feed().await.unwrap();
     assert_eq!(yts_feed.len(), 2);
 
@@ -608,6 +697,7 @@ search:
         q: "{{{{ .Keywords }}}}"
     - path: /nyaa/
       inputs:
+        q: "{{{{ .Keywords }}}}"
         p: "2"
   rows:
     selector: tr.default,tr.success
@@ -667,6 +757,14 @@ search:
     assert_eq!(nyaa_search[0].categories, vec![5070]);
     assert_eq!(nyaa_search[0].seeders, Some(310));
     assert!(nyaa_search[0].published_at.is_some());
+    let nyaa_miss = nyaa
+        .search(&IndexerQuery {
+            text: Some("WrongShow".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(nyaa_miss.is_empty());
     let nyaa_feed = nyaa.feed().await.unwrap();
     assert_eq!(nyaa_feed.len(), 1);
 
@@ -699,6 +797,14 @@ search:
         .unwrap();
     assert_eq!(sp_search.len(), 1);
     assert_eq!(sp_search[0].title, "[SubsPlease] Frieren - 12 (1080p)");
+    let sp_miss = subsplease
+        .search(&IndexerQuery {
+            text: Some("WrongAnime".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(sp_miss.is_empty());
 
     let sp_xml_cardigann = format!(
         r#"
@@ -747,18 +853,16 @@ search:
 }
 
 #[tokio::test]
-async fn cardigann_runtime_loader_falls_back_v12_to_v11_and_caches_on_disk() {
+async fn cardigann_runtime_loader_falls_back_v12_to_v11_caches_atomically_and_evicts_corrupt() {
     let (base, state) = spawn_replay_server().await;
-    let cache_dir =
-        std::env::temp_dir().join(format!("rustarrr-loader-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    let cache_dir = tempfile::tempdir().unwrap();
 
     let loader = DefinitionLoader::with_base_urls(
         vec![
             format!("{base}/registry/v12"),
             format!("{base}/registry/v11"),
         ],
-        Some(cache_dir.clone()),
+        Some(cache_dir.path().to_path_buf()),
         Duration::from_secs(5),
     )
     .unwrap();
@@ -771,11 +875,18 @@ async fn cardigann_runtime_loader_falls_back_v12_to_v11_and_caches_on_disk() {
     assert_eq!(def2.id, "synthetic");
     assert_eq!(state.registry_hits.load(Ordering::SeqCst), 2);
 
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::write(
+        cache_dir.path().join("synthetic.yml"),
+        "{{{{not: valid: yaml",
+    )
+    .unwrap();
+    let def3 = loader.load("synthetic").await.unwrap();
+    assert_eq!(def3.id, "synthetic");
+    assert_eq!(state.registry_hits.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
-async fn cardigann_form_login_extracts_csrf_and_persists_session_cookie() {
+async fn cardigann_form_login_extracts_csrf_persists_session_and_reauthenticates_on_expiry() {
     let (base, state) = spawn_replay_server().await;
     let yaml = format!(
         r#"
@@ -851,6 +962,19 @@ search:
         .unwrap();
     assert!(filtered_out.is_empty());
     assert_eq!(state.login_hits.load(Ordering::SeqCst), 1);
+
+    state
+        .expire_next_private_search
+        .store(true, Ordering::SeqCst);
+    let recovered = indexer
+        .search(&IndexerQuery {
+            text: Some("Private Movie".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(state.login_hits.load(Ordering::SeqCst), 2);
 
     let mut bad_opts = CardigannOptions::default();
     bad_opts

@@ -190,6 +190,7 @@ fn parse_nodes(tokens: &[TemplateToken], pos: &mut usize, stop_words: &[&str]) -
                             }
                             break;
                         } else {
+                            *pos += 1;
                             break;
                         }
                     }
@@ -321,13 +322,20 @@ fn split_pipes(input: &str) -> Vec<String> {
     parts
 }
 
+const MAX_GROUP_DEPTH: usize = 64;
+
 fn tokenize_expr(input: &str) -> Vec<ExprTok> {
     let chars: Vec<char> = input.chars().collect();
     let mut pos = 0;
-    parse_expr_tokens(&chars, &mut pos, false)
+    parse_expr_tokens(&chars, &mut pos, false, 0)
 }
 
-fn parse_expr_tokens(chars: &[char], pos: &mut usize, stop_rparen: bool) -> Vec<ExprTok> {
+fn parse_expr_tokens(
+    chars: &[char],
+    pos: &mut usize,
+    stop_rparen: bool,
+    depth: usize,
+) -> Vec<ExprTok> {
     let mut tokens = Vec::new();
     while *pos < chars.len() {
         while *pos < chars.len() && chars[*pos].is_whitespace() {
@@ -336,15 +344,21 @@ fn parse_expr_tokens(chars: &[char], pos: &mut usize, stop_rparen: bool) -> Vec<
         if *pos >= chars.len() {
             break;
         }
+        let start_pos = *pos;
         let ch = chars[*pos];
-        if ch == ')' && stop_rparen {
+        if ch == ')' {
             *pos += 1;
-            break;
+            if stop_rparen {
+                break;
+            }
+            continue;
         }
         if ch == '(' {
             *pos += 1;
-            let group = parse_expr_tokens(chars, pos, true);
-            tokens.push(ExprTok::Group(group));
+            if depth < MAX_GROUP_DEPTH {
+                let group = parse_expr_tokens(chars, pos, true, depth + 1);
+                tokens.push(ExprTok::Group(group));
+            }
         } else if ch == '"' || ch == '\'' {
             let quote = ch;
             *pos += 1;
@@ -380,6 +394,9 @@ fn parse_expr_tokens(chars: &[char], pos: &mut usize, stop_rparen: bool) -> Vec<
             if !atom.is_empty() {
                 tokens.push(ExprTok::Atom(atom));
             }
+        }
+        if *pos == start_pos {
+            *pos += 1;
         }
     }
     tokens
