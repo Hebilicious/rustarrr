@@ -329,11 +329,6 @@ pub(crate) async fn missing_subtitles_for_aired_episodes(
     Ok(results)
 }
 
-fn is_active_or_unimported(download: &DownloadDeleteProjection) -> StoreResult<bool> {
-    let state = download_state_from_str(&download.state)?;
-    Ok(DownloadLifecycle::from_persisted(state, download.imported).is_delete_candidate())
-}
-
 fn collect_media_file_targets(
     file: MediaFileDeleteProjection,
     db_records: &mut BTreeSet<RecordRef>,
@@ -362,7 +357,8 @@ fn collect_download_target(
     file_paths: &mut BTreeSet<String>,
     active_download_ids: &mut BTreeSet<String>,
 ) -> StoreResult<()> {
-    if is_active_or_unimported(&dl)? {
+    let state = download_state_from_str(&dl.state)?;
+    if DownloadLifecycle::from_persisted(state, dl.imported).is_delete_candidate() {
         db_records.insert(record_ref(&dl.id));
         active_download_ids.insert(record_id_key_string(&dl.id));
         if !dl.imported

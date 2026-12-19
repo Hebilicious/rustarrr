@@ -11,7 +11,6 @@ pub enum StoreEndpoint {
     Memory,
     SurrealKv(PathBuf),
     WebSocket(String),
-    Url(String),
 }
 
 impl StoreEndpoint {
@@ -19,7 +18,7 @@ impl StoreEndpoint {
         match self {
             Self::Memory => "mem://".to_owned(),
             Self::SurrealKv(path) => format!("surrealkv://{}", path.display()),
-            Self::WebSocket(url) | Self::Url(url) => url.clone(),
+            Self::WebSocket(url) => url.clone(),
         }
     }
 }

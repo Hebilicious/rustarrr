@@ -1410,7 +1410,6 @@ async fn define_event_readiness_and_idempotent_reimport_on_kv_mem() {
     assert_eq!(ready_events.len(), 1);
 
     sub.close();
-    assert!(sub.is_closed());
     assert!(sub.next_event().await.unwrap().is_none());
     store.shutdown().await.unwrap();
 }

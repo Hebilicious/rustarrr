@@ -47,10 +47,6 @@ impl EventSubscription {
         self.last_seq
     }
 
-    pub fn is_closed(&self) -> bool {
-        matches!(self.phase, SubscriptionPhase::Closed)
-    }
-
     pub fn close(&mut self) {
         self.phase = SubscriptionPhase::Closed;
     }
