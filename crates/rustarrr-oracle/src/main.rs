@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use rustarrr_oracle::collector::{CollectorConfig, collect_all};
 use rustarrr_oracle::diff::format_human_summary;
-use rustarrr_oracle::{default_fixtures_dir, privacy, run_offline_diff};
+use rustarrr_oracle::{default_fixtures_dir, run_offline_diff};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -32,10 +32,6 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         samples_per_bucket: usize,
     },
-    CheckPrivacy {
-        #[arg(long)]
-        fixtures: Option<PathBuf>,
-    },
 }
 
 #[tokio::main]
@@ -50,7 +46,6 @@ async fn main() -> ExitCode {
             max_buckets,
             samples_per_bucket,
         } => run_diff(fixtures, json, max_buckets, samples_per_bucket),
-        Command::CheckPrivacy { fixtures } => run_check_privacy(fixtures),
     };
 
     match result {
@@ -99,33 +94,5 @@ fn run_diff(
     } else {
         print!("{}", format_human_summary(&report));
     }
-    Ok(())
-}
-
-fn run_check_privacy(fixtures: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let fixtures_dir = fixtures.unwrap_or_else(default_fixtures_dir);
-    let mut total_files = 0usize;
-    let mut total_violations = 0usize;
-
-    for name in [
-        "radarr_parse_corpus.json",
-        "sonarr_parse_corpus.json",
-        "policy_scoring_fixtures.json",
-    ] {
-        let path = fixtures_dir.join(name);
-        let text = std::fs::read_to_string(&path)?;
-        let violations = privacy::scan_text(&text, &[]);
-        total_files += 1;
-        for v in &violations {
-            eprintln!("{name}: {v}");
-        }
-        total_violations += violations.len();
-    }
-
-    if total_violations > 0 {
-        return Err(format!("found {total_violations} privacy violation(s)").into());
-    }
-
-    println!("Privacy check passed: {total_files} fixture file(s), 0 violations");
     Ok(())
 }

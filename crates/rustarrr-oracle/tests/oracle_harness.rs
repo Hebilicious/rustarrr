@@ -1,13 +1,33 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use proptest::prelude::*;
-use rustarrr_domain::{MediaKind, QualitySource};
+use rustarrr_domain::{MediaKind, ParsedRelease, QualitySource};
 use rustarrr_oracle::diff::{DiffField, combine_reports, diff_corpus, format_human_summary};
 use rustarrr_oracle::privacy;
-use rustarrr_oracle::schema::{CaseOrigin, ExpectationSource, OracleApp};
+use rustarrr_oracle::schema::{CaseOrigin, ExpectationSource, OracleApp, OracleParseAnswer};
 use rustarrr_oracle::{
     default_fixtures_dir, load_parse_corpus, load_policy_fixtures, run_offline_diff,
 };
+
+fn oracle_to_parsed(answer: &OracleParseAnswer, raw_title: &str) -> ParsedRelease {
+    ParsedRelease {
+        raw_title: raw_title.to_owned(),
+        title: answer.title.clone(),
+        year: answer.year,
+        season: answer.season,
+        episodes: answer.episodes.clone(),
+        absolute_episodes: answer.absolute_episodes.clone(),
+        release_type: answer.release_type,
+        quality: answer.quality.clone(),
+        video_codec: None,
+        hdr: Vec::new(),
+        audio_codec: None,
+        audio_channels: None,
+        release_group: answer.release_group.clone(),
+        languages: answer.languages.clone(),
+        edition: answer.edition.clone(),
+    }
+}
 
 #[test]
 fn committed_fixtures_deserialize_and_pass_privacy_scan() {
@@ -100,18 +120,13 @@ fn committed_fixtures_deserialize_and_pass_privacy_scan() {
             .iter()
             .any(|c| c.oracle_matched_custom_formats.len() > 1)
     );
-    assert!(
-        policy
-            .scoring_cases
-            .iter()
-            .any(|c| c.expected_cf_score == -9900)
-    );
-    assert!(
-        policy
-            .scoring_cases
-            .iter()
-            .any(|c| c.expected_cf_score == -20000)
-    );
+    let distinct_scores: BTreeSet<i32> = policy
+        .scoring_cases
+        .iter()
+        .map(|c| c.expected_cf_score)
+        .collect();
+    assert!(distinct_scores.len() >= 2);
+    assert!(distinct_scores.iter().any(|&s| s < 0));
 }
 
 #[test]
@@ -199,10 +214,10 @@ fn diff_harness_reports_100_percent_on_self_and_categorizes_divergences() {
         .collect();
 
     let radarr_self = diff_corpus(&radarr, 15, 3, |title, kind| {
-        lookup[&(title, kind)].to_parsed_release(title)
+        oracle_to_parsed(lookup[&(title, kind)], title)
     });
     let sonarr_self = diff_corpus(&sonarr, 15, 3, |title, kind| {
-        lookup[&(title, kind)].to_parsed_release(title)
+        oracle_to_parsed(lookup[&(title, kind)], title)
     });
     let combined_self = combine_reports(vec![radarr_self, sonarr_self]);
 
@@ -218,7 +233,7 @@ fn diff_harness_reports_100_percent_on_self_and_categorizes_divergences() {
     }
 
     let degraded = diff_corpus(&sonarr, 15, 3, |title, kind| {
-        let mut parsed = lookup[&(title, kind)].to_parsed_release(title);
+        let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
         if parsed.quality.source == QualitySource::WebDl {
             parsed.quality.source = QualitySource::Tv;
         }

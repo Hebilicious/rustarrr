@@ -372,7 +372,7 @@ async fn fetch_prowlarr_titles(
     let mut titles = BTreeSet::new();
     for item in results {
         let cleaned = item.title.trim();
-        if privacy::is_safe_release_title(cleaned, forbidden_literals) {
+        if !cleaned.is_empty() && privacy::scan_text(cleaned, forbidden_literals).is_empty() {
             titles.insert(cleaned.to_owned());
             if titles.len() >= limit {
                 break;

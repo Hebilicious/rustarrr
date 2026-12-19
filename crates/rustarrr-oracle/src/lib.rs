@@ -3,7 +3,7 @@ pub mod diff;
 pub mod error;
 pub mod privacy;
 pub mod schema;
-pub mod synthetic;
+mod synthetic;
 
 use std::path::{Path, PathBuf};
 

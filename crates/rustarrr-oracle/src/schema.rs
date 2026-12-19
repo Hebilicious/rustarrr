@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rustarrr_domain::{MediaKind, ParsedRelease, Quality, ReleaseType};
+use rustarrr_domain::{MediaKind, Quality, ReleaseType};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -44,28 +44,6 @@ pub struct OracleParseAnswer {
     pub oracle_quality_name: Option<String>,
     pub is_daily: bool,
     pub is_absolute_numbering: bool,
-}
-
-impl OracleParseAnswer {
-    pub fn to_parsed_release(&self, raw_title: &str) -> ParsedRelease {
-        ParsedRelease {
-            raw_title: raw_title.to_owned(),
-            title: self.title.clone(),
-            year: self.year,
-            season: self.season,
-            episodes: self.episodes.clone(),
-            absolute_episodes: self.absolute_episodes.clone(),
-            release_type: self.release_type,
-            quality: self.quality.clone(),
-            video_codec: None,
-            hdr: Vec::new(),
-            audio_codec: None,
-            audio_channels: None,
-            release_group: self.release_group.clone(),
-            languages: self.languages.clone(),
-            edition: self.edition.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -77,11 +77,6 @@ pub fn scan_text(text: &str, forbidden_literals: &[&str]) -> Vec<PrivacyViolatio
     violations
 }
 
-pub fn is_safe_release_title(title: &str, forbidden_literals: &[&str]) -> bool {
-    let trimmed = title.trim();
-    !trimmed.is_empty() && scan_text(trimmed, forbidden_literals).is_empty()
-}
-
 fn contains_private_ipv4(line: &str) -> bool {
     let bytes = line.as_bytes();
     let mut i = 0;
