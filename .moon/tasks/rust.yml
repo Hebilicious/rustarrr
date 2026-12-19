@@ -1,0 +1,41 @@
+$schema: "https://moonrepo.dev/schemas/tasks.json"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "Cargo.toml"
+  tests:
+    - "tests/**/*"
+
+tasks:
+  check:
+    command: "cargo check -p $project"
+    inputs:
+      - "@globs(sources)"
+      - "/crates/*/Cargo.toml"
+      - "/crates/*/src/**/*"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+  test:
+    command: "cargo test -p $project"
+    inputs:
+      - "@globs(sources)"
+      - "@globs(tests)"
+      - "/crates/*/Cargo.toml"
+      - "/crates/*/src/**/*"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+  lint:
+    command: "cargo clippy -p $project --all-targets -- -D warnings"
+    inputs:
+      - "@globs(sources)"
+      - "@globs(tests)"
+      - "/crates/*/Cargo.toml"
+      - "/crates/*/src/**/*"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+  fmt:
+    command: "cargo fmt -p $project -- --check"
+    inputs:
+      - "@globs(sources)"
+      - "@globs(tests)"
