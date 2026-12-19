@@ -29,7 +29,7 @@ static RE_SEASON_PART: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RE_SEASON_PACK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?:S(?P<s1>\d{1,2})(?:-S?\d{1,2})?|Season[\s._-]+(?P<s2>\d{1,2})(?:-\d{1,2})?)(?:$|[\s._\-\)\]\(\[])").unwrap()
+    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?:S(?P<s1>\d{1,2})(?:-S?\d{1,2})?|Season[\s._]+(?P<s2>\d{1,2})(?:-\d{1,2})?)(?:$|[\s._\-\)\]\(\[])").unwrap()
 });
 
 static RE_DAILY: LazyLock<Regex> = LazyLock::new(|| {
