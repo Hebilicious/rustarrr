@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use acid_cat_core::http::HttpClient;
 use acid_cat_core::remote::{self, Handler};
 use acid_cat_core::{Kind, Outcome, Session, SubscribeOptions};
 use futures::StreamExt;
-use http::{Method, Request, StatusCode};
+use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client as HyperClient;
@@ -24,12 +24,20 @@ use rustarrr_app::schema::{
 use rustarrr_app::surfaces::{
     TARGET_API, TARGET_CLI, TARGET_MCP, capnp_server, cli_options, http_surface, mcp_surface,
 };
-use rustarrr_app::{AppContext, DomainEvent, build_app};
+use rustarrr_app::{
+    AppContext, AuthContext, DomainEvent, InMemoryEventBus, SCOPE_ADMIN, SCOPE_MEDIA_READ,
+    SCOPE_MEDIA_WRITE, build_app,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command as AsyncCommand;
 use tokio_util::sync::CancellationToken;
 
 const HANG_GUARD: Duration = Duration::from_secs(15);
+const SUBPROCESS_GUARD: Duration = Duration::from_secs(30);
+const ADMIN_TOKEN: &str = "test-admin-token";
+const READER_TOKEN: &str = "test-reader-token";
 
 struct CapabilityCase {
     id: &'static str,
@@ -43,6 +51,23 @@ struct EventCase {
     event: DomainEvent,
     expected_key: &'static str,
     expected_value: Value,
+}
+
+fn context_with_test_tokens() -> (Arc<AppContext>, Arc<InMemoryEventBus>) {
+    let bus = Arc::new(InMemoryEventBus::default());
+    let ctx = Arc::new(AppContext::with_bus(bus.clone()));
+    ctx.register_token(
+        ADMIN_TOKEN,
+        AuthContext::with_scopes(
+            Some("admin-client".to_owned()),
+            [SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, SCOPE_ADMIN],
+        ),
+    );
+    ctx.register_token(
+        READER_TOKEN,
+        AuthContext::with_scopes(Some("reader-client".to_owned()), [SCOPE_MEDIA_READ]),
+    );
+    (ctx, bus)
 }
 
 fn capability_cases() -> Vec<CapabilityCase> {
@@ -440,6 +465,10 @@ async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
         probe_client.invoke("health.get", &json!({})).await,
         Outcome::Value(ref v) if v["healthy"] == json!(true)
     ));
+    assert!(matches!(
+        probe_client.invoke("library.list", &json!({})).await,
+        Outcome::CallFailure(ref cf) if cf.kind == Kind::Unauthenticated
+    ));
     trigger.cancel();
     let serve_outcome = tokio::time::timeout(HANG_GUARD, serve_task)
         .await
@@ -453,6 +482,7 @@ async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
         }
         other => panic!("expected daemon.serve Outcome::Value, got {other:?}"),
     }
+    assert_eq!(context.current_serving_url(), None);
     cli_session.close();
 }
 
@@ -593,9 +623,123 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
 }
 
 #[tokio::test]
-async fn http_surface_runs_every_capability_and_event() {
+async fn cli_subprocess_forwards_watch_and_calls_to_running_daemon() {
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let (context, bus) = context_with_test_tokens();
+    let routes: Vec<(String, Arc<dyn Handler>)> =
+        vec![("/api".to_owned(), Arc::new(http_surface(app, context)))];
+    let server = remote::serve("127.0.0.1:0".parse().unwrap(), routes)
+        .await
+        .expect("serve daemon http");
+    let api_url = format!("{}/api", server.url());
+    let bin = env!("CARGO_BIN_EXE_rustarrr");
+
+    let mut watch_child = AsyncCommand::new(bin)
+        .args(["watch", "library.imported", "--titleId", "title-1"])
+        .env("RUSTARRR_URL", &api_url)
+        .env("RUSTARRR_TOKEN", ADMIN_TOKEN)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn rustarrr watch");
+
+    tokio::time::timeout(HANG_GUARD, bus.wait_for_subscribers(1))
+        .await
+        .expect("rustarrr watch did not register subscription");
+
+    let call_output = tokio::time::timeout(
+        HANG_GUARD,
+        AsyncCommand::new(bin)
+            .args([
+                "call",
+                "library.import",
+                r#"{"titleId":"title-1","sourcePath":"/downloads/live-forwarded.mkv"}"#,
+            ])
+            .env("RUSTARRR_URL", &api_url)
+            .env("RUSTARRR_TOKEN", ADMIN_TOKEN)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("forwarded call timeout")
+    .expect("forwarded call output");
+    assert!(
+        call_output.status.success(),
+        "forwarded library.import failed: {}",
+        String::from_utf8_lossy(&call_output.stderr)
+    );
+
+    let stdout = watch_child.stdout.take().expect("watch stdout");
+    let mut lines = BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(HANG_GUARD, lines.next_line())
+        .await
+        .expect("watch stdout line timeout")
+        .expect("watch stdout io")
+        .expect("watch stdout eof before event");
+    let parsed: Value = serde_json::from_str(&line).expect("parse forwarded watch json");
+    assert_eq!(parsed["name"], json!("library.imported"));
+    assert_eq!(parsed["data"]["titleId"], json!("title-1"));
+    assert!(parsed["data"]["mediaFileId"].as_str().is_some());
+
+    let _ = watch_child.kill().await;
+    let _ = watch_child.wait().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn daemon_mcp_stdio_smoke_test() {
+    let bin = env!("CARGO_BIN_EXE_rustarrr");
+    let mut child = AsyncCommand::new(bin)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn rustarrr mcp");
+
+    let mut stdin = child.stdin.take().expect("mcp stdin");
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "smoke", "version": "0.1.0" }
+        }
+    });
+    stdin
+        .write_all(format!("{init}\n").as_bytes())
+        .await
+        .expect("write initialize");
+    stdin.shutdown().await.expect("close stdin");
+    drop(stdin);
+
+    let output = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
+        .await
+        .expect("rustarrr mcp timeout")
+        .expect("rustarrr mcp output");
+    assert!(
+        output.status.success(),
+        "rustarrr mcp failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout_text = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout_text
+        .lines()
+        .next()
+        .expect("mcp stdio must respond to initialize");
+    let resp: Value = serde_json::from_str(first_line).expect("parse mcp stdio response");
+    assert_eq!(resp["id"], json!(1));
+    assert_eq!(resp["result"]["serverInfo"]["name"], json!("rustarrr"));
+}
+
+#[tokio::test]
+async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
+    let app = build_app().expect("build app");
+    let (context, _) = context_with_test_tokens();
     let routes: Vec<(String, Arc<dyn Handler>)> = vec![(
         "/api".to_owned(),
         Arc::new(http_surface(app, context.clone())),
@@ -603,8 +747,61 @@ async fn http_surface_runs_every_capability_and_event() {
     let server = remote::serve("127.0.0.1:0".parse().unwrap(), routes)
         .await
         .expect("serve http");
+    let api_url = format!("{}/api", server.url());
 
-    let client = HttpClient::new(&format!("{}/api", server.url())).expect("http client");
+    let anon = HttpClient::new(&api_url).expect("anon http client");
+    assert!(matches!(
+        anon.invoke("health.get", &json!({})).await,
+        Outcome::Value(ref v) if v["healthy"] == json!(true)
+    ));
+    assert!(matches!(
+        anon.invoke("library.add", &json!({ "titleId": "unauth", "kind": "movie", "name": "No" })).await,
+        Outcome::CallFailure(ref cf) if cf.kind == Kind::Unauthenticated
+    ));
+    assert!(matches!(
+        anon.invoke("indexer.add", &json!({ "name": "No", "definition": "torznab" })).await,
+        Outcome::CallFailure(ref cf) if cf.kind == Kind::Unauthenticated
+    ));
+
+    let raw_http = HyperClient::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let unauth_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("{api_url}/capabilities/library.list"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from("{}")))
+        .expect("unauth request");
+    let unauth_resp = raw_http.request(unauth_req).await.expect("unauth response");
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauth_resp
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer")
+    );
+
+    let reader = HttpClient::new(&api_url)
+        .expect("reader http client")
+        .header("Authorization", &format!("Bearer {READER_TOKEN}"))
+        .expect("reader header");
+    assert!(matches!(
+        reader.invoke("library.list", &json!({})).await,
+        Outcome::Value(_)
+    ));
+    assert!(matches!(
+        reader
+            .invoke(
+                "library.add",
+                &json!({ "titleId": "forbid", "kind": "movie", "name": "Forbid" }),
+            )
+            .await,
+        Outcome::CallFailure(ref cf) if cf.kind == Kind::Forbidden
+    ));
+
+    let client = HttpClient::new(&api_url)
+        .expect("admin http client")
+        .header("Authorization", &format!("Bearer {ADMIN_TOKEN}"))
+        .expect("admin header");
     let listed = client.capabilities().await.expect("list capabilities");
     let ids: BTreeSet<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
     assert!(!ids.contains("daemon.serve"));
@@ -645,9 +842,9 @@ async fn http_surface_runs_every_capability_and_event() {
 }
 
 #[tokio::test]
-async fn capnp_surface_runs_every_capability_and_event() {
+async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() {
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let (context, _) = context_with_test_tokens();
     let server = capnp_server(app, context.clone());
     let served = serve_capnp(
         server,
@@ -659,20 +856,60 @@ async fn capnp_surface_runs_every_capability_and_event() {
     .await
     .expect("serve capnp");
 
-    let client = dial(DialOptions {
+    let cancel = CancellationToken::new();
+    let anon_client = dial(DialOptions {
         address: Some(served.address.clone()),
-        mode: CapnpMode::Direct,
+        mode: CapnpMode::Gate,
+        bearer_token: String::new(),
         ..DialOptions::default()
     })
     .await
-    .expect("dial capnp");
+    .expect("dial anon capnp");
+    assert!(matches!(
+        anon_client.invoke("health.get", json!({}), &cancel).await,
+        Outcome::Value(ref v) if v["healthy"] == json!(true)
+    ));
+    assert!(matches!(
+        anon_client
+            .invoke(
+                "library.add",
+                json!({ "titleId": "no", "kind": "movie", "name": "No" }),
+                &cancel,
+            )
+            .await,
+        Outcome::CallFailure(ref cf) if cf.kind == Kind::Unauthenticated
+    ));
+    anon_client.close().await;
+
+    let bad_dial = dial(DialOptions {
+        address: Some(served.address.clone()),
+        mode: CapnpMode::Gate,
+        bearer_token: "invalid-token".to_owned(),
+        ..DialOptions::default()
+    })
+    .await;
+    if let Ok(bad_client) = bad_dial {
+        assert!(matches!(
+            bad_client.invoke("health.get", json!({}), &cancel).await,
+            Outcome::CallFailure(_)
+        ));
+        bad_client.close().await;
+    }
+
+    let client = dial(DialOptions {
+        address: Some(served.address.clone()),
+        mode: CapnpMode::Gate,
+        bearer_token: ADMIN_TOKEN.to_owned(),
+        ..DialOptions::default()
+    })
+    .await
+    .expect("dial admin capnp");
 
     let listed = client.capabilities().await.expect("capnp capabilities");
     let ids: BTreeSet<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
     assert!(!ids.contains("daemon.serve"));
     assert!(!ids.contains("daemon.mcp"));
 
-    let cancel = CancellationToken::new();
     for case in capability_cases() {
         assert!(ids.contains(case.id), "Cap'n Proto missing {}", case.id);
         match client.invoke(case.id, case.input, &cancel).await {
@@ -712,9 +949,9 @@ async fn capnp_surface_runs_every_capability_and_event() {
 }
 
 #[tokio::test]
-async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
+async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_mcp_skills() {
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let (context, _) = context_with_test_tokens();
     let mcp = Arc::new(mcp_surface(app, context.clone()));
     let routes: Vec<(String, Arc<dyn Handler>)> = vec![("/mcp".to_owned(), mcp.clone())];
     let server = remote::serve("127.0.0.1:0".parse().unwrap(), routes)
@@ -731,11 +968,67 @@ async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
     let card_res = http.request(card_req).await.expect("card response");
     assert_eq!(card_res.status(), StatusCode::OK);
 
-    let discover = mcp_rpc(&http, &mcp_url, "server/discover", None, json!({})).await;
+    let discover = mcp_rpc(&http, &mcp_url, None, "server/discover", None, json!({})).await;
     assert!(discover["result"]["capabilities"]["tools"].is_object());
     assert!(discover["result"]["capabilities"]["resources"].is_object());
 
-    let tools_resp = mcp_rpc(&http, &mcp_url, "tools/list", None, json!({})).await;
+    let anon_health = mcp_rpc(
+        &http,
+        &mcp_url,
+        None,
+        "tools/call",
+        Some("health.get"),
+        json!({ "name": "health.get", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(
+        anon_health["result"]["structuredContent"]["healthy"],
+        json!(true)
+    );
+
+    let anon_write = mcp_rpc(
+        &http,
+        &mcp_url,
+        None,
+        "tools/call",
+        Some("library.add"),
+        json!({
+            "name": "library.add",
+            "arguments": { "titleId": "unauth", "kind": "movie", "name": "Unauth" }
+        }),
+    )
+    .await;
+    assert!(
+        anon_write["error"].is_object() || anon_write["result"]["isError"] == json!(true),
+        "unauthenticated MCP library.add must fail: {anon_write}"
+    );
+
+    let reader_write = mcp_rpc(
+        &http,
+        &mcp_url,
+        Some(READER_TOKEN),
+        "tools/call",
+        Some("library.add"),
+        json!({
+            "name": "library.add",
+            "arguments": { "titleId": "forbid", "kind": "movie", "name": "Forbid" }
+        }),
+    )
+    .await;
+    assert!(
+        reader_write["error"].is_object() || reader_write["result"]["isError"] == json!(true),
+        "read-only MCP library.add must be forbidden: {reader_write}"
+    );
+
+    let tools_resp = mcp_rpc(
+        &http,
+        &mcp_url,
+        Some(ADMIN_TOKEN),
+        "tools/list",
+        None,
+        json!({}),
+    )
+    .await;
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
@@ -764,6 +1057,7 @@ async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
         let resp = mcp_rpc(
             &http,
             &mcp_url,
+            Some(ADMIN_TOKEN),
             "tools/call",
             Some(case.id),
             json!({ "name": case.id, "arguments": case.input }),
@@ -783,7 +1077,15 @@ async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
         );
     }
 
-    let events_resp = mcp_rpc(&http, &mcp_url, "events/list", None, json!({})).await;
+    let events_resp = mcp_rpc(
+        &http,
+        &mcp_url,
+        Some(ADMIN_TOKEN),
+        "events/list",
+        None,
+        json!({}),
+    )
+    .await;
     let listed_events: BTreeSet<&str> = events_resp["result"]["events"]
         .as_array()
         .expect("events array")
@@ -797,70 +1099,73 @@ async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
             case.id
         );
 
-        let stream_req = Request::builder()
-            .method(Method::POST)
-            .uri(&mcp_url)
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream")
-            .header("mcp-protocol-version", "2026-07-28")
-            .header("mcp-method", "events/stream")
-            .header("mcp-name", case.id)
-            .body(Full::new(Bytes::from(
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "events/stream",
-                    "params": {
-                        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
-                        "name": case.id,
-                        "arguments": case.input
-                    }
-                })
-                .to_string(),
-            )))
-            .expect("events/stream request");
-        let response = http
-            .request(stream_req)
-            .await
-            .expect("events/stream response");
-        assert_eq!(response.status(), StatusCode::OK);
-        let mut body = response.into_body();
-        let mut buffer = String::new();
-        let mut active_seen = false;
-        let mut occurrence_data: Option<Value> = None;
-
-        while occurrence_data.is_none() {
-            let frame = tokio::time::timeout(HANG_GUARD, body.frame())
+        let payload = tokio::time::timeout(HANG_GUARD, async {
+            let stream_req = Request::builder()
+                .method(Method::POST)
+                .uri(&mcp_url)
+                .header(header::AUTHORIZATION, format!("Bearer {ADMIN_TOKEN}"))
+                .header("content-type", "application/json")
+                .header("accept", "text/event-stream")
+                .header("mcp-protocol-version", "2026-07-28")
+                .header("mcp-method", "events/stream")
+                .header("mcp-name", case.id)
+                .body(Full::new(Bytes::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "events/stream",
+                        "params": {
+                            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+                            "name": case.id,
+                            "arguments": case.input
+                        }
+                    })
+                    .to_string(),
+                )))
+                .expect("events/stream request");
+            let response = http
+                .request(stream_req)
                 .await
-                .expect("MCP SSE frame timeout")
-                .expect("MCP SSE frame")
-                .expect("MCP SSE chunk");
-            if let Ok(bytes) = frame.into_data() {
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(pos) = buffer.find("\n\n") {
-                    let block = buffer[..pos].to_owned();
-                    buffer.drain(..pos + 2);
-                    for line in block.lines() {
-                        if let Some(raw) = line.strip_prefix("data: ")
-                            && let Ok(msg) = serde_json::from_str::<Value>(raw)
-                        {
-                            match msg["method"].as_str() {
-                                Some("notifications/events/active") if !active_seen => {
-                                    active_seen = true;
-                                    context.publish_event(case.event.clone());
+                .expect("events/stream response");
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut body = response.into_body();
+            let mut buffer = String::new();
+            let mut active_seen = false;
+
+            loop {
+                let frame = body
+                    .frame()
+                    .await
+                    .expect("MCP SSE frame")
+                    .expect("MCP SSE chunk");
+                if let Ok(bytes) = frame.into_data() {
+                    buffer.push_str(&String::from_utf8_lossy(&bytes));
+                    while let Some(pos) = buffer.find("\n\n") {
+                        let block = buffer[..pos].to_owned();
+                        buffer.drain(..pos + 2);
+                        for line in block.lines() {
+                            if let Some(raw) = line.strip_prefix("data: ")
+                                && let Ok(msg) = serde_json::from_str::<Value>(raw)
+                            {
+                                match msg["method"].as_str() {
+                                    Some("notifications/events/active") if !active_seen => {
+                                        active_seen = true;
+                                        context.publish_event(case.event.clone());
+                                    }
+                                    Some("notifications/events/event") => {
+                                        return msg["params"]["data"].clone();
+                                    }
+                                    _ => {}
                                 }
-                                Some("notifications/events/event") => {
-                                    occurrence_data = Some(msg["params"]["data"].clone());
-                                }
-                                _ => {}
                             }
                         }
                     }
                 }
             }
-        }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("MCP SSE whole-operation timeout for {}", case.id));
 
-        let payload = occurrence_data.expect("MCP occurrence payload");
         assert_eq!(
             payload[case.expected_key], case.expected_value,
             "MCP event {} mismatch: {payload}",
@@ -878,7 +1183,7 @@ async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
         .collect();
     let expected_digest = format!("sha256:{digest_hex}");
 
-    let skills_list = mcp_rpc(&http, &mcp_url, "skills/list", None, json!({})).await;
+    let skills_list = mcp_rpc(&http, &mcp_url, None, "skills/list", None, json!({})).await;
     let skill_entries = skills_list["result"]["skills"]
         .as_array()
         .expect("skills array");
@@ -896,6 +1201,7 @@ async fn mcp_surface_runs_every_capability_event_and_passes_check_mcp_skills() {
     let read_skill = mcp_rpc(
         &http,
         &mcp_url,
+        None,
         "resources/read",
         Some("skill://rustarrr/SKILL.md"),
         json!({ "uri": "skill://rustarrr/SKILL.md" }),
@@ -923,31 +1229,53 @@ console.log(JSON.stringify({ total: checks.length, failed }));
 if (checks.length === 0 || failed.length > 0) process.exit(1);
 "#;
 
-    let mcp_url_for_child = mcp_url.clone();
-    let check_output = tokio::task::spawn_blocking(move || {
-        Command::new("pnpm")
-            .args([
-                "dlx",
-                "--package=@acid-cat/cli@0.50.0",
-                "node",
-                "--input-type=module",
-                "-e",
-                script,
-            ])
-            .env("MCP_URL", &mcp_url_for_child)
-            .env("CATALOG_PATH", &catalog_path)
-            .env("TARGET", TARGET_MCP)
-            .output()
-            .expect("run checkMcpSkills")
-    })
-    .await
-    .expect("join checkMcpSkills");
+    let mut child = AsyncCommand::new("pnpm")
+        .args([
+            "dlx",
+            "--package=@acid-cat/cli@0.50.0",
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+        ])
+        .env("MCP_URL", &mcp_url)
+        .env("CATALOG_PATH", &catalog_path)
+        .env("TARGET", TARGET_MCP)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn checkMcpSkills");
 
-    let stdout_text = String::from_utf8_lossy(&check_output.stdout);
+    let mut stdout_pipe = child.stdout.take().expect("child stdout");
+    let mut stderr_pipe = child.stderr.take().expect("child stderr");
+    let wait_res = tokio::time::timeout(SUBPROCESS_GUARD, async {
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let (status, _, _) = tokio::try_join!(
+            child.wait(),
+            tokio::io::AsyncReadExt::read_to_end(&mut stdout_pipe, &mut stdout_buf),
+            tokio::io::AsyncReadExt::read_to_end(&mut stderr_pipe, &mut stderr_buf),
+        )?;
+        Ok::<_, std::io::Error>((status, stdout_buf, stderr_buf))
+    })
+    .await;
+
+    let (status, stdout_buf, stderr_buf) = match wait_res {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => panic!("checkMcpSkills IO error: {error}"),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            panic!("checkMcpSkills timed out after {SUBPROCESS_GUARD:?}");
+        }
+    };
+
+    let stdout_text = String::from_utf8_lossy(&stdout_buf);
     assert!(
-        check_output.status.success(),
+        status.success(),
         "checkMcpSkills failed:\nstdout: {stdout_text}\nstderr: {}",
-        String::from_utf8_lossy(&check_output.stderr)
+        String::from_utf8_lossy(&stderr_buf)
     );
     let report_line = stdout_text
         .lines()
@@ -967,6 +1295,7 @@ if (checks.length === 0 || failed.length > 0) process.exit(1);
 async fn mcp_rpc(
     client: &HyperClient<hyper_util::client::legacy::connect::HttpConnector, Full<Bytes>>,
     url: &str,
+    bearer_token: Option<&str>,
     method: &str,
     name: Option<&str>,
     params: Value,
@@ -978,6 +1307,9 @@ async fn mcp_rpc(
         .header("accept", "application/json")
         .header("mcp-protocol-version", "2026-07-28")
         .header("mcp-method", method);
+    if let Some(token) = bearer_token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
     if let Some(name) = name {
         builder = builder.header("mcp-name", name);
     }

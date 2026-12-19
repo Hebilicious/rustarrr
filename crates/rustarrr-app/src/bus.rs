@@ -1,12 +1,11 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use acid_cat_core::{Defect, Emitted};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, BoxStream, StreamExt};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
@@ -62,11 +61,34 @@ pub trait EventBus: Send + Sync {
     fn subscribe(&self, cursor: Option<&str>, max_age_ms: Option<u64>) -> BusStream;
 }
 
+struct HistoryState {
+    last_sequence: u64,
+    entries: VecDeque<EventEnvelope>,
+}
+
+struct SubscriberGuard {
+    count: Arc<watch::Sender<usize>>,
+}
+
+impl SubscriberGuard {
+    fn acquire(count: Arc<watch::Sender<usize>>) -> Self {
+        count.send_modify(|value| *value += 1);
+        Self { count }
+    }
+}
+
+impl Drop for SubscriberGuard {
+    fn drop(&mut self) {
+        self.count
+            .send_modify(|value| *value = value.saturating_sub(1));
+    }
+}
+
 pub struct InMemoryEventBus {
-    next_sequence: AtomicU64,
     history_limit: usize,
-    history: Mutex<VecDeque<EventEnvelope>>,
+    history: Mutex<HistoryState>,
     sender: broadcast::Sender<EventEnvelope>,
+    subscribers: Arc<watch::Sender<usize>>,
 }
 
 impl Default for InMemoryEventBus {
@@ -77,89 +99,120 @@ impl Default for InMemoryEventBus {
 
 impl InMemoryEventBus {
     pub fn new(channel_capacity: usize, history_limit: usize) -> Self {
-        let (sender, _) = broadcast::channel(channel_capacity.max(16));
+        let (sender, _) = broadcast::channel(channel_capacity.max(1));
+        let (subscribers, _) = watch::channel(0);
         Self {
-            next_sequence: AtomicU64::new(1),
             history_limit: history_limit.max(1),
-            history: Mutex::new(VecDeque::new()),
+            history: Mutex::new(HistoryState {
+                last_sequence: 0,
+                entries: VecDeque::new(),
+            }),
             sender,
+            subscribers: Arc::new(subscribers),
         }
+    }
+
+    pub fn publish_at(&self, event: DomainEvent, timestamp: DateTime<Utc>) -> EventEnvelope {
+        let mut state = self
+            .history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.last_sequence += 1;
+        let sequence = state.last_sequence;
+        let envelope = EventEnvelope {
+            sequence,
+            event_id: format!("evt-{sequence}"),
+            timestamp,
+            event,
+        };
+        if state.entries.len() >= self.history_limit {
+            state.entries.pop_front();
+        }
+        state.entries.push_back(envelope.clone());
+        let _ = self.sender.send(envelope.clone());
+        envelope
+    }
+
+    pub async fn wait_for_subscribers(&self, min_count: usize) {
+        let mut rx = self.subscribers.subscribe();
+        let _ = rx.wait_for(|count| *count >= min_count).await;
     }
 }
 
 impl EventBus for InMemoryEventBus {
     fn publish(&self, event: DomainEvent) -> EventEnvelope {
-        let mut history = self
-            .history
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
-        let envelope = EventEnvelope {
-            sequence,
-            event_id: format!("evt-{sequence}"),
-            timestamp: Utc::now(),
-            event,
-        };
-        if history.len() >= self.history_limit {
-            history.pop_front();
-        }
-        history.push_back(envelope.clone());
-        let _ = self.sender.send(envelope.clone());
-        envelope
+        self.publish_at(event, Utc::now())
     }
 
     fn subscribe(&self, cursor: Option<&str>, max_age_ms: Option<u64>) -> BusStream {
         let now = Utc::now();
         let cutoff = max_age_ms.map(|ms| now - chrono::Duration::milliseconds(ms as i64));
 
-        let (replay, last_replayed_seq, receiver) = {
-            let history = self
+        let (replay, current_seq, pending_live_truncated, receiver, guard) = {
+            let state = self
                 .history
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let receiver = self.sender.subscribe();
+            let guard = SubscriberGuard::acquire(self.subscribers.clone());
+            let current_seq = state.last_sequence;
             let mut records = Vec::new();
-            let mut last_seq = history.back().map_or(0, |item| item.sequence);
+            let mut pending_truncated = false;
 
-            if let Some(raw_cursor) = cursor
-                && let Ok(parsed) = raw_cursor.parse::<u64>()
-            {
-                let oldest_seq = history.front().map(|item| item.sequence);
-                let mut truncated = oldest_seq.is_some_and(|oldest| parsed + 1 < oldest);
-                for item in history.iter().filter(|item| item.sequence > parsed) {
-                    if cutoff.is_some_and(|limit| item.timestamp < limit) {
-                        continue;
+            if let Some(raw_cursor) = cursor {
+                match raw_cursor.parse::<u64>() {
+                    Ok(parsed) if parsed > current_seq => {
+                        pending_truncated = true;
                     }
-                    records.push(BusRecord {
-                        envelope: item.clone(),
-                        truncated,
-                    });
-                    truncated = false;
-                    last_seq = item.sequence;
+                    Ok(parsed) => {
+                        if state
+                            .entries
+                            .front()
+                            .is_some_and(|oldest| parsed + 1 < oldest.sequence)
+                        {
+                            pending_truncated = true;
+                        }
+                        for item in state.entries.iter().filter(|item| item.sequence > parsed) {
+                            if cutoff.is_some_and(|limit| item.timestamp < limit) {
+                                pending_truncated = true;
+                                continue;
+                            }
+                            let truncated = std::mem::take(&mut pending_truncated);
+                            records.push(BusRecord {
+                                envelope: item.clone(),
+                                truncated,
+                            });
+                        }
+                    }
+                    Err(_) => {
+                        pending_truncated = true;
+                    }
                 }
-                last_seq = last_seq.max(parsed);
             }
-            (records, last_seq, receiver)
+
+            (records, current_seq, pending_truncated, receiver, guard)
         };
 
         let replay_stream = stream::iter(replay.into_iter().map(Ok));
-        let mut lagged = false;
+        let mut pending_truncated = pending_live_truncated;
         let live_stream = BroadcastStream::new(receiver).filter_map(move |item| {
+            let _keep_guard = &guard;
             let output = match item {
-                Ok(envelope) if envelope.sequence > last_replayed_seq => {
-                    let was_lagged = std::mem::take(&mut lagged);
+                Ok(envelope) if envelope.sequence > current_seq => {
                     if cutoff.is_some_and(|limit| envelope.timestamp < limit) {
+                        pending_truncated = true;
                         None
                     } else {
+                        let truncated = std::mem::take(&mut pending_truncated);
                         Some(Ok(BusRecord {
                             envelope,
-                            truncated: was_lagged,
+                            truncated,
                         }))
                     }
                 }
                 Ok(_) => None,
                 Err(BroadcastStreamRecvError::Lagged(_)) => {
-                    lagged = true;
+                    pending_truncated = true;
                     None
                 }
             };
@@ -180,19 +233,23 @@ where
     P: Send + 'static,
     F: FnMut(&DomainEvent) -> Option<P> + Send + 'static,
 {
+    let mut pending_truncated = false;
     bus.subscribe(cursor, max_age_ms)
         .filter_map(move |item| {
             let mapped = match item {
-                Ok(record) => map(&record.envelope.event).map(|payload| {
-                    let mut emitted = Emitted::new(payload)
-                        .event_id(record.envelope.event_id.clone())
-                        .timestamp(record.envelope.timestamp_rfc3339())
-                        .cursor(record.envelope.cursor());
-                    if record.truncated {
-                        emitted = emitted.truncated();
-                    }
-                    Ok(emitted)
-                }),
+                Ok(record) => {
+                    pending_truncated |= record.truncated;
+                    map(&record.envelope.event).map(|payload| {
+                        let mut emitted = Emitted::new(payload)
+                            .event_id(record.envelope.event_id.clone())
+                            .timestamp(record.envelope.timestamp_rfc3339())
+                            .cursor(record.envelope.cursor());
+                        if std::mem::take(&mut pending_truncated) {
+                            emitted = emitted.truncated();
+                        }
+                        Ok(emitted)
+                    })
+                }
                 Err(defect) => Some(Err(defect)),
             };
             std::future::ready(mapped)

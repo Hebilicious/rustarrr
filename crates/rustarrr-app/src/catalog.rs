@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use acid_cat_core::cli::CliAliases;
-use acid_cat_core::{App, Application, Skill, Target, fail};
+use acid_cat_core::{
+    App, Application, CapabilityDefinition, EventDefinition, Provider, Skill, Target, fail,
+};
 use serde_json::json;
 
 use crate::bus::{DomainEvent, subscribe_filtered};
@@ -38,6 +40,44 @@ const PUBLIC_TARGETS: [&str; 3] = [TARGET_CLI, TARGET_MCP, TARGET_API];
 const SKILL_MD: &[u8] = include_bytes!("../../../skills/rustarrr/SKILL.md");
 
 pub fn build_app() -> Result<Arc<Application<AppContext>>, Vec<String>> {
+    build_app_with_provider(None)
+}
+
+pub fn build_forwarded_app(
+    provider: Arc<dyn Provider>,
+) -> Result<Arc<Application<AppContext>>, Vec<String>> {
+    build_app_with_provider(Some(provider))
+}
+
+fn maybe_forward_cap<X, O, F>(
+    def: CapabilityDefinition<AppContext, X, O, F>,
+    remote: &Option<Arc<dyn Provider>>,
+) -> CapabilityDefinition<AppContext, X, O, F> {
+    match remote {
+        Some(provider) => {
+            let provider = provider.clone();
+            def.forward(move |_| provider.clone())
+        }
+        None => def,
+    }
+}
+
+fn maybe_forward_event<X, P>(
+    def: EventDefinition<AppContext, X, P>,
+    remote: &Option<Arc<dyn Provider>>,
+) -> EventDefinition<AppContext, X, P> {
+    match remote {
+        Some(provider) => {
+            let provider = provider.clone();
+            def.forward(move |_| provider.clone())
+        }
+        None => def,
+    }
+}
+
+fn build_app_with_provider(
+    remote: Option<Arc<dyn Provider>>,
+) -> Result<Arc<Application<AppContext>>, Vec<String>> {
     let title_find = Capability::new(
         "title.find",
         "Search films, series, and anime and report library, monitoring, and stream availability.",
@@ -757,42 +797,42 @@ pub fn build_app() -> Result<Arc<Application<AppContext>>, Vec<String>> {
         )
         .cli_aliases(TARGET_CLI, aliases)
         .skill(Skill::new("rustarrr").file("SKILL.md", SKILL_MD.to_vec()))
-        .capability(title_find)
-        .capability(title_get)
-        .capability(library_add)
-        .capability(library_list)
-        .capability(library_status)
-        .capability(library_remove)
-        .capability(library_import)
-        .capability(download_list)
-        .capability(download_releases)
-        .capability(download_grab)
-        .capability(download_magnet)
-        .capability(download_cancel)
-        .capability(stream_find)
-        .capability(indexer_add)
-        .capability(indexer_list)
-        .capability(indexer_test)
-        .capability(indexer_search)
-        .capability(subtitle_find)
-        .capability(subtitle_get)
-        .capability(subtitle_sync)
-        .capability(subtitle_check)
-        .capability(profile_list)
-        .capability(profile_set)
-        .capability(policy_list)
-        .capability(policy_set)
-        .capability(health_get)
+        .capability(maybe_forward_cap(title_find, &remote))
+        .capability(maybe_forward_cap(title_get, &remote))
+        .capability(maybe_forward_cap(library_add, &remote))
+        .capability(maybe_forward_cap(library_list, &remote))
+        .capability(maybe_forward_cap(library_status, &remote))
+        .capability(maybe_forward_cap(library_remove, &remote))
+        .capability(maybe_forward_cap(library_import, &remote))
+        .capability(maybe_forward_cap(download_list, &remote))
+        .capability(maybe_forward_cap(download_releases, &remote))
+        .capability(maybe_forward_cap(download_grab, &remote))
+        .capability(maybe_forward_cap(download_magnet, &remote))
+        .capability(maybe_forward_cap(download_cancel, &remote))
+        .capability(maybe_forward_cap(stream_find, &remote))
+        .capability(maybe_forward_cap(indexer_add, &remote))
+        .capability(maybe_forward_cap(indexer_list, &remote))
+        .capability(maybe_forward_cap(indexer_test, &remote))
+        .capability(maybe_forward_cap(indexer_search, &remote))
+        .capability(maybe_forward_cap(subtitle_find, &remote))
+        .capability(maybe_forward_cap(subtitle_get, &remote))
+        .capability(maybe_forward_cap(subtitle_sync, &remote))
+        .capability(maybe_forward_cap(subtitle_check, &remote))
+        .capability(maybe_forward_cap(profile_list, &remote))
+        .capability(maybe_forward_cap(profile_set, &remote))
+        .capability(maybe_forward_cap(policy_list, &remote))
+        .capability(maybe_forward_cap(policy_set, &remote))
+        .capability(maybe_forward_cap(health_get, &remote))
         .capability(daemon_serve)
         .capability(daemon_mcp)
-        .event(release_grabbed)
-        .event(download_progressed)
-        .event(download_completed)
-        .event(download_failed)
-        .event(library_imported)
-        .event(library_ready)
-        .event(episode_aired)
-        .event(health_changed)
+        .event(maybe_forward_event(release_grabbed, &remote))
+        .event(maybe_forward_event(download_progressed, &remote))
+        .event(maybe_forward_event(download_completed, &remote))
+        .event(maybe_forward_event(download_failed, &remote))
+        .event(maybe_forward_event(library_imported, &remote))
+        .event(maybe_forward_event(library_ready, &remote))
+        .event(maybe_forward_event(episode_aired, &remote))
+        .event(maybe_forward_event(health_changed, &remote))
         .build()
 }
 

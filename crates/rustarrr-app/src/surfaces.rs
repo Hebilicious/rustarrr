@@ -1,16 +1,19 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use acid_cat_core::capnp::{CapnpMode, ServeOptions, Server, ServerOptions, serve as serve_capnp};
+use acid_cat_core::capnp::{
+    AuthRefusal, AuthRequest, CapnpMode, ServeOptions, Server, ServerOptions, serve as serve_capnp,
+};
 use acid_cat_core::cli::CliOptions;
 use acid_cat_core::http::{HttpOptions, HttpSurface};
 use acid_cat_core::mcp::{McpOptions, McpStdioOptions, McpSurface, serve_stdio};
-use acid_cat_core::remote::{Handler, Listen, serve_until_cancelled};
+use acid_cat_core::remote::{Handler, Listen, Refusal, serve_until_cancelled};
 use acid_cat_core::{Application, RunResult, fail};
+use http::{HeaderValue, StatusCode, header};
 use tokio_util::sync::CancellationToken;
 
 use crate::schema::{DaemonServeFailure, DaemonServeInput, DaemonServeOutput};
-use crate::state::AppContext;
+use crate::state::{AppContext, AuthContext};
 
 pub const APP_NAME: &str = "rustarrr";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -18,45 +21,102 @@ pub const TARGET_CLI: &str = "cli";
 pub const TARGET_MCP: &str = "mcp";
 pub const TARGET_API: &str = "api";
 
+fn extract_bearer(parts: &http::request::Parts) -> Option<String> {
+    let raw = parts.headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = raw.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+fn stamp_www_authenticate(
+    _parts: &http::request::Parts,
+    status: StatusCode,
+    _ctx: &AppContext,
+    headers: &mut http::HeaderMap,
+) {
+    if status == StatusCode::UNAUTHORIZED {
+        headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+}
+
 pub fn http_surface(
     app: Arc<Application<AppContext>>,
     context: Arc<AppContext>,
 ) -> HttpSurface<AppContext> {
-    HttpSurface::new(
+    HttpSurface::with_request_context(
         app,
-        context,
+        move |parts: &http::request::Parts| {
+            let token = extract_bearer(parts);
+            let ctx = context.clone();
+            async move {
+                let auth = ctx.authenticate_bearer(token.as_deref());
+                Ok::<AppContext, Refusal>(ctx.with_auth(auth))
+            }
+        },
         HttpOptions {
             target: TARGET_API.to_owned(),
             base: "/api".to_owned(),
             ..HttpOptions::default()
         },
     )
+    .on_response(stamp_www_authenticate)
 }
 
 pub fn mcp_surface(
     app: Arc<Application<AppContext>>,
     context: Arc<AppContext>,
 ) -> McpSurface<AppContext> {
-    McpSurface::new(
+    McpSurface::with_request_context(
         app,
-        context,
+        move |parts: &http::request::Parts| {
+            let token = extract_bearer(parts);
+            let ctx = context.clone();
+            async move {
+                let auth = ctx.authenticate_bearer(token.as_deref());
+                Ok::<AppContext, Refusal>(ctx.with_auth(auth))
+            }
+        },
         McpOptions {
             target: TARGET_MCP.to_owned(),
             ..McpOptions::new(APP_NAME, APP_VERSION)
         },
     )
+    .principal_from_context(|ctx| ctx.auth().principal.clone())
+    .on_response(stamp_www_authenticate)
 }
 
 pub fn capnp_server(
     app: Arc<Application<AppContext>>,
     context: Arc<AppContext>,
 ) -> Arc<Server<AppContext>> {
+    let auth_ctx = context;
     Server::new(
         app,
         ServerOptions {
             target: TARGET_API.to_owned(),
-            context: Some(context),
-            mode: CapnpMode::Direct,
+            context: None,
+            mode: CapnpMode::Gate,
+            authenticate: Some(Arc::new(move |req: AuthRequest| {
+                let ctx = auth_ctx.clone();
+                Box::pin(async move {
+                    if req.bearer_token.trim().is_empty() {
+                        return Ok(Arc::new(ctx.with_auth(AuthContext::anonymous())));
+                    }
+                    let auth = ctx.authenticate_bearer(Some(&req.bearer_token));
+                    if auth.principal.is_none() {
+                        return Err(AuthRefusal {
+                            status: 401,
+                            message: "Invalid bearer token.".to_owned(),
+                        });
+                    }
+                    Ok(Arc::new(ctx.with_auth(auth)))
+                })
+            })),
             ..Default::default()
         },
     )
@@ -74,12 +134,25 @@ pub async fn run_mcp_stdio(app: Arc<Application<AppContext>>, context: Arc<AppCo
     serve_stdio(app, context, options).await;
 }
 
+struct ServingGuard {
+    context: Arc<AppContext>,
+}
+
+impl Drop for ServingGuard {
+    fn drop(&mut self) {
+        self.context.clear_serving();
+    }
+}
+
 pub async fn run_daemon_serve(
     app: Arc<Application<AppContext>>,
     context: Arc<AppContext>,
     input: DaemonServeInput,
     cancel: CancellationToken,
 ) -> RunResult<DaemonServeOutput, DaemonServeFailure> {
+    let _serving_guard = ServingGuard {
+        context: context.clone(),
+    };
     let host_str = input.host.as_deref().unwrap_or("127.0.0.1");
     let ip: IpAddr = match host_str.parse() {
         Ok(ip) => ip,

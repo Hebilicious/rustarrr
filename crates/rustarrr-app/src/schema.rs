@@ -623,6 +623,12 @@ pub enum DownloadCancelFailure {
         #[serde(rename = "downloadId")]
         download_id: String,
     },
+    InvalidState {
+        #[serde(rename = "downloadId")]
+        download_id: String,
+        state: DownloadState,
+        message: String,
+    },
     ClientUnavailable {
         message: String,
     },

@@ -1091,6 +1091,30 @@
             "downloadId"
           ],
           "type": "object"
+        },
+        "InvalidState": {
+          "properties": {
+            "_tag": {
+              "const": "InvalidState",
+              "type": "string"
+            },
+            "downloadId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/DownloadState"
+            }
+          },
+          "required": [
+            "_tag",
+            "downloadId",
+            "state",
+            "message"
+          ],
+          "type": "object"
         }
       },
       "destructive": true,

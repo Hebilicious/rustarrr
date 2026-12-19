@@ -7,6 +7,7 @@ use chrono::{SecondsFormat, Utc};
 use tokio::sync::watch;
 
 use crate::bus::{DomainEvent, EventBus, InMemoryEventBus};
+use crate::download_machine::{DownloadEvent, DownloadTransitionError, transition_download};
 use crate::schema::{
     CachedStream, CanonStatus, DownloadCancelFailure, DownloadCancelInput, DownloadCancelOutput,
     DownloadCompletedPayload, DownloadFailedPayload, DownloadGrabFailure, DownloadGrabInput,
@@ -43,6 +44,13 @@ pub struct AuthContext {
 }
 
 impl AuthContext {
+    pub fn anonymous() -> Self {
+        Self {
+            principal: None,
+            scopes: BTreeSet::new(),
+        }
+    }
+
     pub fn local_operator() -> Self {
         Self {
             principal: Some("local-operator".to_owned()),
@@ -77,6 +85,26 @@ impl AuthContext {
             Kind::Forbidden,
             format!("Caller lacks required scope '{scope}'."),
         ))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TokenRegistry {
+    tokens: BTreeMap<String, AuthContext>,
+}
+
+impl TokenRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, token: impl Into<String>, auth: AuthContext) {
+        self.tokens.insert(token.into(), auth);
+    }
+
+    pub fn resolve(&self, token: Option<&str>) -> Option<AuthContext> {
+        let token = token.map(str::trim).filter(|value| !value.is_empty())?;
+        self.tokens.get(token).cloned()
     }
 }
 
@@ -283,6 +311,7 @@ pub struct AppContext {
     bus: Arc<dyn EventBus>,
     state: Arc<RwLock<StoredState>>,
     auth: AuthContext,
+    tokens: Arc<RwLock<TokenRegistry>>,
     serving_url: Arc<watch::Sender<Option<String>>>,
 }
 
@@ -297,12 +326,23 @@ impl AppContext {
         Self::with_bus(Arc::new(InMemoryEventBus::default()))
     }
 
+    pub fn from_env() -> Self {
+        let ctx = Self::new();
+        if let Ok(token) = std::env::var("RUSTARRR_API_TOKEN")
+            && !token.trim().is_empty()
+        {
+            ctx.register_token(token, AuthContext::local_operator());
+        }
+        ctx
+    }
+
     pub fn with_bus(bus: Arc<dyn EventBus>) -> Self {
         let (serving_url, _) = watch::channel(None);
         Self {
             bus,
             state: Arc::new(RwLock::new(StoredState::seeded())),
             auth: AuthContext::local_operator(),
+            tokens: Arc::new(RwLock::new(TokenRegistry::new())),
             serving_url: Arc::new(serving_url),
         }
     }
@@ -312,23 +352,43 @@ impl AppContext {
             bus: self.bus.clone(),
             state: self.state.clone(),
             auth,
+            tokens: self.tokens.clone(),
             serving_url: self.serving_url.clone(),
         }
     }
 
+    pub fn register_token(&self, token: impl Into<String>, auth: AuthContext) {
+        self.tokens
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(token, auth);
+    }
+
+    pub fn authenticate_bearer(&self, bearer: Option<&str>) -> AuthContext {
+        self.tokens
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resolve(bearer)
+            .unwrap_or_else(AuthContext::anonymous)
+    }
+
     pub fn notify_serving(&self, base_url: String) {
-        let _ = self.serving_url.send(Some(base_url));
+        self.serving_url.send_replace(Some(base_url));
+    }
+
+    pub fn clear_serving(&self) {
+        self.serving_url.send_replace(None);
+    }
+
+    pub fn current_serving_url(&self) -> Option<String> {
+        self.serving_url.borrow().clone()
     }
 
     pub async fn wait_serving_url(&self) -> String {
         let mut rx = self.serving_url.subscribe();
-        loop {
-            if let Some(url) = rx.borrow().clone() {
-                return url;
-            }
-            if rx.changed().await.is_err() {
-                return String::new();
-            }
+        match rx.wait_for(|value| value.is_some()).await {
+            Ok(guard) => guard.clone().unwrap_or_default(),
+            Err(_) => String::new(),
         }
     }
 
@@ -573,32 +633,12 @@ impl AppContext {
                     .is_none_or(|id| file.title_id == id)
             })
             .map(|file| {
-                let wanted = state
-                    .titles
-                    .get(&file.title_id)
-                    .and_then(|title| state.profiles.get(&title.profile_id))
-                    .map(|profile| profile.wanted_subtitle_languages.as_slice())
-                    .unwrap_or(&[]);
-                let subtitles: Vec<SubtitleSummary> = state
-                    .subtitles
-                    .values()
-                    .filter(|sub| sub.media_file_id == file.media_file_id)
-                    .cloned()
-                    .collect();
-                let missing_languages: Vec<String> = wanted
-                    .iter()
-                    .filter(|lang| {
-                        !subtitles
-                            .iter()
-                            .any(|sub| &sub.language == *lang && sub.verified)
-                    })
-                    .cloned()
-                    .collect();
+                let (subtitles, missing_languages, ready) = compute_file_readiness(&state, file);
                 FileReadinessStatus {
                     title_id: file.title_id.clone(),
                     media_file_id: file.media_file_id.clone(),
                     path: file.path.clone(),
-                    ready: missing_languages.is_empty(),
+                    ready,
                     audio_languages: file.audio_languages.clone(),
                     subtitles,
                     missing_languages,
@@ -890,21 +930,34 @@ impl AppContext {
         input: DownloadCancelInput,
     ) -> Result<DownloadCancelOutput, DownloadCancelFailure> {
         let mut state = self.write_state();
-        let Some(removed) = state.downloads.remove(&input.download_id) else {
-            return Err(DownloadCancelFailure::DownloadNotFound {
-                download_id: input.download_id,
-            });
+        let current = state.downloads.get(&input.download_id).ok_or_else(|| {
+            DownloadCancelFailure::DownloadNotFound {
+                download_id: input.download_id.clone(),
+            }
+        })?;
+        let next = transition_download(current.state, &DownloadEvent::Cancel).map_err(|err| {
+            DownloadCancelFailure::InvalidState {
+                download_id: input.download_id.clone(),
+                state: err.from,
+                message: err.to_string(),
+            }
+        })?;
+        let download = state
+            .downloads
+            .get_mut(&input.download_id)
+            .expect("download presence checked");
+        download.state = next;
+        download.error = Some("Cancelled by client".to_owned());
+        let payload = DownloadFailedPayload {
+            download_id: download.download_id.clone(),
+            title_id: download.title_id.clone(),
+            protocol: download.protocol,
+            cause: "Cancelled by client".to_owned(),
+            rerouted_to_bit_torrent: false,
         };
         drop(state);
 
-        self.bus
-            .publish(DomainEvent::DownloadFailed(DownloadFailedPayload {
-                download_id: removed.download_id.clone(),
-                title_id: removed.title_id,
-                protocol: removed.protocol,
-                cause: "Cancelled by client".to_owned(),
-                rerouted_to_bit_torrent: false,
-            }));
+        self.bus.publish(DomainEvent::DownloadFailed(payload));
 
         Ok(DownloadCancelOutput {
             download_id: input.download_id,
@@ -1073,7 +1126,15 @@ impl AppContext {
                 media_file_id: input.media_file_id,
             });
         };
-        let subtitle_id = state.alloc_id("sub");
+        let (_, _, was_ready) = compute_file_readiness(&state, &file);
+
+        let existing_id = state
+            .subtitles
+            .values()
+            .find(|sub| sub.media_file_id == file.media_file_id && sub.language == input.language)
+            .map(|sub| sub.subtitle_id.clone());
+        let subtitle_id = existing_id.unwrap_or_else(|| state.alloc_id("sub"));
+
         let source = if input.extract_embedded.unwrap_or(false) {
             "embedded"
         } else if input.allow_translate.unwrap_or(false) {
@@ -1097,25 +1158,27 @@ impl AppContext {
         };
         state.subtitles.insert(subtitle_id, subtitle.clone());
 
-        let verified_languages: Vec<String> = state
-            .subtitles
-            .values()
-            .filter(|sub| sub.media_file_id == file.media_file_id && sub.verified)
-            .map(|sub| sub.language.clone())
+        let (subtitles, _, now_ready) = compute_file_readiness(&state, &file);
+        let verified_languages: Vec<String> = subtitles
+            .into_iter()
+            .filter(|sub| sub.verified)
+            .map(|sub| sub.language)
             .collect();
         drop(state);
 
-        self.bus
-            .publish(DomainEvent::LibraryReady(LibraryReadyPayload {
-                media_file_id: file.media_file_id,
-                title_id: file.title_id,
-                path: file.path,
-                verified_languages,
-            }));
+        if !was_ready && now_ready {
+            self.bus
+                .publish(DomainEvent::LibraryReady(LibraryReadyPayload {
+                    media_file_id: file.media_file_id,
+                    title_id: file.title_id,
+                    path: file.path,
+                    verified_languages,
+                }));
+        }
 
         Ok(SubtitleGetOutput {
             subtitle,
-            ready: true,
+            ready: now_ready,
         })
     }
 
@@ -1240,24 +1303,152 @@ impl AppContext {
             }));
     }
 
-    pub fn complete_download(&self, download_id: &str, output_path: String) {
+    pub fn apply_download_event(
+        &self,
+        download_id: &str,
+        event: DownloadEvent,
+    ) -> Result<DownloadState, DownloadTransitionError> {
         let mut state = self.write_state();
-        if let Some(dl) = state.downloads.get_mut(download_id) {
-            dl.state = DownloadState::Completed;
-            dl.progress_bps = 10_000;
-            dl.downloaded_bytes = dl.total_bytes;
-            dl.output_path = Some(output_path.clone());
-            let payload = DownloadCompletedPayload {
-                download_id: dl.download_id.clone(),
-                title_id: dl.title_id.clone(),
-                protocol: dl.protocol,
-                output_path,
-                total_bytes: dl.total_bytes,
-            };
-            drop(state);
-            self.bus.publish(DomainEvent::DownloadCompleted(payload));
+        let current = state
+            .downloads
+            .get(download_id)
+            .ok_or(DownloadTransitionError {
+                from: DownloadState::Failed,
+                event: event.name(),
+            })?;
+        let next = transition_download(current.state, &event)?;
+        let dl = state
+            .downloads
+            .get_mut(download_id)
+            .expect("download presence checked");
+        dl.state = next;
+
+        let emitted = match event {
+            DownloadEvent::BeginResolve | DownloadEvent::Pause | DownloadEvent::Resume => {
+                Some(DomainEvent::DownloadProgressed(DownloadProgressedPayload {
+                    download_id: dl.download_id.clone(),
+                    title_id: dl.title_id.clone(),
+                    protocol: dl.protocol,
+                    state: next,
+                    progress_bps: dl.progress_bps,
+                    downloaded_bytes: dl.downloaded_bytes,
+                    total_bytes: dl.total_bytes,
+                }))
+            }
+            DownloadEvent::Progress {
+                progress_bps,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                dl.progress_bps = progress_bps.min(10_000);
+                dl.downloaded_bytes = downloaded_bytes;
+                dl.total_bytes = total_bytes;
+                Some(DomainEvent::DownloadProgressed(DownloadProgressedPayload {
+                    download_id: dl.download_id.clone(),
+                    title_id: dl.title_id.clone(),
+                    protocol: dl.protocol,
+                    state: next,
+                    progress_bps: dl.progress_bps,
+                    downloaded_bytes: dl.downloaded_bytes,
+                    total_bytes: dl.total_bytes,
+                }))
+            }
+            DownloadEvent::RerouteToBitTorrent { cause } => {
+                dl.protocol = DownloadProtocol::BitTorrent;
+                dl.error = Some(cause.clone());
+                Some(DomainEvent::DownloadFailed(DownloadFailedPayload {
+                    download_id: dl.download_id.clone(),
+                    title_id: dl.title_id.clone(),
+                    protocol: DownloadProtocol::RealDebrid,
+                    cause,
+                    rerouted_to_bit_torrent: true,
+                }))
+            }
+            DownloadEvent::Complete { output_path } => {
+                dl.progress_bps = 10_000;
+                dl.downloaded_bytes = dl.total_bytes;
+                dl.output_path = Some(output_path.clone());
+                Some(DomainEvent::DownloadCompleted(DownloadCompletedPayload {
+                    download_id: dl.download_id.clone(),
+                    title_id: dl.title_id.clone(),
+                    protocol: dl.protocol,
+                    output_path,
+                    total_bytes: dl.total_bytes,
+                }))
+            }
+            DownloadEvent::StartSeeding => None,
+            DownloadEvent::Fail { cause } => {
+                dl.error = Some(cause.clone());
+                Some(DomainEvent::DownloadFailed(DownloadFailedPayload {
+                    download_id: dl.download_id.clone(),
+                    title_id: dl.title_id.clone(),
+                    protocol: dl.protocol,
+                    cause,
+                    rerouted_to_bit_torrent: false,
+                }))
+            }
+            DownloadEvent::Cancel => {
+                dl.error = Some("Cancelled by client".to_owned());
+                Some(DomainEvent::DownloadFailed(DownloadFailedPayload {
+                    download_id: dl.download_id.clone(),
+                    title_id: dl.title_id.clone(),
+                    protocol: dl.protocol,
+                    cause: "Cancelled by client".to_owned(),
+                    rerouted_to_bit_torrent: false,
+                }))
+            }
+        };
+        drop(state);
+
+        if let Some(domain_event) = emitted {
+            self.bus.publish(domain_event);
         }
+        Ok(next)
     }
+
+    pub fn complete_download(
+        &self,
+        download_id: &str,
+        output_path: String,
+    ) -> Result<DownloadState, DownloadTransitionError> {
+        self.apply_download_event(download_id, DownloadEvent::Complete { output_path })
+    }
+
+    pub fn download_state(&self, download_id: &str) -> Option<DownloadState> {
+        self.read_state()
+            .downloads
+            .get(download_id)
+            .map(|dl| dl.state)
+    }
+}
+
+fn compute_file_readiness(
+    state: &StoredState,
+    file: &MediaFileSummary,
+) -> (Vec<SubtitleSummary>, Vec<String>, bool) {
+    let wanted = state
+        .titles
+        .get(&file.title_id)
+        .and_then(|title| state.profiles.get(&title.profile_id))
+        .map(|profile| profile.wanted_subtitle_languages.as_slice())
+        .unwrap_or(&[]);
+    let subtitles: Vec<SubtitleSummary> = state
+        .subtitles
+        .values()
+        .filter(|sub| sub.media_file_id == file.media_file_id)
+        .cloned()
+        .collect();
+    let missing_languages: Vec<String> = wanted
+        .iter()
+        .filter(|lang| {
+            !subtitles
+                .iter()
+                .any(|sub| &sub.language == *lang && sub.verified)
+        })
+        .cloned()
+        .collect();
+    let ready = missing_languages.is_empty();
+    (subtitles, missing_languages, ready)
 }
 
 fn now_rfc3339() -> String {
