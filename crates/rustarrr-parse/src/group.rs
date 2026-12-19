@@ -18,12 +18,69 @@ static RE_PAREN_END_GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\([^)]*\s([A-Za-z][A-Za-z0-9]{2,20})\)$").unwrap());
 
 const NON_GROUP_TOKENS: &[&str] = &[
-    "dl", "rip", "hd", "ma", "x264", "x265", "h264", "h265", "hevc", "avc", "aac", "ac3", "eac3",
-    "dts", "flac", "opus", "10bit", "8bit", "hdr", "hdr10", "dv", "dovi", "atmos", "multi", "dual",
-    "subs", "sub", "multi-subs", "multi-sub", "eng-subs", "eng-sub", "dual-audio", "vostfr", "end",
-    "batch", "weekly", "complete", "proper", "repack", "real", "1080p", "720p", "2160p", "480p",
-    "576p", "5.1", "7.1", "2.0", "1.0", "mp4", "mkv", "avi", "encode", "audio", "dub", "eng",
-    "ita", "fre", "ger", "spa", "jpn", "cht", "chs",
+    "dl",
+    "rip",
+    "hd",
+    "ma",
+    "x264",
+    "x265",
+    "h264",
+    "h265",
+    "hevc",
+    "avc",
+    "aac",
+    "ac3",
+    "eac3",
+    "dts",
+    "flac",
+    "opus",
+    "10bit",
+    "8bit",
+    "hdr",
+    "hdr10",
+    "dv",
+    "dovi",
+    "atmos",
+    "multi",
+    "dual",
+    "subs",
+    "sub",
+    "multi-subs",
+    "multi-sub",
+    "eng-subs",
+    "eng-sub",
+    "dual-audio",
+    "vostfr",
+    "end",
+    "batch",
+    "weekly",
+    "complete",
+    "proper",
+    "repack",
+    "real",
+    "1080p",
+    "720p",
+    "2160p",
+    "480p",
+    "576p",
+    "5.1",
+    "7.1",
+    "2.0",
+    "1.0",
+    "mp4",
+    "mkv",
+    "avi",
+    "encode",
+    "audio",
+    "dub",
+    "eng",
+    "ita",
+    "fre",
+    "ger",
+    "spa",
+    "jpn",
+    "cht",
+    "chs",
 ];
 
 pub fn extract_leading_group(raw: &str) -> (Option<String>, &str) {
@@ -43,10 +100,10 @@ pub fn extract_release_group(
     kind: MediaKind,
     leading_group: Option<String>,
 ) -> Option<String> {
-    if !matches!(kind, MediaKind::Movie) {
-        if let Some(g) = leading_group {
-            return Some(g);
-        }
+    if !matches!(kind, MediaKind::Movie)
+        && let Some(g) = leading_group
+    {
+        return Some(g);
     }
 
     let stripped = strip_ext_and_trailers(meta.trim());

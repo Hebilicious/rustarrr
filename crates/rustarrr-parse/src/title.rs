@@ -4,11 +4,9 @@ use regex::Regex;
 
 static RE_PAREN_YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\(((?:19|20)\d{2})\)").unwrap());
-static RE_BARE_YEAR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:19|20)\d{2}").unwrap());
-static RE_ORDINAL_SEASON: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\s+\d+(?:st|nd|rd|th)\s+Season$").unwrap()
-});
+static RE_BARE_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:19|20)\d{2}").unwrap());
+static RE_ORDINAL_SEASON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s+\d+(?:st|nd|rd|th)\s+Season$").unwrap());
 static RE_TRAILING_YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s._\-])\(?((?:19|20)\d{2})\)?$").unwrap());
 static RE_MOVIE_STOP: LazyLock<Regex> = LazyLock::new(|| {
@@ -50,8 +48,7 @@ pub fn parse_movie_title_year(raw: &str) -> MovieTitleYear {
         }
         let year: u16 = m.as_str().parse().unwrap_or(0);
         if (1900..=2099).contains(&year) {
-            let prefix =
-                raw[..m.start()].trim_matches(|c: char| matches!(c, ' ' | '.' | '_' | '-'));
+            let prefix = raw[..m.start()].trim_matches([' ', '.', '_', '-']);
             if !prefix.is_empty() {
                 chosen = Some((m.start(), m.end(), year));
             }
@@ -78,8 +75,15 @@ pub fn clean_series_title_and_year(raw_title: &str) -> (String, Option<u16>) {
     let mut s = raw_title.trim().to_owned();
 
     if s.contains(" / ") {
-        let parts: Vec<&str> = s.split(" / ").map(str::trim).filter(|p| !p.is_empty()).collect();
-        if let Some(latin) = parts.iter().find(|p| p.chars().any(|c| c.is_ascii_alphabetic())) {
+        let parts: Vec<&str> = s
+            .split(" / ")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if let Some(latin) = parts
+            .iter()
+            .find(|p| p.chars().any(|c| c.is_ascii_alphabetic()))
+        {
             s = (*latin).to_owned();
         }
     }
@@ -89,7 +93,7 @@ pub fn clean_series_title_and_year(raw_title: &str) -> (String, Option<u16>) {
         s = s.replace('.', " ");
     }
 
-    let s = s.trim_end_matches(|c: char| matches!(c, ' ' | '.' | '-'));
+    let s = s.trim_end_matches([' ', '.', '-']);
     let s = collapse_spaces(s);
 
     let stripped_ordinal = RE_ORDINAL_SEASON.replace(&s, "").trim().to_owned();
@@ -112,7 +116,7 @@ pub fn clean_series_title_and_year(raw_title: &str) -> (String, Option<u16>) {
 }
 
 fn clean_movie_title(raw: &str) -> String {
-    let s = raw.trim().trim_end_matches(|c: char| matches!(c, '.' | '_' | '-'));
+    let s = raw.trim().trim_end_matches(['.', '_', '-']);
     let s = s.replace('*', "");
     let s = s.replace('_', " ");
 

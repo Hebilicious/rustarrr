@@ -6,8 +6,8 @@ mod media_info;
 mod quality;
 mod title;
 
-pub use rustarrr_domain::{MediaKind, ParsedRelease};
 use rustarrr_domain::ReleaseType;
+pub use rustarrr_domain::{MediaKind, ParsedRelease};
 
 pub fn parse_release(raw_title: &str, kind: MediaKind) -> ParsedRelease {
     match kind {

@@ -2,10 +2,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-static RE_H265: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(x265|h[.\s]?265|hevc)(?:[^a-z0-9]|$)").unwrap());
-static RE_H264: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(x264|h[.\s]?264|avc)(?:[^a-z0-9]|$)").unwrap());
+static RE_H265: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(x265|h[.\s]?265|hevc)(?:[^a-z0-9]|$)").unwrap()
+});
+static RE_H264: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(x264|h[.\s]?264|avc)(?:[^a-z0-9]|$)").unwrap()
+});
 static RE_AV1: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])av1(?:[^a-z0-9]|$)").unwrap());
 static RE_VP9: LazyLock<Regex> =
@@ -31,16 +33,17 @@ static RE_HLG: LazyLock<Regex> =
 
 static RE_TRUEHD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])true[\s._-]?hd(?:[^a-z0-9]|$)").unwrap());
-static RE_DTS_HD_MA: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])dts-?hd[\s._-]?ma(?:[^a-z0-9]|$)").unwrap()
-});
+static RE_DTS_HD_MA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])dts-?hd[\s._-]?ma(?:[^a-z0-9]|$)").unwrap());
 static RE_DTS_HD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])dts-?hd(?:[^a-z0-9]|$)").unwrap());
 static RE_DTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])dts(?:[^a-z0-9]|$)").unwrap());
 static RE_EAC3: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(ddp|dd\+|e-?ac-?3)(?:[\s._-]?[1257][.\s]?[01])?(?:[^a-z0-9]|$)")
-        .unwrap()
+    Regex::new(
+        r"(?i)(?:^|[^a-z0-9])(ddp|dd\+|e-?ac-?3)(?:[\s._-]?[1257][.\s]?[01])?(?:[^a-z0-9]|$)",
+    )
+    .unwrap()
 });
 static RE_AC3: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[^a-z0-9])(ac-?3|dd)(?:[\s._-]?[1257][.\s]?[01])?(?:[^a-z0-9]|$)")

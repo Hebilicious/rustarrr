@@ -24,8 +24,10 @@ static RE_NXNN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RE_SEASON_PART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[\s._\-\(\[])S(?P<season>\d{1,2})[\s._-]+Part[\s._-]*\d+(?:$|[\s._\-\)\]])")
-        .unwrap()
+    Regex::new(
+        r"(?i)(?:^|[\s._\-\(\[])S(?P<season>\d{1,2})[\s._-]+Part[\s._-]*\d+(?:$|[\s._\-\)\]])",
+    )
+    .unwrap()
 });
 
 static RE_SEASON_PACK: LazyLock<Regex> = LazyLock::new(|| {
@@ -44,8 +46,9 @@ static RE_ANIME_SPACE_EP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\(\d{4}\)|\s)\s*(?P<ep>\d{1,4})(?:v(?P<ver>\d))?\s*[\[\(]").unwrap()
 });
 
-static RE_VOL_RANGE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bvol[\s._-]+(?P<start>\d{1,3})-(?P<end>\d{1,3})\b").unwrap());
+static RE_VOL_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bvol[\s._-]+(?P<start>\d{1,3})-(?P<end>\d{1,3})\b").unwrap()
+});
 
 pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch> {
     if let Some(caps) = RE_SXXEXX.captures(body) {
@@ -56,10 +59,11 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
         let mut episodes = vec![first_ep];
 
         if let Some(range_cap) = RE_EP_RANGE.captures(rest) {
-            if let Ok(end_ep) = range_cap[1].parse::<u32>() {
-                if end_ep > first_ep && end_ep - first_ep <= 100 {
-                    episodes.extend((first_ep + 1)..=end_ep);
-                }
+            if let Ok(end_ep) = range_cap[1].parse::<u32>()
+                && end_ep > first_ep
+                && end_ep - first_ep <= 100
+            {
+                episodes.extend((first_ep + 1)..=end_ep);
             }
         } else {
             for ep_cap in RE_EP_TOKEN.captures_iter(rest) {
@@ -91,12 +95,12 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
         let season: u32 = caps["season"].parse().ok()?;
         let first_ep: u32 = caps["ep"].parse().ok()?;
         let mut episodes = vec![first_ep];
-        if let Some(end_m) = caps.name("end") {
-            if let Ok(end_ep) = end_m.as_str().parse::<u32>() {
-                if end_ep > first_ep && end_ep - first_ep <= 100 {
-                    episodes.extend((first_ep + 1)..=end_ep);
-                }
-            }
+        if let Some(end_m) = caps.name("end")
+            && let Ok(end_ep) = end_m.as_str().parse::<u32>()
+            && end_ep > first_ep
+            && end_ep - first_ep <= 100
+        {
+            episodes.extend((first_ep + 1)..=end_ep);
         }
         let release_type = if episodes.len() > 1 {
             ReleaseType::MultiEpisode
@@ -164,12 +168,12 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             .and_then(|v| v.as_str().parse().ok())
             .unwrap_or(1);
         let mut abs_eps = vec![first_ep];
-        if let Some(end_m) = caps.name("end") {
-            if let Ok(end_ep) = end_m.as_str().parse::<u32>() {
-                if end_ep > first_ep && end_ep - first_ep <= 200 {
-                    abs_eps.extend((first_ep + 1)..=end_ep);
-                }
-            }
+        if let Some(end_m) = caps.name("end")
+            && let Ok(end_ep) = end_m.as_str().parse::<u32>()
+            && end_ep > first_ep
+            && end_ep - first_ep <= 200
+        {
+            abs_eps.extend((first_ep + 1)..=end_ep);
         }
         let release_type = if abs_eps.len() > 1 {
             ReleaseType::MultiEpisode
@@ -192,26 +196,24 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
         });
     }
 
-    if has_leading_group {
-        if let Some(caps) = RE_ANIME_SPACE_EP.captures(body) {
-            let ep_m = caps.name("ep")?;
-            let ep: u32 = ep_m.as_str().parse().ok()?;
-            let ver: u8 = caps
-                .name("ver")
-                .and_then(|v| v.as_str().parse().ok())
-                .unwrap_or(1);
-            if !(1900..=2099).contains(&ep) {
-                let ep_end = caps.name("ver").map_or(ep_m.end(), |v| v.end());
-                return Some(EpisodeMatch {
-                    title_end: ep_m.start(),
-                    meta_start: ep_end,
-                    season: None,
-                    episodes: Vec::new(),
-                    absolute_episodes: vec![ep],
-                    release_type: ReleaseType::SingleEpisode,
-                    anime_version: ver,
-                });
-            }
+    if has_leading_group && let Some(caps) = RE_ANIME_SPACE_EP.captures(body) {
+        let ep_m = caps.name("ep")?;
+        let ep: u32 = ep_m.as_str().parse().ok()?;
+        let ver: u8 = caps
+            .name("ver")
+            .and_then(|v| v.as_str().parse().ok())
+            .unwrap_or(1);
+        if !(1900..=2099).contains(&ep) {
+            let ep_end = caps.name("ver").map_or(ep_m.end(), |v| v.end());
+            return Some(EpisodeMatch {
+                title_end: ep_m.start(),
+                meta_start: ep_end,
+                season: None,
+                episodes: Vec::new(),
+                absolute_episodes: vec![ep],
+                release_type: ReleaseType::SingleEpisode,
+                anime_version: ver,
+            });
         }
     }
 

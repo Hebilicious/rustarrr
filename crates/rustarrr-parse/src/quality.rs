@@ -69,7 +69,8 @@ pub fn parse_quality(meta: &str, kind: MediaKind, anime_version: u8) -> Quality 
         (QualitySource::Telecine, Resolution::Unknown)
     } else if is_movie && RE_TELESYNC.is_match(meta) {
         (QualitySource::Telesync, explicit_res)
-    } else if RE_REMUX.is_match(meta) && (RE_BLURAY.is_match(meta) || explicit_res != Resolution::Unknown)
+    } else if RE_REMUX.is_match(meta)
+        && (RE_BLURAY.is_match(meta) || explicit_res != Resolution::Unknown)
     {
         let res = if explicit_res == Resolution::Unknown {
             Resolution::Fhd1080
