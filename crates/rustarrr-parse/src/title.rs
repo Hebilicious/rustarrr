@@ -5,7 +5,7 @@ use regex::Regex;
 static RE_PAREN_YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\(((?:19|20)\d{2})\)").unwrap());
 static RE_BARE_YEAR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[\s._\-])((?:19|20)\d{2})(?:$|[\s._\-\)\]])").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:19|20)\d{2}").unwrap());
 static RE_ORDINAL_SEASON: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s+\d+(?:st|nd|rd|th)\s+Season$").unwrap()
 });
@@ -36,13 +36,24 @@ pub fn parse_movie_title_year(raw: &str) -> MovieTitleYear {
     }
 
     let mut chosen: Option<(usize, usize, u16)> = None;
-    for caps in RE_BARE_YEAR.captures_iter(raw) {
-        let num_m = caps.get(1).unwrap();
-        let year: u16 = num_m.as_str().parse().unwrap_or(0);
-        if (1900..=2099).contains(&year) && num_m.start() > 0 {
-            let prefix = raw[..num_m.start()].trim_matches(|c: char| matches!(c, ' ' | '.' | '_' | '-'));
+    for m in RE_BARE_YEAR.find_iter(raw) {
+        let prev_ok = raw[..m.start()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| matches!(c, ' ' | '.' | '_' | '-' | '(' | '['));
+        let next_ok = raw[m.end()..]
+            .chars()
+            .next()
+            .is_none_or(|c| matches!(c, ' ' | '.' | '_' | '-' | ')' | ']'));
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let year: u16 = m.as_str().parse().unwrap_or(0);
+        if (1900..=2099).contains(&year) {
+            let prefix =
+                raw[..m.start()].trim_matches(|c: char| matches!(c, ' ' | '.' | '_' | '-'));
             if !prefix.is_empty() {
-                chosen = Some((num_m.start(), num_m.end(), year));
+                chosen = Some((m.start(), m.end(), year));
             }
         }
     }
