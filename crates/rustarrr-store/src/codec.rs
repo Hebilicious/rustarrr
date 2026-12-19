@@ -1,0 +1,471 @@
+use chrono::NaiveDate;
+use rustarrr_domain::{
+    CanonStatus, DownloadItem, DownloadProtocol, DownloadState, Episode, ExternalIds, MediaFile,
+    MediaKind, MediaProbeSummary, RuleScore, Season, SubtitleFile, Title,
+};
+use serde_json::Value as JsonValue;
+use surrealdb::types::{Datetime, RecordId, RecordIdKey, SurrealValue};
+
+use crate::error::{StoreError, StoreResult};
+use crate::types::{EventRecord, IndexerRecord, ProfileRecord, RecordRef, RulePackRecord};
+
+pub(crate) fn record_id_key_string(id: &RecordId) -> String {
+    match &id.key {
+        RecordIdKey::String(s) => s.clone(),
+        RecordIdKey::Number(n) => n.to_string(),
+        RecordIdKey::Uuid(u) => u.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+pub(crate) fn record_ref(id: &RecordId) -> RecordRef {
+    RecordRef {
+        table: id.table.to_string(),
+        id: record_id_key_string(id),
+    }
+}
+
+pub(crate) fn media_kind_to_str(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie => "movie",
+        MediaKind::Series => "series",
+        MediaKind::Anime => "anime",
+    }
+}
+
+pub(crate) fn media_kind_from_str(value: &str) -> StoreResult<MediaKind> {
+    match value {
+        "movie" => Ok(MediaKind::Movie),
+        "series" => Ok(MediaKind::Series),
+        "anime" => Ok(MediaKind::Anime),
+        other => Err(StoreError::Serialization(format!(
+            "unknown media kind: {other}"
+        ))),
+    }
+}
+
+pub(crate) fn canon_status_to_str(status: CanonStatus) -> &'static str {
+    match status {
+        CanonStatus::Unknown => "unknown",
+        CanonStatus::Canon => "canon",
+        CanonStatus::Filler => "filler",
+        CanonStatus::MixedCanonFiller => "mixed_canon_filler",
+    }
+}
+
+pub(crate) fn canon_status_from_str(value: &str) -> StoreResult<CanonStatus> {
+    match value {
+        "unknown" => Ok(CanonStatus::Unknown),
+        "canon" => Ok(CanonStatus::Canon),
+        "filler" => Ok(CanonStatus::Filler),
+        "mixed_canon_filler" => Ok(CanonStatus::MixedCanonFiller),
+        other => Err(StoreError::Serialization(format!(
+            "unknown canon status: {other}"
+        ))),
+    }
+}
+
+pub(crate) fn download_protocol_to_str(protocol: DownloadProtocol) -> &'static str {
+    match protocol {
+        DownloadProtocol::RealDebrid => "real_debrid",
+        DownloadProtocol::BitTorrent => "bit_torrent",
+        DownloadProtocol::QBittorrent => "q_bittorrent",
+    }
+}
+
+pub(crate) fn download_protocol_from_str(value: &str) -> StoreResult<DownloadProtocol> {
+    match value {
+        "real_debrid" => Ok(DownloadProtocol::RealDebrid),
+        "bit_torrent" => Ok(DownloadProtocol::BitTorrent),
+        "q_bittorrent" => Ok(DownloadProtocol::QBittorrent),
+        other => Err(StoreError::Serialization(format!(
+            "unknown download protocol: {other}"
+        ))),
+    }
+}
+
+pub(crate) fn download_state_to_str(state: DownloadState) -> &'static str {
+    match state {
+        DownloadState::Queued => "queued",
+        DownloadState::Resolving => "resolving",
+        DownloadState::Downloading => "downloading",
+        DownloadState::Completed => "completed",
+        DownloadState::Seeding => "seeding",
+        DownloadState::Paused => "paused",
+        DownloadState::Failed => "failed",
+        DownloadState::ReroutedToBitTorrent => "rerouted_to_bit_torrent",
+    }
+}
+
+pub(crate) fn download_state_from_str(value: &str) -> StoreResult<DownloadState> {
+    match value {
+        "queued" => Ok(DownloadState::Queued),
+        "resolving" => Ok(DownloadState::Resolving),
+        "downloading" => Ok(DownloadState::Downloading),
+        "completed" => Ok(DownloadState::Completed),
+        "seeding" => Ok(DownloadState::Seeding),
+        "paused" => Ok(DownloadState::Paused),
+        "failed" => Ok(DownloadState::Failed),
+        "rerouted_to_bit_torrent" => Ok(DownloadState::ReroutedToBitTorrent),
+        other => Err(StoreError::Serialization(format!(
+            "unknown download state: {other}"
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct TitleRow {
+    pub id: RecordId,
+    pub kind: String,
+    pub name: String,
+    pub sort_name: String,
+    pub year: Option<i64>,
+    pub aliases: Vec<String>,
+    pub external_ids: JsonValue,
+    pub monitored: bool,
+    pub profile_id: Option<String>,
+    pub root_path: Option<String>,
+    pub aired_episode_count: Option<i64>,
+    pub added_at: Datetime,
+}
+
+impl TitleRow {
+    pub(crate) fn into_domain(self) -> StoreResult<Title> {
+        let external_ids: ExternalIds = serde_json::from_value(self.external_ids)?;
+        let year = self
+            .year
+            .map(|y| {
+                u16::try_from(y)
+                    .map_err(|_| StoreError::Serialization(format!("invalid year: {y}")))
+            })
+            .transpose()?;
+        let aired_episode_count = self
+            .aired_episode_count
+            .map(|c| {
+                u32::try_from(c)
+                    .map_err(|_| StoreError::Serialization(format!("invalid aired count: {c}")))
+            })
+            .transpose()?;
+        Ok(Title {
+            id: record_id_key_string(&self.id),
+            kind: media_kind_from_str(&self.kind)?,
+            name: self.name,
+            sort_name: self.sort_name,
+            year,
+            aliases: self.aliases,
+            external_ids,
+            monitored: self.monitored,
+            profile_id: self.profile_id,
+            root_path: self.root_path,
+            aired_episode_count,
+            added_at: self.added_at.into_inner(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct SeasonRow {
+    pub id: RecordId,
+    pub title_id: String,
+    pub season_number: i64,
+    pub monitored: bool,
+}
+
+impl SeasonRow {
+    pub(crate) fn into_domain(self) -> StoreResult<Season> {
+        Ok(Season {
+            id: record_id_key_string(&self.id),
+            title_id: self.title_id,
+            season_number: u32::try_from(self.season_number).map_err(|_| {
+                StoreError::Serialization(format!("invalid season_number: {}", self.season_number))
+            })?,
+            monitored: self.monitored,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct EpisodeRow {
+    pub id: RecordId,
+    pub title_id: String,
+    pub season_number: i64,
+    pub episode_number: i64,
+    pub absolute_number: Option<i64>,
+    pub name: Option<String>,
+    pub air_date: Option<String>,
+    pub monitored: bool,
+    pub canon_status: String,
+}
+
+impl EpisodeRow {
+    pub(crate) fn into_domain(self) -> StoreResult<Episode> {
+        let air_date = self
+            .air_date
+            .as_deref()
+            .map(|s| {
+                NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                    .map_err(|e| StoreError::Serialization(format!("invalid air_date `{s}`: {e}")))
+            })
+            .transpose()?;
+        let absolute_number = self
+            .absolute_number
+            .map(|n| {
+                u32::try_from(n)
+                    .map_err(|_| StoreError::Serialization(format!("invalid absolute_number: {n}")))
+            })
+            .transpose()?;
+        Ok(Episode {
+            id: record_id_key_string(&self.id),
+            title_id: self.title_id,
+            season_number: u32::try_from(self.season_number).map_err(|_| {
+                StoreError::Serialization(format!("invalid season_number: {}", self.season_number))
+            })?,
+            episode_number: u32::try_from(self.episode_number).map_err(|_| {
+                StoreError::Serialization(format!(
+                    "invalid episode_number: {}",
+                    self.episode_number
+                ))
+            })?,
+            absolute_number,
+            name: self.name,
+            air_date,
+            monitored: self.monitored,
+            canon_status: canon_status_from_str(&self.canon_status)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct DownloadRow {
+    pub id: RecordId,
+    pub protocol: String,
+    pub name: String,
+    pub state: String,
+    pub progress_bps: i64,
+    pub total_bytes: i64,
+    pub downloaded_bytes: i64,
+    pub output_path: Option<String>,
+    pub error: Option<String>,
+}
+
+impl DownloadRow {
+    pub(crate) fn into_domain(self) -> StoreResult<DownloadItem> {
+        Ok(DownloadItem {
+            id: record_id_key_string(&self.id),
+            protocol: download_protocol_from_str(&self.protocol)?,
+            name: self.name,
+            state: download_state_from_str(&self.state)?,
+            progress_bps: u16::try_from(self.progress_bps).map_err(|_| {
+                StoreError::Serialization(format!("invalid progress_bps: {}", self.progress_bps))
+            })?,
+            total_bytes: u64::try_from(self.total_bytes).map_err(|_| {
+                StoreError::Serialization(format!("invalid total_bytes: {}", self.total_bytes))
+            })?,
+            downloaded_bytes: u64::try_from(self.downloaded_bytes).map_err(|_| {
+                StoreError::Serialization(format!(
+                    "invalid downloaded_bytes: {}",
+                    self.downloaded_bytes
+                ))
+            })?,
+            output_path: self.output_path,
+            error: self.error,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct MediaFileRow {
+    pub id: RecordId,
+    pub path: String,
+    pub size_bytes: i64,
+    pub crc32: Option<i64>,
+    pub jellyfin_item_id: Option<String>,
+    pub probe: JsonValue,
+    pub imported_at: Datetime,
+}
+
+impl MediaFileRow {
+    pub(crate) fn into_domain(self) -> StoreResult<MediaFile> {
+        let probe: MediaProbeSummary = serde_json::from_value(self.probe)?;
+        let crc32 = self
+            .crc32
+            .map(|c| {
+                u32::try_from(c)
+                    .map_err(|_| StoreError::Serialization(format!("invalid crc32: {c}")))
+            })
+            .transpose()?;
+        Ok(MediaFile {
+            id: record_id_key_string(&self.id),
+            path: self.path,
+            size_bytes: u64::try_from(self.size_bytes).map_err(|_| {
+                StoreError::Serialization(format!("invalid size_bytes: {}", self.size_bytes))
+            })?,
+            crc32,
+            jellyfin_item_id: self.jellyfin_item_id,
+            probe,
+            imported_at: self.imported_at.into_inner(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct SubtitleFileRow {
+    pub id: RecordId,
+    pub media_file_id: String,
+    pub language: String,
+    pub path: String,
+    pub source: String,
+    pub verified: bool,
+    pub synced: bool,
+}
+
+impl SubtitleFileRow {
+    pub(crate) fn into_domain(self) -> SubtitleFile {
+        SubtitleFile {
+            id: record_id_key_string(&self.id),
+            media_file_id: self.media_file_id,
+            language: self.language,
+            path: self.path,
+            source: self.source,
+            verified: self.verified,
+            synced: self.synced,
+        }
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct IndexerRow {
+    pub id: RecordId,
+    pub name: String,
+    pub definition: String,
+    pub enabled: bool,
+    pub priority: i64,
+    pub settings: JsonValue,
+    pub backoff_until: Option<Datetime>,
+    pub last_error: Option<String>,
+}
+
+impl IndexerRow {
+    pub(crate) fn into_record(self) -> StoreResult<IndexerRecord> {
+        Ok(IndexerRecord {
+            id: record_id_key_string(&self.id),
+            name: self.name,
+            definition: self.definition,
+            enabled: self.enabled,
+            priority: i32::try_from(self.priority).map_err(|_| {
+                StoreError::Serialization(format!("invalid priority: {}", self.priority))
+            })?,
+            settings: self.settings,
+            backoff_until: self.backoff_until.map(Datetime::into_inner),
+            last_error: self.last_error,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct ProfileRow {
+    pub id: RecordId,
+    pub name: String,
+    pub kind: String,
+    pub cutoff_score: i64,
+    pub upgrade_allowed: bool,
+    pub required_subtitle_languages: Vec<String>,
+    pub config: JsonValue,
+}
+
+impl ProfileRow {
+    pub(crate) fn into_record(self) -> StoreResult<ProfileRecord> {
+        Ok(ProfileRecord {
+            id: record_id_key_string(&self.id),
+            name: self.name,
+            kind: media_kind_from_str(&self.kind)?,
+            cutoff_score: i32::try_from(self.cutoff_score).map_err(|_| {
+                StoreError::Serialization(format!("invalid cutoff_score: {}", self.cutoff_score))
+            })?,
+            upgrade_allowed: self.upgrade_allowed,
+            required_subtitle_languages: self.required_subtitle_languages,
+            config: self.config,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct RulePackRow {
+    pub id: RecordId,
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    pub rego_source: String,
+    pub updated_at: Datetime,
+}
+
+impl RulePackRow {
+    pub(crate) fn into_record(self) -> RulePackRecord {
+        RulePackRecord {
+            id: record_id_key_string(&self.id),
+            name: self.name,
+            version: self.version,
+            enabled: self.enabled,
+            rego_source: self.rego_source,
+            updated_at: self.updated_at.into_inner(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct EventLogRow {
+    pub seq: i64,
+    pub event_type: String,
+    pub entity_id: Option<String>,
+    pub payload: JsonValue,
+    pub occurred_at: Datetime,
+}
+
+impl EventLogRow {
+    pub(crate) fn into_record(self) -> StoreResult<EventRecord> {
+        Ok(EventRecord {
+            seq: u64::try_from(self.seq).map_err(|_| {
+                StoreError::Serialization(format!("invalid event seq: {}", self.seq))
+            })?,
+            event_type: self.event_type,
+            entity_id: self.entity_id,
+            payload: self.payload,
+            occurred_at: self.occurred_at.into_inner(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct RuleScoreRow {
+    pub rule_name: String,
+    pub score: i64,
+}
+
+impl RuleScoreRow {
+    pub(crate) fn from_domain(rule: &RuleScore) -> Self {
+        Self {
+            rule_name: rule.rule_name.clone(),
+            score: i64::from(rule.score),
+        }
+    }
+
+    pub(crate) fn into_domain(self) -> StoreResult<RuleScore> {
+        Ok(RuleScore {
+            rule_name: self.rule_name,
+            score: i32::try_from(self.score).map_err(|_| {
+                StoreError::Serialization(format!("invalid rule score: {}", self.score))
+            })?,
+        })
+    }
+}

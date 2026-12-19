@@ -1,1 +1,899 @@
+mod codec;
+mod download_lifecycle;
+mod error;
+mod events;
+mod queries;
+mod types;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use rustarrr_domain::{
+    DownloadItem, Episode, IndexerRelease, MediaFile, ParsedRelease, PolicyDecision, Season,
+    SubtitleFile, Title,
+};
+use serde_json::{Value as JsonValue, json};
+use surrealdb::engine::any::{self, Any};
+use surrealdb::opt::auth;
+use surrealdb::types::{Datetime, RecordId, SurrealValue};
+use surrealdb::{IndexedResults, Surreal};
+use tokio::sync::Mutex;
+
+use crate::codec::{
+    DownloadRow, EpisodeRow, EventLogRow, IndexerRow, MediaFileRow, ProfileRow, RulePackRow,
+    RuleScoreRow, SeasonRow, SubtitleFileRow, TitleRow, canon_status_to_str,
+    download_protocol_to_str, download_state_from_str, download_state_to_str, media_kind_to_str,
+};
+use crate::download_lifecycle::{
+    DownloadLifecycle, transition_grab, transition_import, transition_progress,
+};
+pub use crate::error::{StoreError, StoreResult};
+pub use crate::events::EventSubscription;
+pub use crate::types::{
+    DeleteScope, DeleteTargets, DownloadStateUpdate, EventRecord, GrabAttempt, GrabProvenance,
+    IndexerRecord, MediaTarget, MissingSubtitleTarget, ProfileRecord, RecordRef,
+    ReleaseEvaluationSummary, RulePackRecord, StoreConfig, StoreCredentials, StoreEndpoint,
+    TitleSearchHit,
+};
 pub use rustarrr_domain;
+
+const SCHEMA_0001_INIT: &str = include_str!("../schema/0001_init.surql");
+
+// SurrealDB 4.1 reserves the final result slot of a BEGIN..COMMIT batch for COMMIT (NONE),
+// so the preceding RETURN statement sits at `num_statements() - 2`.
+fn txn_return_index(response: &IndexedResults) -> usize {
+    response.num_statements().saturating_sub(2)
+}
+
+#[derive(Debug, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+struct DownloadLifecycleRow {
+    state: String,
+    imported: bool,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    db: Surreal<Any>,
+    write_lock: Arc<Mutex<()>>,
+}
+
+impl Store {
+    pub async fn open(config: &StoreConfig) -> StoreResult<Self> {
+        let db = any::connect(config.endpoint.to_connect_uri()).await?;
+        if let Some(credentials) = &config.credentials {
+            match credentials {
+                StoreCredentials::Root { username, password } => {
+                    db.signin(auth::Root {
+                        username: username.clone(),
+                        password: password.clone(),
+                    })
+                    .await?;
+                }
+                StoreCredentials::Namespace {
+                    namespace,
+                    username,
+                    password,
+                } => {
+                    db.signin(auth::Namespace {
+                        namespace: namespace.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                    })
+                    .await?;
+                }
+                StoreCredentials::Database {
+                    namespace,
+                    database,
+                    username,
+                    password,
+                } => {
+                    db.signin(auth::Database {
+                        namespace: namespace.clone(),
+                        database: database.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                    })
+                    .await?;
+                }
+                StoreCredentials::Token(token) => {
+                    db.authenticate(token.as_str()).await?;
+                }
+            }
+        }
+        db.use_ns(&config.namespace)
+            .use_db(&config.database)
+            .await?;
+        db.query(SCHEMA_0001_INIT).await?.check()?;
+        Ok(Self {
+            db,
+            write_lock: Arc::new(Mutex::new(())),
+        })
+    }
+
+    pub async fn connect_memory() -> StoreResult<Self> {
+        Self::open(&StoreConfig::memory()).await
+    }
+
+    pub async fn connect_surrealkv(path: impl AsRef<Path>) -> StoreResult<Self> {
+        Self::open(&StoreConfig::surrealkv(path.as_ref())).await
+    }
+
+    pub async fn shutdown(self) -> StoreResult<()> {
+        self.db.shutdown().await?;
+        Ok(())
+    }
+
+    async fn load_download_lifecycle(
+        &self,
+        download_id: &str,
+    ) -> StoreResult<Option<DownloadLifecycle>> {
+        let mut response = self
+            .db
+            .query("SELECT state, imported FROM ONLY type::record('download', $id)")
+            .bind(("id", download_id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<DownloadLifecycleRow> = response.take(0)?;
+        row.map(|r| {
+            let state = download_state_from_str(&r.state)?;
+            Ok(DownloadLifecycle::from_persisted(state, r.imported))
+        })
+        .transpose()
+    }
+
+    pub async fn upsert_title(&self, title: &Title) -> StoreResult<Title> {
+        let external_ids = serde_json::to_value(&title.external_ids)?;
+        let mut response = self
+            .db
+            .query(
+                "UPSERT type::record('title', $id) SET \
+                    kind = $kind, \
+                    name = $name, \
+                    sort_name = $sort_name, \
+                    year = $year, \
+                    aliases = $aliases, \
+                    external_ids = $external_ids, \
+                    monitored = $monitored, \
+                    profile_id = $profile_id, \
+                    root_path = $root_path, \
+                    aired_episode_count = $aired_episode_count, \
+                    added_at = $added_at \
+                 RETURN AFTER",
+            )
+            .bind(("id", title.id.clone()))
+            .bind(("kind", media_kind_to_str(title.kind).to_owned()))
+            .bind(("name", title.name.clone()))
+            .bind(("sort_name", title.sort_name.clone()))
+            .bind(("year", title.year.map(i64::from)))
+            .bind(("aliases", title.aliases.clone()))
+            .bind(("external_ids", external_ids))
+            .bind(("monitored", title.monitored))
+            .bind(("profile_id", title.profile_id.clone()))
+            .bind(("root_path", title.root_path.clone()))
+            .bind((
+                "aired_episode_count",
+                title.aired_episode_count.map(i64::from),
+            ))
+            .bind(("added_at", Datetime::from(title.added_at)))
+            .await?
+            .check()?;
+
+        let row: Option<TitleRow> = response.take(0)?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "title",
+            id: title.id.clone(),
+        })?
+        .into_domain()
+    }
+
+    pub async fn get_title(&self, id: &str) -> StoreResult<Option<Title>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('title', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<TitleRow> = response.take(0)?;
+        row.map(TitleRow::into_domain).transpose()
+    }
+
+    pub async fn upsert_season(&self, season: &Season) -> StoreResult<Season> {
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $t = type::record('title', $title_id); \
+                 IF (SELECT VALUE id FROM ONLY $t) = NONE { \
+                    THROW 'title not found'; \
+                 }; \
+                 LET $s = type::record('season', $id); \
+                 LET $row = (UPSERT ONLY $s SET \
+                    title_id = $title_id, \
+                    season_number = $season_number, \
+                    monitored = $monitored \
+                 RETURN AFTER); \
+                 DELETE has_season WHERE out = $s AND in != $t; \
+                 IF array::len(SELECT VALUE id FROM has_season WHERE in = $t AND out = $s) = 0 { \
+                    RELATE $t->has_season->$s; \
+                 }; \
+                 RETURN $row; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("id", season.id.clone()))
+            .bind(("title_id", season.title_id.clone()))
+            .bind(("season_number", i64::from(season.season_number)))
+            .bind(("monitored", season.monitored))
+            .await?
+            .check()?;
+
+        let row: Option<SeasonRow> = response.take(txn_return_index(&response))?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "season",
+            id: season.id.clone(),
+        })?
+        .into_domain()
+    }
+
+    pub async fn upsert_episode(&self, season_id: &str, episode: &Episode) -> StoreResult<Episode> {
+        let air_date = episode.air_date.map(|d| d.format("%Y-%m-%d").to_string());
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $s = type::record('season', $season_id); \
+                 IF (SELECT VALUE id FROM ONLY $s) = NONE { \
+                    THROW 'season not found'; \
+                 }; \
+                 LET $e = type::record('episode', $id); \
+                 LET $row = (UPSERT ONLY $e SET \
+                    title_id = $title_id, \
+                    season_number = $season_number, \
+                    episode_number = $episode_number, \
+                    absolute_number = $absolute_number, \
+                    name = $name, \
+                    air_date = $air_date, \
+                    monitored = $monitored, \
+                    canon_status = $canon_status \
+                 RETURN AFTER); \
+                 DELETE has_episode WHERE out = $e AND in != $s; \
+                 IF array::len(SELECT VALUE id FROM has_episode WHERE in = $s AND out = $e) = 0 { \
+                    RELATE $s->has_episode->$e; \
+                 }; \
+                 RETURN $row; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("season_id", season_id.to_owned()))
+            .bind(("id", episode.id.clone()))
+            .bind(("title_id", episode.title_id.clone()))
+            .bind(("season_number", i64::from(episode.season_number)))
+            .bind(("episode_number", i64::from(episode.episode_number)))
+            .bind(("absolute_number", episode.absolute_number.map(i64::from)))
+            .bind(("name", episode.name.clone()))
+            .bind(("air_date", air_date))
+            .bind(("monitored", episode.monitored))
+            .bind((
+                "canon_status",
+                canon_status_to_str(episode.canon_status).to_owned(),
+            ))
+            .await?
+            .check()?;
+
+        let row: Option<EpisodeRow> = response.take(txn_return_index(&response))?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "episode",
+            id: episode.id.clone(),
+        })?
+        .into_domain()
+    }
+
+    pub async fn upsert_indexer(&self, indexer: &IndexerRecord) -> StoreResult<IndexerRecord> {
+        let mut response = self
+            .db
+            .query(
+                "UPSERT type::record('indexer', $id) SET \
+                    name = $name, \
+                    definition = $definition, \
+                    enabled = $enabled, \
+                    priority = $priority, \
+                    settings = $settings, \
+                    backoff_until = $backoff_until, \
+                    last_error = $last_error \
+                 RETURN AFTER",
+            )
+            .bind(("id", indexer.id.clone()))
+            .bind(("name", indexer.name.clone()))
+            .bind(("definition", indexer.definition.clone()))
+            .bind(("enabled", indexer.enabled))
+            .bind(("priority", i64::from(indexer.priority)))
+            .bind(("settings", indexer.settings.clone()))
+            .bind(("backoff_until", indexer.backoff_until.map(Datetime::from)))
+            .bind(("last_error", indexer.last_error.clone()))
+            .await?
+            .check()?;
+
+        let row: Option<IndexerRow> = response.take(0)?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "indexer",
+            id: indexer.id.clone(),
+        })?
+        .into_record()
+    }
+
+    pub async fn upsert_profile(&self, profile: &ProfileRecord) -> StoreResult<ProfileRecord> {
+        let mut response = self
+            .db
+            .query(
+                "UPSERT type::record('profile', $id) SET \
+                    name = $name, \
+                    kind = $kind, \
+                    cutoff_score = $cutoff_score, \
+                    upgrade_allowed = $upgrade_allowed, \
+                    required_subtitle_languages = $required_subtitle_languages, \
+                    config = $config \
+                 RETURN AFTER",
+            )
+            .bind(("id", profile.id.clone()))
+            .bind(("name", profile.name.clone()))
+            .bind(("kind", media_kind_to_str(profile.kind).to_owned()))
+            .bind(("cutoff_score", i64::from(profile.cutoff_score)))
+            .bind(("upgrade_allowed", profile.upgrade_allowed))
+            .bind((
+                "required_subtitle_languages",
+                profile.required_subtitle_languages.clone(),
+            ))
+            .bind(("config", profile.config.clone()))
+            .await?
+            .check()?;
+
+        let row: Option<ProfileRow> = response.take(0)?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "profile",
+            id: profile.id.clone(),
+        })?
+        .into_record()
+    }
+
+    pub async fn upsert_rule_pack(&self, pack: &RulePackRecord) -> StoreResult<RulePackRecord> {
+        let mut response = self
+            .db
+            .query(
+                "UPSERT type::record('rule_pack', $id) SET \
+                    name = $name, \
+                    version = $version, \
+                    enabled = $enabled, \
+                    rego_source = $rego_source, \
+                    updated_at = $updated_at \
+                 RETURN AFTER",
+            )
+            .bind(("id", pack.id.clone()))
+            .bind(("name", pack.name.clone()))
+            .bind(("version", pack.version.clone()))
+            .bind(("enabled", pack.enabled))
+            .bind(("rego_source", pack.rego_source.clone()))
+            .bind(("updated_at", Datetime::from(pack.updated_at)))
+            .await?
+            .check()?;
+
+        let row: Option<RulePackRow> = response.take(0)?;
+        Ok(row
+            .ok_or_else(|| StoreError::NotFound {
+                table: "rule_pack",
+                id: pack.id.clone(),
+            })?
+            .into_record())
+    }
+
+    pub async fn record_release_evaluation(
+        &self,
+        release_id: &str,
+        release: &IndexerRelease,
+        parsed: Option<&ParsedRelease>,
+        target: &MediaTarget,
+        decision: &PolicyDecision,
+    ) -> StoreResult<()> {
+        let parsed_json = parsed.map(serde_json::to_value).transpose()?;
+        let size_bytes = release
+            .size_bytes
+            .map(|n| {
+                i64::try_from(n)
+                    .map_err(|_| StoreError::InvalidInput(format!("size_bytes overflow: {n}")))
+            })
+            .transpose()?;
+        let categories: Vec<i64> = release.categories.iter().copied().map(i64::from).collect();
+        let matched_rules: Vec<RuleScoreRow> = decision
+            .matched_rules
+            .iter()
+            .map(RuleScoreRow::from_domain)
+            .collect();
+        let target_rec = RecordId::new(target.table(), target.id().to_owned());
+
+        self.db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $rel = type::record('release', $release_id); \
+                 UPSERT $rel SET \
+                    guid = $guid, \
+                    indexer_id = $indexer_id, \
+                    title = $title, \
+                    download_url = $download_url, \
+                    magnet_uri = $magnet_uri, \
+                    info_hash = $info_hash, \
+                    size_bytes = $size_bytes, \
+                    seeders = $seeders, \
+                    leechers = $leechers, \
+                    published_at = $published_at, \
+                    categories = $categories, \
+                    parsed = $parsed; \
+                 DELETE evaluated_for WHERE in = $rel AND out = $target; \
+                 RELATE $rel->evaluated_for->$target SET \
+                    accepted = $accepted, \
+                    score = $score, \
+                    matched_rules = $matched_rules, \
+                    rejections = $rejections, \
+                    evaluated_at = time::now(); \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("release_id", release_id.to_owned()))
+            .bind(("guid", release.guid.clone()))
+            .bind(("indexer_id", release.indexer_id.clone()))
+            .bind(("title", release.title.clone()))
+            .bind(("download_url", release.download_url.clone()))
+            .bind(("magnet_uri", release.magnet_uri.clone()))
+            .bind(("info_hash", release.info_hash.clone()))
+            .bind(("size_bytes", size_bytes))
+            .bind(("seeders", release.seeders.map(i64::from)))
+            .bind(("leechers", release.leechers.map(i64::from)))
+            .bind(("published_at", release.published_at.map(Datetime::from)))
+            .bind(("categories", categories))
+            .bind(("parsed", parsed_json))
+            .bind(("target", target_rec))
+            .bind(("accepted", decision.accepted))
+            .bind(("score", i64::from(decision.total_score)))
+            .bind(("matched_rules", matched_rules))
+            .bind(("rejections", decision.rejections.clone()))
+            .await?
+            .check()?;
+        Ok(())
+    }
+
+    pub async fn grab_release_atomic(
+        &self,
+        release_id: &str,
+        target: &MediaTarget,
+        download: &DownloadItem,
+        payload: JsonValue,
+    ) -> StoreResult<(DownloadItem, EventRecord)> {
+        let _guard = self.write_lock.lock().await;
+        let current = self.load_download_lifecycle(&download.id).await?;
+        let next = transition_grab(current, download.state)?;
+        let expected_state =
+            current.map(|c| download_state_to_str(c.to_persisted().state).to_owned());
+        let expected_imported = current.map(|c| c.to_persisted().imported);
+
+        let total_bytes = i64::try_from(download.total_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!("total_bytes overflow: {}", download.total_bytes))
+        })?;
+        let downloaded_bytes = i64::try_from(download.downloaded_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "downloaded_bytes overflow: {}",
+                download.downloaded_bytes
+            ))
+        })?;
+        let target_rec = RecordId::new(target.table(), target.id().to_owned());
+
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $rel = type::record('release', $release_id); \
+                 IF (SELECT VALUE id FROM ONLY $rel) = NONE { \
+                    THROW 'release not found'; \
+                 }; \
+                 IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'grab target not found'; \
+                 }; \
+                 LET $dl = type::record('download', $download_id); \
+                 LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+                 IF $expected_state IS NONE AND $existing_dl != NONE { \
+                    THROW 'concurrent download lifecycle conflict'; \
+                 }; \
+                 IF $expected_state IS NOT NONE AND ($existing_dl = NONE OR $existing_dl.state != $expected_state OR $existing_dl.imported != $expected_imported) { \
+                    THROW 'concurrent download lifecycle conflict'; \
+                 }; \
+                 LET $dl_row = (UPSERT ONLY $dl SET \
+                    protocol = $protocol, \
+                    name = $name, \
+                    state = $state, \
+                    progress_bps = $progress_bps, \
+                    total_bytes = $total_bytes, \
+                    downloaded_bytes = $downloaded_bytes, \
+                    output_path = $output_path, \
+                    error = $error, \
+                    imported = $imported, \
+                    updated_at = time::now() \
+                 RETURN AFTER); \
+                 DELETE grabbed_as WHERE out = $dl AND in != $rel; \
+                 IF array::len(SELECT VALUE id FROM grabbed_as WHERE in = $rel AND out = $dl) = 0 { \
+                    RELATE $rel->grabbed_as->$dl SET grabbed_at = time::now(); \
+                 }; \
+                 DELETE grabbed_for WHERE in = $dl AND out != $target; \
+                 IF array::len(SELECT VALUE id FROM grabbed_for WHERE in = $dl AND out = $target) = 0 { \
+                    RELATE $dl->grabbed_for->$target; \
+                 }; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+                 LET $ev = (CREATE ONLY event_log SET \
+                    seq = $counter.seq, \
+                    event_type = 'release.grabbed', \
+                    entity_id = $download_id, \
+                    payload = $payload, \
+                    occurred_at = time::now() \
+                 RETURN AFTER); \
+                 RETURN { download: $dl_row, event: $ev }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("release_id", release_id.to_owned()))
+            .bind(("target", target_rec))
+            .bind(("download_id", download.id.clone()))
+            .bind(("expected_state", expected_state))
+            .bind(("expected_imported", expected_imported))
+            .bind(("protocol", download_protocol_to_str(download.protocol).to_owned()))
+            .bind(("name", download.name.clone()))
+            .bind(("state", download_state_to_str(next.state).to_owned()))
+            .bind(("imported", next.imported))
+            .bind(("progress_bps", i64::from(download.progress_bps)))
+            .bind(("total_bytes", total_bytes))
+            .bind(("downloaded_bytes", downloaded_bytes))
+            .bind(("output_path", download.output_path.clone()))
+            .bind(("error", download.error.clone()))
+            .bind(("payload", payload))
+            .await?
+            .check()?;
+
+        let ret = txn_return_index(&response);
+        let dl_row: Option<DownloadRow> = response.take((ret, "download"))?;
+        let ev_row: Option<EventLogRow> = response.take((ret, "event"))?;
+        let dl = dl_row
+            .ok_or_else(|| StoreError::NotFound {
+                table: "download",
+                id: download.id.clone(),
+            })?
+            .into_domain()?;
+        let ev = ev_row
+            .ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
+            .into_record()?;
+        Ok((dl, ev))
+    }
+
+    pub async fn update_download_state_atomic(
+        &self,
+        download_id: &str,
+        update: &DownloadStateUpdate,
+    ) -> StoreResult<(DownloadItem, EventRecord)> {
+        let _guard = self.write_lock.lock().await;
+        let current = self
+            .load_download_lifecycle(download_id)
+            .await?
+            .ok_or_else(|| StoreError::NotFound {
+                table: "download",
+                id: download_id.to_owned(),
+            })?;
+        let next = transition_progress(current, update.state)?;
+
+        let downloaded_i64 = i64::try_from(update.downloaded_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "downloaded_bytes overflow: {}",
+                update.downloaded_bytes
+            ))
+        })?;
+
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $dl = type::record('download', $download_id); \
+                 LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+                 IF $existing_dl = NONE { \
+                    THROW 'download not found'; \
+                 }; \
+                 IF $existing_dl.state != $expected_state OR $existing_dl.imported != $expected_imported { \
+                    THROW 'concurrent download lifecycle conflict'; \
+                 }; \
+                 LET $dl_row = (UPDATE ONLY $dl SET \
+                    state = $state, \
+                    imported = $imported, \
+                    progress_bps = $progress_bps, \
+                    downloaded_bytes = $downloaded_bytes, \
+                    output_path = $output_path, \
+                    error = $error, \
+                    updated_at = time::now() \
+                 RETURN AFTER); \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+                 LET $ev = (CREATE ONLY event_log SET \
+                    seq = $counter.seq, \
+                    event_type = $event_type, \
+                    entity_id = $download_id, \
+                    payload = $payload, \
+                    occurred_at = time::now() \
+                 RETURN AFTER); \
+                 RETURN { download: $dl_row, event: $ev }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("download_id", download_id.to_owned()))
+            .bind((
+                "expected_state",
+                download_state_to_str(current.to_persisted().state).to_owned(),
+            ))
+            .bind(("expected_imported", current.to_persisted().imported))
+            .bind(("state", download_state_to_str(next.state).to_owned()))
+            .bind(("imported", next.imported))
+            .bind(("progress_bps", i64::from(update.progress_bps)))
+            .bind(("downloaded_bytes", downloaded_i64))
+            .bind(("output_path", update.output_path.clone()))
+            .bind(("error", update.error.clone()))
+            .bind(("event_type", update.event_type.clone()))
+            .bind(("payload", update.payload.clone()))
+            .await?
+            .check()?;
+
+        let ret = txn_return_index(&response);
+        let dl_row: Option<DownloadRow> = response.take((ret, "download"))?;
+        let ev_row: Option<EventLogRow> = response.take((ret, "event"))?;
+        let dl = dl_row
+            .ok_or_else(|| StoreError::NotFound {
+                table: "download",
+                id: download_id.to_owned(),
+            })?
+            .into_domain()?;
+        let ev = ev_row
+            .ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
+            .into_record()?;
+        Ok((dl, ev))
+    }
+
+    pub async fn import_media_file_atomic(
+        &self,
+        target: &MediaTarget,
+        download_id: Option<&str>,
+        media_file: &MediaFile,
+        required_subtitle_languages: &[String],
+    ) -> StoreResult<(MediaFile, EventRecord)> {
+        let _guard = self.write_lock.lock().await;
+        let (dl_transition, expected_dl_state, expected_dl_imported) = match download_id {
+            Some(dl_id) => match self.load_download_lifecycle(dl_id).await? {
+                Some(current) => (
+                    Some(transition_import(current)?),
+                    Some(download_state_to_str(current.to_persisted().state).to_owned()),
+                    Some(current.to_persisted().imported),
+                ),
+                None => (None, None, None),
+            },
+            None => (None, None, None),
+        };
+        let dl_state_str = dl_transition.map(|t| download_state_to_str(t.state).to_owned());
+
+        let size_bytes = i64::try_from(media_file.size_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!("size_bytes overflow: {}", media_file.size_bytes))
+        })?;
+        let probe_json = serde_json::to_value(&media_file.probe)?;
+        let target_rec = RecordId::new(target.table(), target.id().to_owned());
+        let payload = json!({
+            "media_file_id": media_file.id,
+            "target_table": target.table(),
+            "target_id": target.id(),
+            "download_id": download_id,
+            "path": media_file.path,
+            "jellyfin_item_id": media_file.jellyfin_item_id,
+        });
+
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'import target not found'; \
+                 }; \
+                 LET $mf = type::record('media_file', $media_file_id); \
+                 LET $existing = (SELECT ready_emitted, required_subtitle_languages FROM ONLY $mf); \
+                 LET $added_required = IF $existing != NONE { \
+                    array::complement($required_subtitle_languages, $existing.required_subtitle_languages ?? []) \
+                 } ELSE { \
+                    [] \
+                 }; \
+                 LET $next_ready_emitted = IF $existing != NONE AND array::len($added_required) = 0 { \
+                    $existing.ready_emitted ?? false \
+                 } ELSE { \
+                    false \
+                 }; \
+                 LET $mf_row = (UPSERT ONLY $mf SET \
+                    path = $path, \
+                    size_bytes = $size_bytes, \
+                    crc32 = $crc32, \
+                    jellyfin_item_id = $jellyfin_item_id, \
+                    probe = $probe, \
+                    required_subtitle_languages = $required_subtitle_languages, \
+                    ready_emitted = $next_ready_emitted, \
+                    imported_at = $imported_at \
+                 RETURN AFTER); \
+                 IF array::len(SELECT VALUE id FROM backed_by WHERE in = $target AND out = $mf) = 0 { \
+                    RELATE $target->backed_by->$mf; \
+                 }; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+                 IF $download_id IS NOT NONE { \
+                    LET $dl = type::record('download', $download_id); \
+                    LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+                    IF $existing_dl = NONE { \
+                        THROW 'download not found'; \
+                    }; \
+                    IF $existing_dl.state != $expected_dl_state OR $existing_dl.imported != $expected_dl_imported { \
+                        THROW 'concurrent download lifecycle conflict'; \
+                    }; \
+                    IF array::len(SELECT VALUE id FROM grabbed_for WHERE in = $dl AND out = $target) = 0 { \
+                        THROW 'download not grabbed for import target'; \
+                    }; \
+                    UPDATE $dl SET imported = true, state = $dl_state, updated_at = time::now(); \
+                    IF array::len(SELECT VALUE id FROM imported_as WHERE in = $dl AND out = $mf) = 0 { \
+                        RELATE $dl->imported_as->$mf SET imported_at = time::now(); \
+                    }; \
+                 }; \
+                 LET $ev = (CREATE ONLY event_log SET \
+                    seq = $counter.seq, \
+                    event_type = 'library.imported', \
+                    entity_id = $media_file_id, \
+                    payload = $payload, \
+                    occurred_at = time::now() \
+                 RETURN AFTER); \
+                 RETURN { media_file: $mf_row, event: $ev }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("target", target_rec))
+            .bind(("download_id", download_id.map(str::to_owned)))
+            .bind(("expected_dl_state", expected_dl_state))
+            .bind(("expected_dl_imported", expected_dl_imported))
+            .bind(("dl_state", dl_state_str))
+            .bind(("media_file_id", media_file.id.clone()))
+            .bind(("path", media_file.path.clone()))
+            .bind(("size_bytes", size_bytes))
+            .bind(("crc32", media_file.crc32.map(i64::from)))
+            .bind(("jellyfin_item_id", media_file.jellyfin_item_id.clone()))
+            .bind(("probe", probe_json))
+            .bind((
+                "required_subtitle_languages",
+                required_subtitle_languages.to_vec(),
+            ))
+            .bind(("imported_at", Datetime::from(media_file.imported_at)))
+            .bind(("payload", payload))
+            .await?
+            .check()?;
+
+        let ret = txn_return_index(&response);
+        let mf_row: Option<MediaFileRow> = response.take((ret, "media_file"))?;
+        let ev_row: Option<EventLogRow> = response.take((ret, "event"))?;
+        let mf = mf_row
+            .ok_or_else(|| StoreError::NotFound {
+                table: "media_file",
+                id: media_file.id.clone(),
+            })?
+            .into_domain()?;
+        let ev = ev_row
+            .ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
+            .into_record()?;
+        Ok((mf, ev))
+    }
+
+    pub async fn upsert_subtitle_file(&self, subtitle: &SubtitleFile) -> StoreResult<SubtitleFile> {
+        let _guard = self.write_lock.lock().await;
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $mf = type::record('media_file', $media_file_id); \
+                 IF (SELECT VALUE id FROM ONLY $mf) = NONE { \
+                    THROW 'media_file not found'; \
+                 }; \
+                 LET $sub = type::record('subtitle_file', $id); \
+                 LET $row = (UPSERT ONLY $sub SET \
+                    media_file_id = $media_file_id, \
+                    language = $language, \
+                    path = $path, \
+                    source = $source, \
+                    verified = $verified, \
+                    synced = $synced \
+                 RETURN AFTER); \
+                 DELETE has_subtitle WHERE out = $sub AND in != $mf; \
+                 IF array::len(SELECT VALUE id FROM has_subtitle WHERE in = $mf AND out = $sub) = 0 { \
+                    RELATE $mf->has_subtitle->$sub; \
+                 }; \
+                 RETURN $row; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("id", subtitle.id.clone()))
+            .bind(("media_file_id", subtitle.media_file_id.clone()))
+            .bind(("language", subtitle.language.clone()))
+            .bind(("path", subtitle.path.clone()))
+            .bind(("source", subtitle.source.clone()))
+            .bind(("verified", subtitle.verified))
+            .bind(("synced", subtitle.synced))
+            .await?
+            .check()?;
+
+        let row: Option<SubtitleFileRow> = response.take(txn_return_index(&response))?;
+        Ok(row
+            .ok_or_else(|| StoreError::NotFound {
+                table: "subtitle_file",
+                id: subtitle.id.clone(),
+            })?
+            .into_domain())
+    }
+
+    pub async fn append_event(
+        &self,
+        event_type: &str,
+        entity_id: Option<&str>,
+        payload: JsonValue,
+        occurred_at: Option<DateTime<Utc>>,
+    ) -> StoreResult<EventRecord> {
+        let _guard = self.write_lock.lock().await;
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+                 LET $ev = (CREATE ONLY event_log SET \
+                    seq = $counter.seq, \
+                    event_type = $event_type, \
+                    entity_id = $entity_id, \
+                    payload = $payload, \
+                    occurred_at = $occurred_at \
+                 RETURN AFTER); \
+                 RETURN $ev; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("event_type", event_type.to_owned()))
+            .bind(("entity_id", entity_id.map(str::to_owned)))
+            .bind(("payload", payload))
+            .bind((
+                "occurred_at",
+                Datetime::from(occurred_at.unwrap_or_else(Utc::now)),
+            ))
+            .await?
+            .check()?;
+
+        let row: Option<EventLogRow> = response.take(txn_return_index(&response))?;
+        row.ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
+            .into_record()
+    }
+
+    pub async fn events_after(&self, after_seq: u64) -> StoreResult<Vec<EventRecord>> {
+        events::query_events_range(&self.db, after_seq, None).await
+    }
+
+    pub async fn subscribe_events(&self, after_seq: u64) -> StoreResult<EventSubscription> {
+        EventSubscription::open(self.db.clone(), after_seq).await
+    }
+
+    pub async fn grab_provenance(&self, target: &MediaTarget) -> StoreResult<GrabProvenance> {
+        queries::grab_provenance(&self.db, target).await
+    }
+
+    pub async fn missing_subtitles_for_aired_episodes(
+        &self,
+        as_of: NaiveDate,
+        title_id: Option<&str>,
+    ) -> StoreResult<Vec<MissingSubtitleTarget>> {
+        queries::missing_subtitles_for_aired_episodes(&self.db, as_of, title_id).await
+    }
+
+    pub async fn delete_targets(&self, scope: &DeleteScope) -> StoreResult<DeleteTargets> {
+        queries::delete_targets(&self.db, scope).await
+    }
+
+    pub async fn search_titles(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<TitleSearchHit>> {
+        queries::search_titles(&self.db, query, limit).await
+    }
+}

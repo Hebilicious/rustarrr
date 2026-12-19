@@ -1,2 +1,8 @@
 dependsOn:
   - "rustarrr-domain"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "schema/**/*"
+    - "Cargo.toml"
