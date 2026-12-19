@@ -935,13 +935,12 @@ impl AppContext {
                 download_id: input.download_id.clone(),
             }
         })?;
-        let next = transition_download(current.state, &DownloadEvent::Cancel).map_err(|err| {
-            DownloadCancelFailure::InvalidState {
+        let next = transition_download(current.state, current.protocol, &DownloadEvent::Cancel)
+            .map_err(|err| DownloadCancelFailure::InvalidState {
                 download_id: input.download_id.clone(),
                 state: err.from,
                 message: err.to_string(),
-            }
-        })?;
+            })?;
         let download = state
             .downloads
             .get_mut(&input.download_id)
@@ -1316,7 +1315,7 @@ impl AppContext {
                 from: DownloadState::Failed,
                 event: event.name(),
             })?;
-        let next = transition_download(current.state, &event)?;
+        let next = transition_download(current.state, current.protocol, &event)?;
         let dl = state
             .downloads
             .get_mut(download_id)

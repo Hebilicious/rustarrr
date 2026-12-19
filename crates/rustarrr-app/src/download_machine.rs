@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::schema::DownloadState;
+use crate::schema::{DownloadProtocol, DownloadState};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadEvent {
@@ -50,12 +50,19 @@ impl DownloadEvent {
 
 pub fn transition_download(
     state: DownloadState,
+    protocol: DownloadProtocol,
     event: &DownloadEvent,
 ) -> Result<DownloadState, DownloadTransitionError> {
     let invalid = || DownloadTransitionError {
         from: state,
         event: event.name(),
     };
+
+    if let DownloadEvent::RerouteToBitTorrent { cause } = event
+        && (protocol != DownloadProtocol::RealDebrid || !cause.eq_ignore_ascii_case("infringing"))
+    {
+        return Err(invalid());
+    }
 
     match (state, event) {
         (DownloadState::Queued, DownloadEvent::BeginResolve) => Ok(DownloadState::Resolving),

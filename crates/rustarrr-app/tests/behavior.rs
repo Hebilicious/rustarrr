@@ -12,10 +12,7 @@ use rustarrr_app::schema::{
     LibraryStatusInput, MediaKind, ProfileSetInput, SubtitleGetInput,
 };
 use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI};
-use rustarrr_app::{
-    AppContext, DomainEvent, DownloadEvent, EventBus, InMemoryEventBus, build_app,
-    transition_download,
-};
+use rustarrr_app::{AppContext, DomainEvent, DownloadEvent, EventBus, InMemoryEventBus, build_app};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -352,6 +349,9 @@ fn arb_download_event() -> impl Strategy<Value = DownloadEvent> {
         Just(DownloadEvent::RerouteToBitTorrent {
             cause: "infringing".to_owned(),
         }),
+        Just(DownloadEvent::RerouteToBitTorrent {
+            cause: "magnet_conversion".to_owned(),
+        }),
         Just(DownloadEvent::Complete {
             output_path: "/downloads/item.mkv".to_owned(),
         }),
@@ -361,6 +361,68 @@ fn arb_download_event() -> impl Strategy<Value = DownloadEvent> {
         }),
         Just(DownloadEvent::Cancel),
     ]
+}
+
+fn independent_download_model(
+    state: DownloadState,
+    protocol: DownloadProtocol,
+    event: &DownloadEvent,
+) -> Option<(DownloadState, DownloadProtocol)> {
+    match (state, event) {
+        (DownloadState::Queued, DownloadEvent::BeginResolve) => {
+            Some((DownloadState::Resolving, protocol))
+        }
+        (
+            DownloadState::Queued
+            | DownloadState::Resolving
+            | DownloadState::Downloading
+            | DownloadState::ReroutedToBitTorrent,
+            DownloadEvent::Progress { .. },
+        ) => Some((DownloadState::Downloading, protocol)),
+        (
+            DownloadState::Queued
+            | DownloadState::Resolving
+            | DownloadState::Downloading
+            | DownloadState::ReroutedToBitTorrent,
+            DownloadEvent::Pause,
+        ) => Some((DownloadState::Paused, protocol)),
+        (DownloadState::Paused, DownloadEvent::Resume) => {
+            Some((DownloadState::Downloading, protocol))
+        }
+        (
+            DownloadState::Queued | DownloadState::Resolving | DownloadState::Downloading,
+            DownloadEvent::RerouteToBitTorrent { cause },
+        ) if protocol == DownloadProtocol::RealDebrid
+            && cause.eq_ignore_ascii_case("infringing") =>
+        {
+            Some((
+                DownloadState::ReroutedToBitTorrent,
+                DownloadProtocol::BitTorrent,
+            ))
+        }
+        (DownloadState::ReroutedToBitTorrent, DownloadEvent::BeginResolve) => {
+            Some((DownloadState::Resolving, protocol))
+        }
+        (
+            DownloadState::Queued
+            | DownloadState::Resolving
+            | DownloadState::Downloading
+            | DownloadState::ReroutedToBitTorrent,
+            DownloadEvent::Complete { .. },
+        ) => Some((DownloadState::Completed, protocol)),
+        (DownloadState::Completed, DownloadEvent::StartSeeding) => {
+            Some((DownloadState::Seeding, protocol))
+        }
+        (
+            DownloadState::Queued
+            | DownloadState::Resolving
+            | DownloadState::Downloading
+            | DownloadState::Paused
+            | DownloadState::ReroutedToBitTorrent,
+            DownloadEvent::Fail { .. } | DownloadEvent::Cancel,
+        ) => Some((DownloadState::Failed, protocol)),
+        _ => None,
+    }
 }
 
 proptest! {
@@ -385,11 +447,12 @@ proptest! {
             .expect("grab release");
         let download_id = grabbed.download_id;
         let mut model_state = DownloadState::Queued;
+        let mut model_protocol = DownloadProtocol::RealDebrid;
         let mut completed_count = 0usize;
         let mut failed_count = 0usize;
 
         for event in events {
-            let expected = transition_download(model_state, &event);
+            let expected = independent_download_model(model_state, model_protocol, &event);
             let actual = match &event {
                 DownloadEvent::Cancel => {
                     let res = context.download_cancel(DownloadCancelInput {
@@ -410,9 +473,10 @@ proptest! {
             };
 
             match (expected, actual) {
-                (Ok(exp_next), Ok(act_next)) => {
+                (Some((exp_next, exp_proto)), Ok(act_next)) => {
                     prop_assert_eq!(act_next, exp_next);
                     model_state = exp_next;
+                    model_protocol = exp_proto;
                     match event {
                         DownloadEvent::Complete { .. } => completed_count += 1,
                         DownloadEvent::Fail { .. }
@@ -421,15 +485,16 @@ proptest! {
                         _ => {}
                     }
                 }
-                (Err(exp_err), Err(act_from)) => {
-                    prop_assert_eq!(act_from, exp_err.from);
+                (None, Err(act_from)) => {
+                    prop_assert_eq!(act_from, model_state);
                 }
                 (exp, act) => {
                     prop_assert!(
                         false,
-                        "mismatch for event {:?} in state {:?}: expected {:?}, got {:?}",
+                        "mismatch for event {:?} in state {:?}/{:?}: expected {:?}, got {:?}",
                         event,
                         model_state,
+                        model_protocol,
                         exp,
                         act
                     );

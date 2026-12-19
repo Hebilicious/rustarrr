@@ -896,6 +896,32 @@ async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() 
         bad_client.close().await;
     }
 
+    let reader_client = dial(DialOptions {
+        address: Some(served.address.clone()),
+        mode: CapnpMode::Gate,
+        bearer_token: READER_TOKEN.to_owned(),
+        ..DialOptions::default()
+    })
+    .await
+    .expect("dial reader capnp");
+    assert!(matches!(
+        reader_client
+            .invoke("title.find", json!({ "query": "Dune" }), &cancel)
+            .await,
+        Outcome::Value(_)
+    ));
+    assert!(matches!(
+        reader_client
+            .invoke(
+                "library.add",
+                json!({ "titleId": "forbid", "kind": "movie", "name": "Forbid" }),
+                &cancel
+            )
+            .await,
+        Outcome::CallFailure(ref cf) if cf.kind == Kind::Forbidden
+    ));
+    reader_client.close().await;
+
     let client = dial(DialOptions {
         address: Some(served.address.clone()),
         mode: CapnpMode::Gate,
@@ -965,7 +991,10 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
         .uri(format!("{mcp_url}/server-card"))
         .body(Full::new(Bytes::new()))
         .expect("card request");
-    let card_res = http.request(card_req).await.expect("card response");
+    let card_res = tokio::time::timeout(HANG_GUARD, http.request(card_req))
+        .await
+        .expect("card response timeout")
+        .expect("card response");
     assert_eq!(card_res.status(), StatusCode::OK);
 
     let discover = mcp_rpc(&http, &mcp_url, None, "server/discover", None, json!({})).await;
@@ -986,6 +1015,26 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
         json!(true)
     );
 
+    let anon_tools = mcp_rpc(&http, &mcp_url, None, "tools/list", None, json!({})).await;
+    let anon_names: BTreeSet<&str> = anon_tools["result"]["tools"]
+        .as_array()
+        .expect("anon tools array")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("tool name"))
+        .collect();
+    assert_eq!(anon_names, BTreeSet::from(["health.get"]));
+
+    let anon_read = mcp_rpc(
+        &http,
+        &mcp_url,
+        None,
+        "tools/call",
+        Some("title.find"),
+        json!({ "name": "title.find", "arguments": { "query": "Dune" } }),
+    )
+    .await;
+    assert_eq!(anon_read["error"]["code"], json!(-32602));
+
     let anon_write = mcp_rpc(
         &http,
         &mcp_url,
@@ -998,10 +1047,37 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
         }),
     )
     .await;
-    assert!(
-        anon_write["error"].is_object() || anon_write["result"]["isError"] == json!(true),
-        "unauthenticated MCP library.add must fail: {anon_write}"
-    );
+    assert_eq!(anon_write["error"]["code"], json!(-32602));
+
+    let reader_tools = mcp_rpc(
+        &http,
+        &mcp_url,
+        Some(READER_TOKEN),
+        "tools/list",
+        None,
+        json!({}),
+    )
+    .await;
+    let reader_names: BTreeSet<&str> = reader_tools["result"]["tools"]
+        .as_array()
+        .expect("reader tools array")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("tool name"))
+        .collect();
+    assert!(reader_names.contains("health.get"));
+    assert!(reader_names.contains("title.find"));
+    assert!(!reader_names.contains("library.add"));
+
+    let reader_read = mcp_rpc(
+        &http,
+        &mcp_url,
+        Some(READER_TOKEN),
+        "tools/call",
+        Some("title.find"),
+        json!({ "name": "title.find", "arguments": { "query": "Dune" } }),
+    )
+    .await;
+    assert!(reader_read["result"]["structuredContent"]["items"].is_array());
 
     let reader_write = mcp_rpc(
         &http,
@@ -1015,10 +1091,7 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
         }),
     )
     .await;
-    assert!(
-        reader_write["error"].is_object() || reader_write["result"]["isError"] == json!(true),
-        "read-only MCP library.add must be forbidden: {reader_write}"
-    );
+    assert_eq!(reader_write["error"]["code"], json!(-32602));
 
     let tools_resp = mcp_rpc(
         &http,
@@ -1327,14 +1400,19 @@ async fn mcp_rpc(
     let req = builder
         .body(Full::new(Bytes::from(body.to_string())))
         .expect("build mcp rpc request");
-    let resp = client.request(req).await.expect("send mcp rpc");
-    let status = resp.status();
-    let bytes = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("read mcp body")
-        .to_bytes();
+    let (status, bytes) = tokio::time::timeout(HANG_GUARD, async {
+        let resp = client.request(req).await.expect("send mcp rpc");
+        let status = resp.status();
+        let bytes = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("read mcp body")
+            .to_bytes();
+        (status, bytes)
+    })
+    .await
+    .expect("mcp rpc timeout");
     assert_eq!(
         status,
         StatusCode::OK,
