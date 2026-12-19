@@ -11,6 +11,7 @@ members = [
     "crates/rustarrr-import",
     "crates/rustarrr-subtitles",
     "crates/rustarrr-app",
+    "crates/rustarrr-oracle",
 ]
 
 [workspace.package]

@@ -1,0 +1,312 @@
+use std::collections::{BTreeSet, HashMap};
+
+use proptest::prelude::*;
+use rustarrr_domain::{MediaKind, ParsedRelease, QualitySource};
+use rustarrr_oracle::diff::{DiffField, combine_reports, diff_corpus, format_human_summary};
+use rustarrr_oracle::privacy;
+use rustarrr_oracle::schema::{CaseOrigin, ExpectationSource, OracleApp, OracleParseAnswer};
+use rustarrr_oracle::{
+    default_fixtures_dir, load_parse_corpus, load_policy_fixtures, run_offline_diff,
+};
+
+fn oracle_to_parsed(answer: &OracleParseAnswer, raw_title: &str) -> ParsedRelease {
+    ParsedRelease {
+        raw_title: raw_title.to_owned(),
+        title: answer.title.clone(),
+        year: answer.year,
+        season: answer.season,
+        episodes: answer.episodes.clone(),
+        absolute_episodes: answer.absolute_episodes.clone(),
+        release_type: answer.release_type,
+        quality: answer.quality.clone(),
+        video_codec: None,
+        hdr: Vec::new(),
+        audio_codec: None,
+        audio_channels: None,
+        release_group: answer.release_group.clone(),
+        languages: answer.languages.clone(),
+        edition: answer.edition.clone(),
+    }
+}
+
+#[test]
+fn committed_fixtures_deserialize_and_pass_privacy_scan() {
+    let dir = default_fixtures_dir();
+
+    for name in [
+        "radarr_parse_corpus.json",
+        "sonarr_parse_corpus.json",
+        "policy_scoring_fixtures.json",
+    ] {
+        let raw = std::fs::read_to_string(dir.join(name)).expect("read committed fixture");
+        let violations = privacy::scan_text(&raw, &[]);
+        assert!(
+            violations.is_empty(),
+            "privacy violations in {name}: {violations:?}"
+        );
+    }
+
+    let radarr = load_parse_corpus(&dir.join("radarr_parse_corpus.json"))
+        .expect("deserialize radarr corpus");
+    assert_eq!(radarr.provenance.oracle_app, OracleApp::Radarr);
+    assert!(!radarr.provenance.oracle_version.is_empty());
+    assert_eq!(radarr.provenance.total_cases, radarr.cases.len());
+    assert!(radarr.cases.len() >= 150);
+    assert!(
+        radarr
+            .cases
+            .iter()
+            .any(|c| c.origin == CaseOrigin::LiveFeed)
+    );
+    assert!(
+        radarr
+            .cases
+            .iter()
+            .any(|c| c.origin == CaseOrigin::SyntheticEdgeCase)
+    );
+
+    let sonarr = load_parse_corpus(&dir.join("sonarr_parse_corpus.json"))
+        .expect("deserialize sonarr corpus");
+    assert_eq!(sonarr.provenance.oracle_app, OracleApp::Sonarr);
+    assert!(!sonarr.provenance.oracle_version.is_empty());
+    assert_eq!(sonarr.provenance.total_cases, sonarr.cases.len());
+    assert!(sonarr.cases.len() >= 150);
+    assert!(
+        sonarr
+            .cases
+            .iter()
+            .any(|c| c.origin == CaseOrigin::LiveFeed)
+    );
+    assert!(
+        sonarr
+            .cases
+            .iter()
+            .any(|c| c.origin == CaseOrigin::SyntheticEdgeCase)
+    );
+
+    let policy = load_policy_fixtures(&dir.join("policy_scoring_fixtures.json"))
+        .expect("deserialize policy fixtures");
+    assert!(!policy.provenance.radarr_version.is_empty());
+    assert!(!policy.provenance.sonarr_version.is_empty());
+    assert!(!policy.custom_formats.is_empty());
+    assert!(!policy.quality_profiles.is_empty());
+    assert!(
+        policy
+            .custom_formats
+            .iter()
+            .all(|cf| cf.name.starts_with("radarr-cf-") || cf.name.starts_with("sonarr-cf-"))
+    );
+    assert!(policy.quality_profiles.iter().all(|p| {
+        p.name.starts_with("radarr-profile-") || p.name.starts_with("sonarr-profile-")
+    }));
+    assert!(
+        policy
+            .scoring_cases
+            .iter()
+            .all(|c| c.expectation_source == ExpectationSource::DerivedFromOracleProfileRules)
+    );
+    assert!(policy.quality_profiles.iter().all(|p| {
+        p.items
+            .iter()
+            .filter(|i| !i.items.is_empty())
+            .all(|i| i.name.starts_with("group-"))
+    }));
+    assert!(!policy.scoring_cases.is_empty());
+    assert!(policy.scoring_cases.iter().any(|c| c.quality_allowed));
+    assert!(policy.scoring_cases.iter().any(|c| !c.quality_allowed));
+    assert!(
+        policy
+            .scoring_cases
+            .iter()
+            .any(|c| c.oracle_matched_custom_formats.len() > 1)
+    );
+    let distinct_scores: BTreeSet<i32> = policy
+        .scoring_cases
+        .iter()
+        .map(|c| c.expected_cf_score)
+        .collect();
+    assert!(distinct_scores.len() >= 2);
+    assert!(distinct_scores.iter().any(|&s| s < 0));
+}
+
+#[test]
+fn privacy_scanner_rejects_known_sensitive_patterns() {
+    let samples = [
+        ("local_domain", "nas.local"),
+        ("cluster_svc", "sonarr.media.svc"),
+        ("media_path", "/media/movies/Film (2024)"),
+        ("mnt_path", "/mnt/storage/series"),
+        ("bearer_token", "Authorization: Bearer abc12345"),
+        ("password_param", "password=hunter2"),
+        ("windows_drive_path", "C:\\Users\\alice\\video.mkv"),
+    ];
+    for (rule, text) in samples {
+        let violations = privacy::scan_text(text, &[]);
+        assert!(
+            violations.iter().any(|v| v.rule == rule),
+            "expected {rule} for {text:?}, got {violations:?}"
+        );
+    }
+    let clean = "Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-FraMeSToR";
+    assert!(privacy::scan_text(clean, &["super-secret-token"]).is_empty());
+}
+
+fn arb_private_ipv4() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("10.{b}.{c}.{d}")),
+        (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("127.{b}.{c}.{d}")),
+        (16u8..=31, any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("172.{b}.{c}.{d}")),
+        (any::<u8>(), any::<u8>()).prop_map(|(c, d)| format!("192.168.{c}.{d}")),
+        (64u8..=127, any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("100.{b}.{c}.{d}")),
+        (any::<u8>(), any::<u8>()).prop_map(|(c, d)| format!("169.254.{c}.{d}")),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn privacy_scanner_catches_dotted_private_ipv4_and_never_leaks_secrets(
+        ip in arb_private_ipv4(),
+        prefix in prop_oneof![Just(""), Just("Show."), Just("host "), Just("[")],
+        suffix in prop_oneof![Just(""), Just(".1080p.WEB-DL"), Just(".2024.mkv"), Just("]")],
+        secret in "[A-Za-z0-9_-]{8,24}",
+        mixed_pattern in prop_oneof![Just(".ts.net"), Just("https://"), Just("/home/"), Just("x-api-key")],
+    ) {
+        let dotted = format!("{prefix}{ip}{suffix}");
+        let ip_violations = privacy::scan_text(&dotted, &[]);
+        prop_assert!(
+            ip_violations.iter().any(|v| v.rule == "private_ipv4"),
+            "missed private_ipv4 in {dotted:?}: {ip_violations:?}"
+        );
+
+        let mixed = format!("line with {mixed_pattern} and {secret} and {ip}.720p");
+        let mixed_violations = privacy::scan_text(&mixed, &[secret.as_str()]);
+        prop_assert!(
+            mixed_violations.iter().any(|v| v.rule == "runtime_secret_or_host"),
+            "missed runtime secret in {mixed:?}"
+        );
+        prop_assert!(
+            mixed_violations.iter().any(|v| v.rule == "private_ipv4"),
+            "missed private_ipv4 in {mixed:?}"
+        );
+        for v in &mixed_violations {
+            let rendered = v.to_string();
+            prop_assert!(
+                !rendered.contains(&secret) && !rendered.contains(&ip),
+                "violation output leaked sensitive content: {rendered:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn diff_harness_reports_100_percent_on_self_and_categorizes_divergences() {
+    let dir = default_fixtures_dir();
+    let radarr =
+        load_parse_corpus(&dir.join("radarr_parse_corpus.json")).expect("load radarr corpus");
+    let sonarr =
+        load_parse_corpus(&dir.join("sonarr_parse_corpus.json")).expect("load sonarr corpus");
+
+    let lookup: HashMap<(&str, MediaKind), _> = radarr
+        .cases
+        .iter()
+        .chain(sonarr.cases.iter())
+        .map(|c| ((c.raw_title.as_str(), c.media_kind), &c.expected))
+        .collect();
+
+    let radarr_self = diff_corpus(&radarr, 15, 3, |title, kind| {
+        oracle_to_parsed(lookup[&(title, kind)], title)
+    });
+    let sonarr_self = diff_corpus(&sonarr, 15, 3, |title, kind| {
+        oracle_to_parsed(lookup[&(title, kind)], title)
+    });
+    let combined_self = combine_reports(vec![radarr_self, sonarr_self]);
+
+    assert_eq!(combined_self.exact_matches, combined_self.total_cases);
+    assert_eq!(combined_self.parity_pct, 100.0);
+    for corpus in &combined_self.corpora {
+        assert!(corpus.top_mismatches.is_empty());
+        assert!(corpus.field_accuracy.iter().all(|f| f.parity_pct == 100.0));
+        assert_eq!(
+            corpus.unsupported_oracle_fields,
+            vec!["video_codec", "hdr", "audio_codec", "audio_channels"]
+        );
+    }
+
+    let degraded = diff_corpus(&sonarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
+        if parsed.quality.source == QualitySource::WebDl {
+            parsed.quality.source = QualitySource::Tv;
+        }
+        parsed.release_group = None;
+        parsed
+    });
+
+    let expected_webdl = sonarr
+        .cases
+        .iter()
+        .filter(|c| c.expected.quality.source == QualitySource::WebDl)
+        .count();
+    let expected_groups = sonarr
+        .cases
+        .iter()
+        .filter(|c| c.expected.release_group.is_some())
+        .count();
+    assert!(expected_webdl > 0);
+    assert!(expected_groups > 0);
+
+    let source_acc = degraded
+        .field_accuracy
+        .iter()
+        .find(|f| f.field == DiffField::QualitySource)
+        .expect("quality_source accuracy");
+    assert_eq!(source_acc.total - source_acc.matched, expected_webdl);
+
+    let group_acc = degraded
+        .field_accuracy
+        .iter()
+        .find(|f| f.field == DiffField::ReleaseGroup)
+        .expect("release_group accuracy");
+    assert_eq!(group_acc.total - group_acc.matched, expected_groups);
+
+    let title_acc = degraded
+        .field_accuracy
+        .iter()
+        .find(|f| f.field == DiffField::Title)
+        .expect("title accuracy");
+    assert_eq!(title_acc.parity_pct, 100.0);
+
+    assert!(
+        degraded
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::QualitySource
+                && b.category == "WebDl->Tv"
+                && b.count == expected_webdl)
+    );
+    assert!(
+        degraded
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::ReleaseGroup
+                && b.category == "missing_release_group"
+                && b.count == expected_groups)
+    );
+}
+
+#[test]
+fn offline_diff_is_deterministic() {
+    let dir = default_fixtures_dir();
+    let first = run_offline_diff(&dir, 10, 2).expect("first offline diff");
+    let second = run_offline_diff(&dir, 10, 2).expect("second offline diff");
+
+    let first_json = serde_json::to_string_pretty(&first).expect("serialize first");
+    let second_json = serde_json::to_string_pretty(&second).expect("serialize second");
+    assert_eq!(first_json, second_json);
+    assert_eq!(format_human_summary(&first), format_human_summary(&second));
+
+    assert!(first.total_cases >= 300);
+    assert_eq!(first.corpora.len(), 2);
+    for corpus in &first.corpora {
+        assert_eq!(corpus.field_accuracy.len(), DiffField::ALL.len());
+    }
+}

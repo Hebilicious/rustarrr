@@ -1,0 +1,14 @@
+dependsOn:
+  - "rustarrr-domain"
+  - "rustarrr-parse"
+
+fileGroups:
+  fixtures:
+    - "fixtures/*.json"
+
+tasks:
+  test:
+    inputs:
+      - "@globs(fixtures)"
+    options:
+      mergeInputs: "append"
