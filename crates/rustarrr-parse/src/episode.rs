@@ -163,7 +163,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             .name("s1_end")
             .or_else(|| caps.name("s2_end"))
             .and_then(|e| e.as_str().parse::<u32>().ok())
-            .filter(|&e| e > season && e - season <= 50);
+            .filter(|&e| e > season);
         let seasons = match end_season {
             Some(end) => (season..=end).collect(),
             None => vec![season],

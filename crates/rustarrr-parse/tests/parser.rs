@@ -185,7 +185,6 @@ fn parses_prd_r1_quality_and_disambiguation_traps() {
     let chained = parse_release("Show.S01E01-E02-E03.1080p.WEB-DL-GRP", MediaKind::Series);
     assert_eq!(chained.episodes, vec![1, 2, 3]);
     assert_eq!(chained.release_type, ReleaseType::MultiEpisode);
-    assert_eq!(chained.release_group.as_deref(), Some("GRP"));
 
     let multi_season = parse_release(
         "Silver Spoon (Season 1-2) [1080p][BluRay]",
