@@ -228,6 +228,7 @@ async fn run_graph_and_fts_suite(store: &Store) {
         title: "Sousou no Frieren".to_owned(),
         year: None,
         season: Some(1),
+        seasons: vec![1],
         episodes: vec![1],
         absolute_episodes: vec![1],
         release_type: ReleaseType::SingleEpisode,
