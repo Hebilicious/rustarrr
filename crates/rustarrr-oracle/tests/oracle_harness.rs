@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use proptest::prelude::*;
 use rustarrr_domain::{MediaKind, QualitySource};
-use rustarrr_oracle::diff::{
-    DiffField, UNSUPPORTED_ORACLE_R1_FIELDS, combine_reports, diff_corpus, format_human_summary,
-};
+use rustarrr_oracle::diff::{DiffField, combine_reports, diff_corpus, format_human_summary};
 use rustarrr_oracle::privacy;
 use rustarrr_oracle::schema::{CaseOrigin, ExpectationSource, OracleApp};
 use rustarrr_oracle::{
@@ -81,11 +79,17 @@ fn committed_fixtures_deserialize_and_pass_privacy_scan() {
     assert!(policy.quality_profiles.iter().all(|p| {
         p.name.starts_with("radarr-profile-") || p.name.starts_with("sonarr-profile-")
     }));
-    assert!(policy.scoring_cases.iter().all(|c| {
-        matches!(
-            c.expectation_source,
-            ExpectationSource::DerivedFromOracleProfileRules | ExpectationSource::OracleParseApi
-        )
+    assert!(
+        policy
+            .scoring_cases
+            .iter()
+            .all(|c| c.expectation_source == ExpectationSource::DerivedFromOracleProfileRules)
+    );
+    assert!(policy.quality_profiles.iter().all(|p| {
+        p.items
+            .iter()
+            .filter(|i| !i.items.is_empty())
+            .all(|i| i.name.starts_with("group-"))
     }));
     assert!(!policy.scoring_cases.is_empty());
     assert!(policy.scoring_cases.iter().any(|c| c.quality_allowed));
@@ -108,6 +112,28 @@ fn committed_fixtures_deserialize_and_pass_privacy_scan() {
             .iter()
             .any(|c| c.expected_cf_score == -20000)
     );
+}
+
+#[test]
+fn privacy_scanner_rejects_known_sensitive_patterns() {
+    let samples = [
+        ("local_domain", "nas.local"),
+        ("cluster_svc", "sonarr.media.svc"),
+        ("media_path", "/media/movies/Film (2024)"),
+        ("mnt_path", "/mnt/storage/series"),
+        ("bearer_token", "Authorization: Bearer abc12345"),
+        ("password_param", "password=hunter2"),
+        ("windows_drive_path", "C:\\Users\\alice\\video.mkv"),
+    ];
+    for (rule, text) in samples {
+        let violations = privacy::scan_text(text, &[]);
+        assert!(
+            violations.iter().any(|v| v.rule == rule),
+            "expected {rule} for {text:?}, got {violations:?}"
+        );
+    }
+    let clean = "Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-FraMeSToR";
+    assert!(privacy::scan_text(clean, &["super-secret-token"]).is_empty());
 }
 
 fn arb_private_ipv4() -> impl Strategy<Value = String> {
@@ -186,8 +212,8 @@ fn diff_harness_reports_100_percent_on_self_and_categorizes_divergences() {
         assert!(corpus.top_mismatches.is_empty());
         assert!(corpus.field_accuracy.iter().all(|f| f.parity_pct == 100.0));
         assert_eq!(
-            corpus.unsupported_oracle_fields.len(),
-            UNSUPPORTED_ORACLE_R1_FIELDS.len()
+            corpus.unsupported_oracle_fields,
+            vec!["video_codec", "hdr", "audio_codec", "audio_channels"]
         );
     }
 

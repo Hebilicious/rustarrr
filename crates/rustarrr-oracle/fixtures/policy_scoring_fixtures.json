@@ -188,7 +188,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -237,7 +237,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -278,7 +278,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -327,7 +327,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -484,7 +484,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -533,7 +533,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -574,7 +574,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -623,7 +623,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -780,7 +780,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -829,7 +829,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -870,7 +870,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -919,7 +919,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1076,7 +1076,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1125,7 +1125,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -1166,7 +1166,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1215,7 +1215,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1372,7 +1372,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -1421,7 +1421,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1462,7 +1462,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1511,7 +1511,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1668,7 +1668,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1717,7 +1717,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1758,7 +1758,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1807,7 +1807,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -1879,7 +1879,7 @@
       "app": "sonarr",
       "name": "sonarr-profile-01",
       "upgrade_allowed": true,
-      "cutoff_name": "WEB 1080p",
+      "cutoff_name": "group-03",
       "min_format_score": 0,
       "cutoff_format_score": 100,
       "items": [
@@ -1900,7 +1900,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -1973,7 +1973,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2006,7 +2006,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2055,7 +2055,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2140,7 +2140,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2213,7 +2213,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2246,7 +2246,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2295,7 +2295,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2380,7 +2380,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2453,7 +2453,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2486,7 +2486,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2535,7 +2535,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2620,7 +2620,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2693,7 +2693,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2726,7 +2726,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2775,7 +2775,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2860,7 +2860,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -2933,7 +2933,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -2966,7 +2966,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3015,7 +3015,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3100,7 +3100,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -3173,7 +3173,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3206,7 +3206,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3255,7 +3255,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3340,7 +3340,7 @@
           "items": []
         },
         {
-          "name": "WEB 480p",
+          "name": "group-01",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3413,7 +3413,7 @@
           "items": []
         },
         {
-          "name": "WEB 720p",
+          "name": "group-02",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3446,7 +3446,7 @@
           "items": []
         },
         {
-          "name": "WEB 1080p",
+          "name": "group-03",
           "allowed": false,
           "source": null,
           "resolution": null,
@@ -3495,7 +3495,7 @@
           "items": []
         },
         {
-          "name": "WEB 2160p",
+          "name": "group-04",
           "allowed": true,
           "source": null,
           "resolution": null,
@@ -3560,12 +3560,12 @@
     {
       "id": "policy-0001",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Bluray-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
       ],
@@ -3573,6 +3573,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -3598,7 +3599,7 @@
     {
       "id": "policy-0003",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -3617,12 +3618,12 @@
     {
       "id": "policy-0004",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
       ],
@@ -3630,6 +3631,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -3655,7 +3657,7 @@
     {
       "id": "policy-0006",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -3674,7 +3676,7 @@
     {
       "id": "policy-0007",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -3713,12 +3715,12 @@
     {
       "id": "policy-0009",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Remux-2160p",
-      "quality_allowed": false,
+      "quality_allowed": true,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
       ],
@@ -3726,19 +3728,18 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
     {
       "id": "policy-0010",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-01",
         "radarr-cf-02"
@@ -3747,6 +3748,7 @@
       "expected_cf_score": -20000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -3773,7 +3775,7 @@
     {
       "id": "policy-0012",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -3793,12 +3795,12 @@
     {
       "id": "policy-0013",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Bluray-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-01",
         "radarr-cf-02"
@@ -3807,6 +3809,7 @@
       "expected_cf_score": -20000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -3833,7 +3836,7 @@
     {
       "id": "policy-0015",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -3853,14 +3856,14 @@
     {
       "id": "policy-0016",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.FRENCH.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [
         "French"
       ],
       "quality_name": "Bluray-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
       ],
@@ -3868,6 +3871,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -3895,7 +3899,7 @@
     {
       "id": "policy-0018",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.FRENCH.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [
@@ -3916,12 +3920,12 @@
     {
       "id": "policy-0019",
       "app": "radarr",
-      "profile_name": "radarr-profile-01",
+      "profile_name": "radarr-profile-06",
       "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "HDTV-720p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
       ],
@@ -3929,6 +3933,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -3954,11 +3959,30 @@
     {
       "id": "policy-0021",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "HDTV-720p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0022",
+      "app": "radarr",
+      "profile_name": "radarr-profile-06",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "CAM",
       "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
@@ -3968,25 +3992,6 @@
       "expected_accepted": false,
       "expected_rejections": [
         "quality_not_allowed",
-        "below_min_format_score"
-      ]
-    },
-    {
-      "id": "policy-0022",
-      "app": "radarr",
-      "profile_name": "radarr-profile-01",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "CAM",
-      "quality_allowed": true,
-      "oracle_matched_custom_formats": [
-        "radarr-cf-02"
-      ],
-      "expectation_source": "derived_from_oracle_profile_rules",
-      "expected_cf_score": -10000,
-      "expected_accepted": false,
-      "expected_rejections": [
         "below_min_format_score"
       ]
     },
@@ -4013,11 +4018,30 @@
     {
       "id": "policy-0024",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "CAM",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0025",
+      "app": "radarr",
+      "profile_name": "radarr-profile-06",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "DVD",
       "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
@@ -4027,25 +4051,6 @@
       "expected_accepted": false,
       "expected_rejections": [
         "quality_not_allowed",
-        "below_min_format_score"
-      ]
-    },
-    {
-      "id": "policy-0025",
-      "app": "radarr",
-      "profile_name": "radarr-profile-01",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "DVD",
-      "quality_allowed": true,
-      "oracle_matched_custom_formats": [
-        "radarr-cf-02"
-      ],
-      "expectation_source": "derived_from_oracle_profile_rules",
-      "expected_cf_score": -10000,
-      "expected_accepted": false,
-      "expected_rejections": [
         "below_min_format_score"
       ]
     },
@@ -4072,12 +4077,12 @@
     {
       "id": "policy-0027",
       "app": "radarr",
-      "profile_name": "radarr-profile-03",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "DVD",
-      "quality_allowed": false,
+      "quality_allowed": true,
       "oracle_matched_custom_formats": [
         "radarr-cf-02"
       ],
@@ -4085,7 +4090,6 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4130,12 +4134,12 @@
     {
       "id": "policy-0030",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-04"
       ],
@@ -4143,6 +4147,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4187,12 +4192,12 @@
     {
       "id": "policy-0033",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Bluray-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-04"
       ],
@@ -4200,6 +4205,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4246,7 +4252,7 @@
     {
       "id": "policy-0036",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -4306,12 +4312,12 @@
     {
       "id": "policy-0039",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "WEBDL-2160p",
-      "quality_allowed": false,
+      "quality_allowed": true,
       "oracle_matched_custom_formats": [
         "sonarr-cf-04"
       ],
@@ -4319,7 +4325,6 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4365,7 +4370,7 @@
     {
       "id": "policy-0042",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.HDTV.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
@@ -4427,14 +4432,14 @@
     {
       "id": "policy-0045",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.FRENCH.1080p.WEB-DL.H264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [
         "French"
       ],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-04"
       ],
@@ -4442,6 +4447,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4488,12 +4494,12 @@
     {
       "id": "policy-0048",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "Nonexistent.Synthetic.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-02",
         "sonarr-cf-04"
@@ -4502,6 +4508,7 @@
       "expected_cf_score": -20000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4546,12 +4553,12 @@
     {
       "id": "policy-0051",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) [ABCDEF01].mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [],
       "quality_name": "HDTV-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-04"
       ],
@@ -4559,6 +4566,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4609,14 +4617,14 @@
     {
       "id": "policy-0054",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [
         "Japanese"
       ],
       "quality_name": "HDTV-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-03",
         "sonarr-cf-04"
@@ -4625,6 +4633,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4675,14 +4684,14 @@
     {
       "id": "policy-0057",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "[Group] Nonexistent Synthetic Anime - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [
         "Japanese"
       ],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-03",
         "sonarr-cf-04"
@@ -4691,6 +4700,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4737,12 +4747,12 @@
     {
       "id": "policy-0060",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "[ToonsHub] Nonexistent Synthetic Anime S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-01",
         "sonarr-cf-04"
@@ -4751,6 +4761,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4797,12 +4808,12 @@
     {
       "id": "policy-0063",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
+      "quality_allowed": false,
       "oracle_matched_custom_formats": [
         "sonarr-cf-01",
         "sonarr-cf-04"
@@ -4811,6 +4822,7 @@
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
@@ -4856,7 +4868,7 @@
     {
       "id": "policy-0066",
       "app": "sonarr",
-      "profile_name": "sonarr-profile-03",
+      "profile_name": "sonarr-profile-07",
       "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (480p) [ABCDEF01].mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [],

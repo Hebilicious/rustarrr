@@ -35,4 +35,11 @@ pub enum OracleError {
     PrivacyViolation { count: usize, summary: String },
     #[error("oracle returned no quality profiles for {0}")]
     EmptyProfiles(&'static str),
+    #[error(
+        "inconsistent oracle snapshot for {app}: unknown custom format referenced in {context}"
+    )]
+    UnknownCustomFormat {
+        app: &'static str,
+        context: &'static str,
+    },
 }

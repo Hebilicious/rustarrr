@@ -239,9 +239,7 @@ pub async fn collect_all(
         source,
     })?;
 
-    for (path, content) in staged {
-        atomic_write_file(&path, &content)?;
-    }
+    publish_staged_files(&staged)?;
 
     Ok(CollectionSummary {
         radarr_cases: radarr_fixture.cases.len(),
@@ -534,9 +532,9 @@ async fn collect_policy_fixtures(
     custom_formats.sort_by(|a, b| a.app.cmp(&b.app).then_with(|| a.name.cmp(&b.name)));
 
     let radarr_profiles =
-        anonymize_quality_profiles(OracleApp::Radarr, radarr_profiles_raw, &radarr_cf_map);
+        anonymize_quality_profiles(OracleApp::Radarr, radarr_profiles_raw, &radarr_cf_map)?;
     let sonarr_profiles =
-        anonymize_quality_profiles(OracleApp::Sonarr, sonarr_profiles_raw, &sonarr_cf_map);
+        anonymize_quality_profiles(OracleApp::Sonarr, sonarr_profiles_raw, &sonarr_cf_map)?;
 
     if radarr_profiles.is_empty() {
         return Err(OracleError::EmptyProfiles("radarr"));
@@ -567,8 +565,11 @@ async fn collect_policy_fixtures(
         .await?;
 
         let parsed = map_radarr_parse(&raw);
-        let oracle_matched =
-            map_oracle_matched_cfs(raw.custom_formats.unwrap_or_default(), &radarr_cf_map);
+        let oracle_matched = map_oracle_matched_cfs(
+            OracleApp::Radarr,
+            raw.custom_formats.unwrap_or_default(),
+            &radarr_cf_map,
+        )?;
 
         for profile in &radarr_target_profiles {
             scoring_cases.push(evaluate_policy_case(
@@ -595,8 +596,11 @@ async fn collect_policy_fixtures(
         .await?;
 
         let parsed = map_sonarr_parse(&raw);
-        let oracle_matched =
-            map_oracle_matched_cfs(raw.custom_formats.unwrap_or_default(), &sonarr_cf_map);
+        let oracle_matched = map_oracle_matched_cfs(
+            OracleApp::Sonarr,
+            raw.custom_formats.unwrap_or_default(),
+            &sonarr_cf_map,
+        )?;
 
         for profile in &sonarr_target_profiles {
             scoring_cases.push(evaluate_policy_case(
@@ -623,29 +627,44 @@ async fn collect_policy_fixtures(
     })
 }
 
+fn app_label(app: OracleApp) -> &'static str {
+    match app {
+        OracleApp::Radarr => "radarr",
+        OracleApp::Sonarr => "sonarr",
+    }
+}
+
 fn map_oracle_matched_cfs(
+    app: OracleApp,
     oracle_cfs: Vec<RawMatchedCustomFormat>,
     cf_name_map: &HashMap<String, String>,
-) -> Vec<String> {
-    let mut matched: Vec<String> = oracle_cfs
-        .into_iter()
-        .filter_map(|c| cf_name_map.get(&c.name).cloned())
-        .collect();
+) -> Result<Vec<String>, OracleError> {
+    let mut matched = Vec::with_capacity(oracle_cfs.len());
+    for cf in oracle_cfs {
+        let anon = cf_name_map
+            .get(&cf.name)
+            .ok_or(OracleError::UnknownCustomFormat {
+                app: app_label(app),
+                context: "parse_response",
+            })?;
+        matched.push(anon.clone());
+    }
     matched.sort();
     matched.dedup();
-    matched
+    Ok(matched)
 }
 
 fn select_representative_profiles(profiles: &[OracleQualityProfile]) -> Vec<OracleQualityProfile> {
     let mut selected: Vec<OracleQualityProfile> = Vec::new();
     let mut seen_names: BTreeSet<String> = BTreeSet::new();
 
-    for profile in profiles {
-        if profile.format_scores.iter().any(|fs| fs.score != 0)
-            && seen_names.insert(profile.name.clone())
-        {
-            selected.push(profile.clone());
-        }
+    if let Some(most_scored) = profiles
+        .iter()
+        .filter(|p| p.format_scores.iter().any(|fs| fs.score != 0))
+        .max_by_key(|p| p.format_scores.iter().filter(|fs| fs.score != 0).count())
+    {
+        seen_names.insert(most_scored.name.clone());
+        selected.push(most_scored.clone());
     }
 
     if let Some(p_1080) = profiles
@@ -670,7 +689,6 @@ fn select_representative_profiles(profiles: &[OracleQualityProfile]) -> Vec<Orac
         selected.push(first.clone());
     }
 
-    selected.truncate(3);
     selected
 }
 
@@ -1027,66 +1045,62 @@ fn anonymize_quality_profiles(
     app: OracleApp,
     mut raw_list: Vec<RawQualityProfile>,
     cf_name_map: &HashMap<String, String>,
-) -> Vec<OracleQualityProfile> {
+) -> Result<Vec<OracleQualityProfile>, OracleError> {
     raw_list.sort_by(|a, b| a.name.cmp(&b.name));
     let prefix = match app {
         OracleApp::Radarr => "radarr-profile",
         OracleApp::Sonarr => "sonarr-profile",
     };
 
-    raw_list
-        .into_iter()
-        .enumerate()
-        .map(|(idx, raw)| {
-            let cutoff_name = find_cutoff_name(&raw.items, raw.cutoff);
-            let items = raw.items.into_iter().map(map_quality_item).collect();
-            let mut format_scores: Vec<OracleFormatScore> = raw
-                .format_items
-                .into_iter()
-                .filter_map(|fi| {
-                    cf_name_map.get(&fi.name).map(|anon| OracleFormatScore {
-                        name: anon.clone(),
-                        score: fi.score,
-                    })
-                })
-                .collect();
-            format_scores.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut profiles = Vec::with_capacity(raw_list.len());
+    for (idx, raw) in raw_list.into_iter().enumerate() {
+        let mut group_counter = 0usize;
+        let mut cutoff_name = None;
+        let items: Vec<OracleQualityItem> = raw
+            .items
+            .into_iter()
+            .map(|item| map_quality_item(item, raw.cutoff, &mut group_counter, &mut cutoff_name))
+            .collect();
 
-            OracleQualityProfile {
-                app,
-                name: format!("{prefix}-{:02}", idx + 1),
-                upgrade_allowed: raw.upgrade_allowed,
-                cutoff_name,
-                min_format_score: raw.min_format_score,
-                cutoff_format_score: raw.cutoff_format_score,
-                items,
-                format_scores,
-            }
-        })
-        .collect()
-}
+        let mut format_scores = Vec::with_capacity(raw.format_items.len());
+        for fi in raw.format_items {
+            let anon = cf_name_map
+                .get(&fi.name)
+                .ok_or(OracleError::UnknownCustomFormat {
+                    app: app_label(app),
+                    context: "quality_profile",
+                })?;
+            format_scores.push(OracleFormatScore {
+                name: anon.clone(),
+                score: fi.score,
+            });
+        }
+        format_scores.sort_by(|a, b| a.name.cmp(&b.name));
 
-fn find_cutoff_name(items: &[RawProfileItem], cutoff_id: i64) -> Option<String> {
-    for item in items {
-        if item.id == Some(cutoff_id)
-            && let Some(name) = item.name.as_deref()
-        {
-            return Some(name.to_owned());
-        }
-        if let Some(q) = &item.quality
-            && q.id == cutoff_id
-        {
-            return Some(q.name.clone());
-        }
-        if let Some(found) = find_cutoff_name(&item.items, cutoff_id) {
-            return Some(found);
-        }
+        profiles.push(OracleQualityProfile {
+            app,
+            name: format!("{prefix}-{:02}", idx + 1),
+            upgrade_allowed: raw.upgrade_allowed,
+            cutoff_name,
+            min_format_score: raw.min_format_score,
+            cutoff_format_score: raw.cutoff_format_score,
+            items,
+            format_scores,
+        });
     }
-    None
+    Ok(profiles)
 }
 
-fn map_quality_item(item: RawProfileItem) -> OracleQualityItem {
+fn map_quality_item(
+    item: RawProfileItem,
+    cutoff_id: i64,
+    group_counter: &mut usize,
+    cutoff_name: &mut Option<String>,
+) -> OracleQualityItem {
     if let Some(q) = item.quality {
+        if q.id == cutoff_id && cutoff_name.is_none() {
+            *cutoff_name = Some(q.name.clone());
+        }
         OracleQualityItem {
             name: q.name,
             allowed: item.allowed,
@@ -1096,13 +1110,22 @@ fn map_quality_item(item: RawProfileItem) -> OracleQualityItem {
             items: Vec::new(),
         }
     } else {
+        *group_counter += 1;
+        let anon_group = format!("group-{:02}", *group_counter);
+        if item.id == Some(cutoff_id) && cutoff_name.is_none() {
+            *cutoff_name = Some(anon_group.clone());
+        }
         OracleQualityItem {
-            name: item.name.unwrap_or_default(),
+            name: anon_group,
             allowed: item.allowed,
             source: None,
             resolution: None,
             modifier: None,
-            items: item.items.into_iter().map(map_quality_item).collect(),
+            items: item
+                .items
+                .into_iter()
+                .map(|child| map_quality_item(child, cutoff_id, group_counter, cutoff_name))
+                .collect(),
         }
     }
 }
@@ -1135,16 +1158,34 @@ fn serialize_and_verify_json<T: serde::Serialize>(
     Ok(json)
 }
 
-fn atomic_write_file(path: &Path, content: &str) -> Result<(), OracleError> {
-    let tmp_path = path.with_extension("json.tmp");
-    std::fs::write(&tmp_path, content).map_err(|source| OracleError::IoWrite {
-        path: tmp_path.clone(),
-        source,
-    })?;
-    std::fs::rename(&tmp_path, path).map_err(|source| OracleError::IoWrite {
-        path: path.to_path_buf(),
-        source,
-    })
+fn publish_staged_files(staged: &[(std::path::PathBuf, String)]) -> Result<(), OracleError> {
+    let mut temp_paths = Vec::with_capacity(staged.len());
+    for (path, content) in staged {
+        let tmp_path = path.with_extension("json.tmp");
+        if let Err(source) = std::fs::write(&tmp_path, content) {
+            for created in &temp_paths {
+                let _ = std::fs::remove_file(created);
+            }
+            return Err(OracleError::IoWrite {
+                path: tmp_path,
+                source,
+            });
+        }
+        temp_paths.push(tmp_path);
+    }
+
+    for (idx, (path, _)) in staged.iter().enumerate() {
+        if let Err(source) = std::fs::rename(&temp_paths[idx], path) {
+            for remaining in &temp_paths[idx..] {
+                let _ = std::fs::remove_file(remaining);
+            }
+            return Err(OracleError::IoWrite {
+                path: path.clone(),
+                source,
+            });
+        }
+    }
+    Ok(())
 }
 
 async fn get_json<T: for<'de> Deserialize<'de>>(
@@ -1356,7 +1397,6 @@ struct RawCustomFormat {
 #[serde(rename_all = "camelCase")]
 struct RawProfileItem {
     id: Option<i64>,
-    name: Option<String>,
     quality: Option<RawQualityInner>,
     #[serde(default)]
     items: Vec<RawProfileItem>,
