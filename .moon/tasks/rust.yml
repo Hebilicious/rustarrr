@@ -10,32 +10,37 @@ fileGroups:
 tasks:
   check:
     command: "cargo check -p $project"
+    tags:
+      - "candidate"
+    deps:
+      - "^:check"
     inputs:
       - "@globs(sources)"
-      - "/crates/*/Cargo.toml"
-      - "/crates/*/src/**/*"
       - "/Cargo.toml"
-      - "/Cargo.lock"
   test:
     command: "cargo test -p $project"
+    tags:
+      - "candidate"
+    deps:
+      - "^:check"
     inputs:
       - "@globs(sources)"
       - "@globs(tests)"
-      - "/crates/*/Cargo.toml"
-      - "/crates/*/src/**/*"
       - "/Cargo.toml"
-      - "/Cargo.lock"
   lint:
     command: "cargo clippy -p $project --all-targets -- -D warnings"
+    tags:
+      - "candidate"
+    deps:
+      - "^:check"
     inputs:
       - "@globs(sources)"
       - "@globs(tests)"
-      - "/crates/*/Cargo.toml"
-      - "/crates/*/src/**/*"
       - "/Cargo.toml"
-      - "/Cargo.lock"
   fmt:
     command: "cargo fmt -p $project -- --check"
+    tags:
+      - "candidate"
     inputs:
       - "@globs(sources)"
       - "@globs(tests)"

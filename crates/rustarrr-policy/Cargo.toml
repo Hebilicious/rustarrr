@@ -10,4 +10,3 @@ workspace = true
 
 [dependencies]
 rustarrr-domain.workspace = true
-serde.workspace = true

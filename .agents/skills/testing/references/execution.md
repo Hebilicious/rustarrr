@@ -1,6 +1,6 @@
 # Execution
 
-At the task level, Moon owns test commands, inputs, affected selection, dependencies, caching, and scheduling. Every code project has a `moon.yml`, as [AGENTS.md's Toolchain](../../../../AGENTS.md#toolchain) says, but no project has an evidence task yet: until it has, run each runner directly with the narrowest selection, and every rule below that names Moon evidence tasks applies once Moon owns evidence. Inspect the configuration and use the narrowest relevant target. Green means the requested evidence passes once or Moon reuses a valid identical-input result; missing, skipped, retried-within-a-test, or ambiguous evidence is not green. A check `$integrate` reruns is a new run of the same command, and its own green counts.
+At the task level, Moon owns test commands, inputs, affected selection, dependencies, caching, and scheduling. Workspace crates inherit the shared Rust `candidate` tasks (`check`, `test`, `lint`, `fmt`) from `.moon/tasks/rust.yml`, and crates with internal workspace dependencies declare them in their `moon.yml`. Inspect the configuration and use the narrowest relevant target. Green means the requested evidence passes once or Moon reuses a valid identical-input result; missing, skipped, retried-within-a-test, or ambiguous evidence is not green. A check `$integrate` reruns is a new run of the same command, and its own green counts.
 
 ## Moon ownership
 

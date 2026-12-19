@@ -134,7 +134,6 @@ name = "rustarrr-policy"
 version = "0.1.0"
 dependencies = [
  "rustarrr-domain",
- "serde",
 ]
 
 [[package]]
