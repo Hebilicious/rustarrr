@@ -7,10 +7,10 @@
   "custom_formats": [
     {
       "app": "radarr",
-      "name": "French subtitles only",
+      "name": "radarr-cf-01",
       "specifications": [
         {
-          "name": "French subtitles only",
+          "name": "spec-01",
           "implementation": "ReleaseTitleSpecification",
           "negate": false,
           "required": true,
@@ -22,10 +22,10 @@
     },
     {
       "app": "radarr",
-      "name": "Not the original language",
+      "name": "radarr-cf-02",
       "specifications": [
         {
-          "name": "Not the original language",
+          "name": "spec-01",
           "implementation": "LanguageSpecification",
           "negate": true,
           "required": true,
@@ -38,10 +38,10 @@
     },
     {
       "app": "sonarr",
-      "name": "Bilibili (English + Thai subtitles)",
+      "name": "sonarr-cf-01",
       "specifications": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "spec-01",
           "implementation": "ReleaseTitleSpecification",
           "negate": false,
           "required": true,
@@ -53,10 +53,10 @@
     },
     {
       "app": "sonarr",
-      "name": "French subtitles only",
+      "name": "sonarr-cf-02",
       "specifications": [
         {
-          "name": "French subtitles only",
+          "name": "spec-01",
           "implementation": "ReleaseTitleSpecification",
           "negate": false,
           "required": true,
@@ -68,10 +68,10 @@
     },
     {
       "app": "sonarr",
-      "name": "Japanese subtitles only",
+      "name": "sonarr-cf-03",
       "specifications": [
         {
-          "name": "Japanese subtitles only",
+          "name": "spec-01",
           "implementation": "ReleaseTitleSpecification",
           "negate": false,
           "required": true,
@@ -83,10 +83,10 @@
     },
     {
       "app": "sonarr",
-      "name": "Not the original language",
+      "name": "sonarr-cf-04",
       "specifications": [
         {
-          "name": "Not the original language",
+          "name": "spec-01",
           "implementation": "LanguageSpecification",
           "negate": true,
           "required": true,
@@ -101,7 +101,7 @@
   "quality_profiles": [
     {
       "app": "radarr",
-      "name": "Any",
+      "name": "radarr-profile-01",
       "upgrade_allowed": false,
       "cutoff_name": "Bluray-480p",
       "min_format_score": 0,
@@ -386,18 +386,18 @@
       ],
       "format_scores": [
         {
-          "name": "French subtitles only",
+          "name": "radarr-cf-01",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "radarr-cf-02",
           "score": -10000
         }
       ]
     },
     {
       "app": "radarr",
-      "name": "HD - 720p/1080p",
+      "name": "radarr-profile-02",
       "upgrade_allowed": false,
       "cutoff_name": "Bluray-720p",
       "min_format_score": 0,
@@ -682,18 +682,18 @@
       ],
       "format_scores": [
         {
-          "name": "French subtitles only",
+          "name": "radarr-cf-01",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "radarr-cf-02",
           "score": -10000
         }
       ]
     },
     {
       "app": "radarr",
-      "name": "HD-1080p",
+      "name": "radarr-profile-03",
       "upgrade_allowed": false,
       "cutoff_name": "Bluray-1080p",
       "min_format_score": 0,
@@ -978,18 +978,18 @@
       ],
       "format_scores": [
         {
-          "name": "French subtitles only",
+          "name": "radarr-cf-01",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "radarr-cf-02",
           "score": -10000
         }
       ]
     },
     {
       "app": "radarr",
-      "name": "HD-720p",
+      "name": "radarr-profile-04",
       "upgrade_allowed": false,
       "cutoff_name": "Bluray-720p",
       "min_format_score": 0,
@@ -1274,18 +1274,18 @@
       ],
       "format_scores": [
         {
-          "name": "French subtitles only",
+          "name": "radarr-cf-01",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "radarr-cf-02",
           "score": -10000
         }
       ]
     },
     {
       "app": "radarr",
-      "name": "SD",
+      "name": "radarr-profile-05",
       "upgrade_allowed": false,
       "cutoff_name": "Bluray-480p",
       "min_format_score": 0,
@@ -1570,18 +1570,18 @@
       ],
       "format_scores": [
         {
-          "name": "French subtitles only",
+          "name": "radarr-cf-01",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "radarr-cf-02",
           "score": -10000
         }
       ]
     },
     {
       "app": "radarr",
-      "name": "Ultra-HD",
+      "name": "radarr-profile-06",
       "upgrade_allowed": false,
       "cutoff_name": "Remux-2160p",
       "min_format_score": 0,
@@ -1866,18 +1866,18 @@
       ],
       "format_scores": [
         {
-          "name": "French subtitles only",
+          "name": "radarr-cf-01",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "radarr-cf-02",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "Anime 1080p",
+      "name": "sonarr-profile-01",
       "upgrade_allowed": true,
       "cutoff_name": "WEB 1080p",
       "min_format_score": 0,
@@ -2098,26 +2098,26 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 100
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": -10000
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "Any",
+      "name": "sonarr-profile-02",
       "upgrade_allowed": false,
       "cutoff_name": "SDTV",
       "min_format_score": 0,
@@ -2338,26 +2338,26 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 0
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": 0
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "HD - 720p/1080p",
+      "name": "sonarr-profile-03",
       "upgrade_allowed": false,
       "cutoff_name": "HDTV-720p",
       "min_format_score": 0,
@@ -2578,26 +2578,26 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 0
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": 0
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "HD-1080p",
+      "name": "sonarr-profile-04",
       "upgrade_allowed": false,
       "cutoff_name": "HDTV-1080p",
       "min_format_score": 0,
@@ -2818,26 +2818,26 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 0
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": 0
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "HD-720p",
+      "name": "sonarr-profile-05",
       "upgrade_allowed": false,
       "cutoff_name": "HDTV-720p",
       "min_format_score": 0,
@@ -3058,26 +3058,26 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 0
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": 0
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "SD",
+      "name": "sonarr-profile-06",
       "upgrade_allowed": false,
       "cutoff_name": "SDTV",
       "min_format_score": 0,
@@ -3298,26 +3298,26 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 0
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": 0
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
     },
     {
       "app": "sonarr",
-      "name": "Ultra-HD",
+      "name": "sonarr-profile-07",
       "upgrade_allowed": false,
       "cutoff_name": "HDTV-2160p",
       "min_format_score": 0,
@@ -3538,19 +3538,19 @@
       ],
       "format_scores": [
         {
-          "name": "Bilibili (English + Thai subtitles)",
+          "name": "sonarr-cf-01",
           "score": 0
         },
         {
-          "name": "French subtitles only",
+          "name": "sonarr-cf-02",
           "score": -10000
         },
         {
-          "name": "Japanese subtitles only",
+          "name": "sonarr-cf-03",
           "score": 0
         },
         {
-          "name": "Not the original language",
+          "name": "sonarr-cf-04",
           "score": -10000
         }
       ]
@@ -3560,105 +3560,130 @@
     {
       "id": "policy-0001",
       "app": "radarr",
-      "profile_name": "HD-1080p",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Bluray-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
     },
     {
       "id": "policy-0002",
       "app": "radarr",
-      "profile_name": "Ultra-HD",
+      "profile_name": "radarr-profile-02",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Bluray-1080p",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0003",
       "app": "radarr",
-      "profile_name": "HD-1080p",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "Bluray-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0004",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0004",
-      "app": "radarr",
-      "profile_name": "Ultra-HD",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.WEB-DL.DDP5.1.H.264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0005",
       "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-GROUP",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "Remux-2160p",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0006",
       "app": "radarr",
-      "profile_name": "Ultra-HD",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.WEB-DL.DDP5.1.H.264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0007",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
       "quality_name": "Remux-2160p",
       "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0007",
-      "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "French subtitles only"
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -3668,15 +3693,16 @@
     {
       "id": "policy-0008",
       "app": "radarr",
-      "profile_name": "Ultra-HD",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
+      "quality_name": "Remux-2160p",
       "quality_allowed": false,
-      "matched_custom_formats": [
-        "French subtitles only"
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -3687,33 +3713,16 @@
     {
       "id": "policy-0009",
       "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "Bluray-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "French subtitles only"
-      ],
-      "expected_cf_score": -10000,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "below_min_format_score"
-      ]
-    },
-    {
-      "id": "policy-0010",
-      "app": "radarr",
-      "profile_name": "Ultra-HD",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "Bluray-1080p",
+      "quality_name": "Remux-2160p",
       "quality_allowed": false,
-      "matched_custom_formats": [
-        "French subtitles only"
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -3722,20 +3731,40 @@
       ]
     },
     {
+      "id": "policy-0010",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-01",
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
       "id": "policy-0011",
       "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.FRENCH.1080p.BluRay.x264-GROUP",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
       "title_original_language": "English",
-      "parsed_languages": [
-        "French"
-      ],
-      "quality_name": "Bluray-1080p",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "Not the original language"
+      "oracle_matched_custom_formats": [
+        "radarr-cf-01",
+        "radarr-cf-02"
       ],
-      "expected_cf_score": -10000,
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
       "expected_accepted": false,
       "expected_rejections": [
         "below_min_format_score"
@@ -3744,17 +3773,197 @@
     {
       "id": "policy-0012",
       "app": "radarr",
-      "profile_name": "Ultra-HD",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-01",
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0013",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "Bluray-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-01",
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0014",
+      "app": "radarr",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "Bluray-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-01",
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0015",
+      "app": "radarr",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.SUBFRENCH.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "Bluray-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-01",
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0016",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
       "raw_title": "Nonexistent.Synthetic.Film.2024.FRENCH.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [
         "French"
       ],
       "quality_name": "Bluray-1080p",
-      "quality_allowed": false,
-      "matched_custom_formats": [
-        "Not the original language"
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0017",
+      "app": "radarr",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.FRENCH.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [
+        "French"
+      ],
+      "quality_name": "Bluray-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0018",
+      "app": "radarr",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.FRENCH.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [
+        "French"
+      ],
+      "quality_name": "Bluray-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0019",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "HDTV-720p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0020",
+      "app": "radarr",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "HDTV-720p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0021",
+      "app": "radarr",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "HDTV-720p",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -3763,267 +3972,155 @@
       ]
     },
     {
-      "id": "policy-0013",
-      "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "HDTV-720p",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "quality_not_allowed"
-      ]
-    },
-    {
-      "id": "policy-0014",
-      "app": "radarr",
-      "profile_name": "Ultra-HD",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.720p.HDTV.x264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "HDTV-720p",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "quality_not_allowed"
-      ]
-    },
-    {
-      "id": "policy-0015",
-      "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "CAM",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "quality_not_allowed"
-      ]
-    },
-    {
-      "id": "policy-0016",
-      "app": "radarr",
-      "profile_name": "Ultra-HD",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "CAM",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "quality_not_allowed"
-      ]
-    },
-    {
-      "id": "policy-0017",
-      "app": "radarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "DVD",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "quality_not_allowed"
-      ]
-    },
-    {
-      "id": "policy-0018",
-      "app": "radarr",
-      "profile_name": "Ultra-HD",
-      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "DVD",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": false,
-      "expected_rejections": [
-        "quality_not_allowed"
-      ]
-    },
-    {
-      "id": "policy-0019",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0020",
-      "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0021",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.x264-GROUP",
-      "title_original_language": "English",
-      "parsed_languages": [],
-      "quality_name": "Bluray-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
       "id": "policy-0022",
-      "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.x264-GROUP",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "Bluray-1080p",
+      "quality_name": "CAM",
       "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
     },
     {
       "id": "policy-0023",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-GROUP",
+      "app": "radarr",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "Bluray-1080p Remux",
+      "quality_name": "CAM",
       "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "quality_not_allowed",
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0024",
-      "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-GROUP",
+      "app": "radarr",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "Bluray-1080p Remux",
+      "quality_name": "CAM",
       "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "quality_not_allowed",
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0025",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
+      "app": "radarr",
+      "profile_name": "radarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "WEBDL-2160p",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "quality_name": "DVD",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0026",
-      "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
+      "app": "radarr",
+      "profile_name": "radarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "WEBDL-2160p",
+      "quality_name": "DVD",
       "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "quality_not_allowed",
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0027",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.HDTV.x264-GROUP",
+      "app": "radarr",
+      "profile_name": "radarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Film.2024.DVDRip.XviD-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "SDTV",
+      "quality_name": "DVD",
       "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "oracle_matched_custom_formats": [
+        "radarr-cf-02"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "quality_not_allowed",
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0028",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.HDTV.x264-GROUP",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "SDTV",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "below_min_format_score"
       ]
     },
     {
       "id": "policy-0029",
       "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.FRENCH.1080p.WEB-DL.H264-GROUP",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
-      "parsed_languages": [
-        "French"
-      ],
+      "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "Not the original language"
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -4033,17 +4130,16 @@
     {
       "id": "policy-0030",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.FRENCH.1080p.WEB-DL.H264-GROUP",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP",
       "title_original_language": "English",
-      "parsed_languages": [
-        "French"
-      ],
+      "parsed_languages": [],
       "quality_name": "WEBDL-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "Not the original language"
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -4053,15 +4149,16 @@
     {
       "id": "policy-0031",
       "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
+      "quality_name": "Bluray-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "French subtitles only"
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -4071,15 +4168,16 @@
     {
       "id": "policy-0032",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "Nonexistent.Synthetic.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.x264-GROUP",
       "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
+      "quality_name": "Bluray-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "French subtitles only"
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -4089,83 +4187,175 @@
     {
       "id": "policy-0033",
       "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) [ABCDEF01].mkv",
-      "title_original_language": "Japanese",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.x264-GROUP",
+      "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "HDTV-1080p",
+      "quality_name": "Bluray-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
     },
     {
       "id": "policy-0034",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) [ABCDEF01].mkv",
-      "title_original_language": "Japanese",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-GROUP",
+      "title_original_language": "English",
       "parsed_languages": [],
-      "quality_name": "HDTV-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
+      "quality_name": "Bluray-1080p Remux",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
     },
     {
       "id": "policy-0035",
       "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [
-        "Japanese"
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "Bluray-1080p Remux",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
-      "quality_name": "HDTV-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "Japanese subtitles only"
-      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
+        "quality_not_allowed",
         "below_min_format_score"
       ]
     },
     {
       "id": "policy-0036",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [
-        "Japanese"
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "Bluray-1080p Remux",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
-      "quality_name": "HDTV-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "Japanese subtitles only"
-      ],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
     },
     {
       "id": "policy-0037",
       "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [
-        "Japanese"
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-2160p",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
-      "quality_name": "WEBDL-1080p",
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0038",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-2160p",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0039",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-2160p",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0040",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.HDTV.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "SDTV",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0041",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.HDTV.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "SDTV",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "Japanese subtitles only"
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
       ],
+      "expectation_source": "derived_from_oracle_profile_rules",
       "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
@@ -4173,9 +4363,275 @@
       ]
     },
     {
-      "id": "policy-0038",
+      "id": "policy-0042",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.HDTV.x264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "SDTV",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0043",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.FRENCH.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [
+        "French"
+      ],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0044",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.FRENCH.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [
+        "French"
+      ],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0045",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.FRENCH.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [
+        "French"
+      ],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0046",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-02",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0047",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-02",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0048",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "title_original_language": "English",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-02",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0049",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "HDTV-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0050",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "HDTV-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0051",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "HDTV-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0052",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [
+        "Japanese"
+      ],
+      "quality_name": "HDTV-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-03",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0053",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [
+        "Japanese"
+      ],
+      "quality_name": "HDTV-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-03",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0054",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [
+        "Japanese"
+      ],
+      "quality_name": "HDTV-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-03",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0055",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
       "raw_title": "[Group] Nonexistent Synthetic Anime - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [
@@ -4183,107 +4639,238 @@
       ],
       "quality_name": "WEBDL-1080p",
       "quality_allowed": true,
-      "matched_custom_formats": [
-        "Japanese subtitles only"
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-03",
+        "sonarr-cf-04"
       ],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0039",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "[ToonsHub] Nonexistent Synthetic Anime S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "Bilibili (English + Thai subtitles)"
-      ],
-      "expected_cf_score": 100,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0040",
-      "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "[ToonsHub] Nonexistent Synthetic Anime S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "Bilibili (English + Thai subtitles)"
-      ],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0041",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "Bilibili (English + Thai subtitles)"
-      ],
-      "expected_cf_score": 100,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0042",
-      "app": "sonarr",
-      "profile_name": "HD-1080p",
-      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [],
-      "quality_name": "WEBDL-1080p",
-      "quality_allowed": true,
-      "matched_custom_formats": [
-        "Bilibili (English + Thai subtitles)"
-      ],
-      "expected_cf_score": 0,
-      "expected_accepted": true,
-      "expected_rejections": []
-    },
-    {
-      "id": "policy-0043",
-      "app": "sonarr",
-      "profile_name": "Anime 1080p",
-      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (480p) [ABCDEF01].mkv",
-      "title_original_language": "Japanese",
-      "parsed_languages": [],
-      "quality_name": "SDTV",
-      "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -20000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "below_min_format_score"
       ]
     },
     {
-      "id": "policy-0044",
+      "id": "policy-0056",
       "app": "sonarr",
-      "profile_name": "HD-1080p",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [
+        "Japanese"
+      ],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-03",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0057",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [
+        "Japanese"
+      ],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-03",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0058",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "[ToonsHub] Nonexistent Synthetic Anime S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-01",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -9900,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0059",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "[ToonsHub] Nonexistent Synthetic Anime S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-01",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0060",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "[ToonsHub] Nonexistent Synthetic Anime S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-01",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0061",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-01",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -9900,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0062",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-01",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0063",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "WEBDL-1080p",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-01",
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0064",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-01",
       "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (480p) [ABCDEF01].mkv",
       "title_original_language": "Japanese",
       "parsed_languages": [],
       "quality_name": "SDTV",
       "quality_allowed": false,
-      "matched_custom_formats": [],
-      "expected_cf_score": 0,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
       "expected_accepted": false,
       "expected_rejections": [
-        "quality_not_allowed"
+        "quality_not_allowed",
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0065",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-02",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (480p) [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "SDTV",
+      "quality_allowed": true,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "below_min_format_score"
+      ]
+    },
+    {
+      "id": "policy-0066",
+      "app": "sonarr",
+      "profile_name": "sonarr-profile-03",
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (480p) [ABCDEF01].mkv",
+      "title_original_language": "Japanese",
+      "parsed_languages": [],
+      "quality_name": "SDTV",
+      "quality_allowed": false,
+      "oracle_matched_custom_formats": [
+        "sonarr-cf-04"
+      ],
+      "expectation_source": "derived_from_oracle_profile_rules",
+      "expected_cf_score": -10000,
+      "expected_accepted": false,
+      "expected_rejections": [
+        "quality_not_allowed",
+        "below_min_format_score"
       ]
     }
   ]

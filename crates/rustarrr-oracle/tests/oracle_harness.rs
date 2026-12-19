@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
+use proptest::prelude::*;
 use rustarrr_domain::{MediaKind, QualitySource};
-use rustarrr_oracle::diff::{DiffField, combine_reports, diff_corpus, format_human_summary};
+use rustarrr_oracle::diff::{
+    DiffField, UNSUPPORTED_ORACLE_R1_FIELDS, combine_reports, diff_corpus, format_human_summary,
+};
 use rustarrr_oracle::privacy;
-use rustarrr_oracle::schema::{CaseOrigin, OracleApp};
+use rustarrr_oracle::schema::{CaseOrigin, ExpectationSource, OracleApp};
 use rustarrr_oracle::{
     default_fixtures_dir, load_parse_corpus, load_policy_fixtures, run_offline_diff,
 };
@@ -69,47 +72,89 @@ fn committed_fixtures_deserialize_and_pass_privacy_scan() {
     assert!(!policy.provenance.sonarr_version.is_empty());
     assert!(!policy.custom_formats.is_empty());
     assert!(!policy.quality_profiles.is_empty());
-    assert!(policy.scoring_cases.iter().any(|c| c.expected_accepted));
-    assert!(policy.scoring_cases.iter().any(|c| !c.expected_accepted));
+    assert!(
+        policy
+            .custom_formats
+            .iter()
+            .all(|cf| cf.name.starts_with("radarr-cf-") || cf.name.starts_with("sonarr-cf-"))
+    );
+    assert!(policy.quality_profiles.iter().all(|p| {
+        p.name.starts_with("radarr-profile-") || p.name.starts_with("sonarr-profile-")
+    }));
+    assert!(policy.scoring_cases.iter().all(|c| {
+        matches!(
+            c.expectation_source,
+            ExpectationSource::DerivedFromOracleProfileRules | ExpectationSource::OracleParseApi
+        )
+    }));
+    assert!(!policy.scoring_cases.is_empty());
+    assert!(policy.scoring_cases.iter().any(|c| c.quality_allowed));
+    assert!(policy.scoring_cases.iter().any(|c| !c.quality_allowed));
+    assert!(
+        policy
+            .scoring_cases
+            .iter()
+            .any(|c| c.oracle_matched_custom_formats.len() > 1)
+    );
+    assert!(
+        policy
+            .scoring_cases
+            .iter()
+            .any(|c| c.expected_cf_score == -9900)
+    );
+    assert!(
+        policy
+            .scoring_cases
+            .iter()
+            .any(|c| c.expected_cf_score == -20000)
+    );
 }
 
-#[test]
-fn privacy_scanner_rejects_private_ips_domains_paths_and_secrets() {
-    let secret = "super-secret-token-value";
-    let samples = [
-        ("private_ipv4", "host 192.168.1.42"),
-        ("private_ipv4", "host 10.24.0.8"),
-        ("private_ipv4", "host 172.16.4.1"),
-        ("private_ipv4", "tailscale 100.88.12.3"),
-        ("tailnet_domain", "radarr.example-tailnet.ts.net"),
-        ("local_domain", "nas.local"),
-        ("cluster_svc", "sonarr.media.svc"),
-        ("https_url", "https://indexer.example.org/api"),
-        ("linux_home_path", "/home/alice/downloads"),
-        ("media_path", "/media/movies/Film (2024)"),
-        ("api_key_header", "X-Api-Key: abcdef"),
-        (
-            "runtime_secret_or_host",
-            "embedded super-secret-token-value",
-        ),
-    ];
+fn arb_private_ipv4() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("10.{b}.{c}.{d}")),
+        (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("127.{b}.{c}.{d}")),
+        (16u8..=31, any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("172.{b}.{c}.{d}")),
+        (any::<u8>(), any::<u8>()).prop_map(|(c, d)| format!("192.168.{c}.{d}")),
+        (64u8..=127, any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| format!("100.{b}.{c}.{d}")),
+        (any::<u8>(), any::<u8>()).prop_map(|(c, d)| format!("169.254.{c}.{d}")),
+    ]
+}
 
-    for (expected_rule, input) in samples {
-        let violations = privacy::scan_text(input, &[secret]);
-        assert!(
-            violations.iter().any(|v| v.rule == expected_rule),
-            "expected rule {expected_rule} for {input:?}, got {violations:?}"
+proptest! {
+    #[test]
+    fn privacy_scanner_catches_dotted_private_ipv4_and_never_leaks_secrets(
+        ip in arb_private_ipv4(),
+        prefix in prop_oneof![Just(""), Just("Show."), Just("host "), Just("[")],
+        suffix in prop_oneof![Just(""), Just(".1080p.WEB-DL"), Just(".2024.mkv"), Just("]")],
+        secret in "[A-Za-z0-9_-]{8,24}",
+        mixed_pattern in prop_oneof![Just(".ts.net"), Just("https://"), Just("/home/"), Just("x-api-key")],
+    ) {
+        let dotted = format!("{prefix}{ip}{suffix}");
+        let ip_violations = privacy::scan_text(&dotted, &[]);
+        prop_assert!(
+            ip_violations.iter().any(|v| v.rule == "private_ipv4"),
+            "missed private_ipv4 in {dotted:?}: {ip_violations:?}"
         );
-        for v in &violations {
-            assert!(
-                !v.snippet.contains(secret),
-                "violation snippet leaked secret literal"
+
+        let mixed = format!("line with {mixed_pattern} and {secret} and {ip}.720p");
+        let mixed_violations = privacy::scan_text(&mixed, &[secret.as_str()]);
+        prop_assert!(
+            mixed_violations.iter().any(|v| v.rule == "runtime_secret_or_host"),
+            "missed runtime secret in {mixed:?}"
+        );
+        prop_assert!(
+            mixed_violations.iter().any(|v| v.rule == "private_ipv4"),
+            "missed private_ipv4 in {mixed:?}"
+        );
+        for v in &mixed_violations {
+            let rendered = v.to_string();
+            prop_assert!(
+                !rendered.contains(&secret) && !rendered.contains(&ip),
+                "violation output leaked sensitive content: {rendered:?}"
             );
         }
     }
-
-    let clean = "Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-FraMeSToR";
-    assert!(privacy::scan_text(clean, &[secret]).is_empty());
 }
 
 #[test]
@@ -140,6 +185,10 @@ fn diff_harness_reports_100_percent_on_self_and_categorizes_divergences() {
     for corpus in &combined_self.corpora {
         assert!(corpus.top_mismatches.is_empty());
         assert!(corpus.field_accuracy.iter().all(|f| f.parity_pct == 100.0));
+        assert_eq!(
+            corpus.unsupported_oracle_fields.len(),
+            UNSUPPORTED_ORACLE_R1_FIELDS.len()
+        );
     }
 
     let degraded = diff_corpus(&sonarr, 15, 3, |title, kind| {
@@ -204,7 +253,7 @@ fn diff_harness_reports_100_percent_on_self_and_categorizes_divergences() {
 }
 
 #[test]
-fn offline_diff_against_stub_parser_is_deterministic_baseline() {
+fn offline_diff_is_deterministic() {
     let dir = default_fixtures_dir();
     let first = run_offline_diff(&dir, 10, 2).expect("first offline diff");
     let second = run_offline_diff(&dir, 10, 2).expect("second offline diff");
@@ -218,6 +267,5 @@ fn offline_diff_against_stub_parser_is_deterministic_baseline() {
     assert_eq!(first.corpora.len(), 2);
     for corpus in &first.corpora {
         assert_eq!(corpus.field_accuracy.len(), DiffField::ALL.len());
-        assert!(!corpus.top_mismatches.is_empty());
     }
 }

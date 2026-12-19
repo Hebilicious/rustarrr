@@ -33,4 +33,6 @@ pub enum OracleError {
     },
     #[error("privacy check failed with {count} violation(s): {summary}")]
     PrivacyViolation { count: usize, summary: String },
+    #[error("oracle returned no quality profiles for {0}")]
+    EmptyProfiles(&'static str),
 }

@@ -81,6 +81,9 @@ pub struct MismatchBucket {
     pub samples: Vec<MismatchSample>,
 }
 
+pub const UNSUPPORTED_ORACLE_R1_FIELDS: &[&str] =
+    &["video_codec", "hdr", "audio_codec", "audio_channels"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CorpusDiffReport {
     pub oracle_app: OracleApp,
@@ -88,6 +91,7 @@ pub struct CorpusDiffReport {
     pub total_cases: usize,
     pub exact_matches: usize,
     pub parity_pct: f64,
+    pub unsupported_oracle_fields: Vec<String>,
     pub field_accuracy: Vec<FieldAccuracy>,
     pub top_mismatches: Vec<MismatchBucket>,
 }
@@ -178,6 +182,10 @@ where
         total_cases,
         exact_matches,
         parity_pct: pct(exact_matches, total_cases),
+        unsupported_oracle_fields: UNSUPPORTED_ORACLE_R1_FIELDS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
         field_accuracy,
         top_mismatches,
     }
@@ -212,6 +220,13 @@ pub fn format_human_summary(report: &CombinedDiffReport) -> String {
             corpus.total_cases,
             corpus.parity_pct
         );
+        if !corpus.unsupported_oracle_fields.is_empty() {
+            let _ = writeln!(
+                out,
+                "  Oracle API does not expose R1 fields: {}",
+                corpus.unsupported_oracle_fields.join(", ")
+            );
+        }
         let _ = writeln!(out, "  Per-field accuracy:");
         for fa in &corpus.field_accuracy {
             let _ = writeln!(

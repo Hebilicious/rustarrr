@@ -4,8 +4,8 @@
     "oracle_version": "4.0.20.3014",
     "prowlarr_version": "3.1.0.5799",
     "collected_date": "2026-12-19",
-    "total_cases": 217,
-    "live_feed_cases": 137,
+    "total_cases": 216,
+    "live_feed_cases": 136,
     "synthetic_cases": 80
   },
   "cases": [
@@ -1357,40 +1357,6 @@
         "live_feed",
         "series"
       ],
-      "raw_title": "Saturday Kitchen S2026E49 720p WEB H264-JFF",
-      "expected": {
-        "parsed": true,
-        "title": "Saturday Kitchen",
-        "year": null,
-        "season": 2026,
-        "episodes": [
-          49
-        ],
-        "absolute_episodes": [],
-        "release_type": "single_episode",
-        "quality": {
-          "source": "web_dl",
-          "resolution": "hd720",
-          "proper": false,
-          "repack": false,
-          "real": 0
-        },
-        "release_group": "JFF",
-        "languages": [],
-        "edition": null,
-        "oracle_quality_name": "WEBDL-720p",
-        "is_daily": false,
-        "is_absolute_numbering": false
-      }
-    },
-    {
-      "id": "sonarr-0042",
-      "media_kind": "series",
-      "origin": "live_feed",
-      "tags": [
-        "live_feed",
-        "series"
-      ],
       "raw_title": "South Park S29E02 1080p WEB H264-CAKES",
       "expected": {
         "parsed": true,
@@ -1418,7 +1384,7 @@
       }
     },
     {
-      "id": "sonarr-0043",
+      "id": "sonarr-0042",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1452,7 +1418,7 @@
       }
     },
     {
-      "id": "sonarr-0044",
+      "id": "sonarr-0043",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1486,7 +1452,7 @@
       }
     },
     {
-      "id": "sonarr-0045",
+      "id": "sonarr-0044",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1520,7 +1486,7 @@
       }
     },
     {
-      "id": "sonarr-0046",
+      "id": "sonarr-0045",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1554,7 +1520,7 @@
       }
     },
     {
-      "id": "sonarr-0047",
+      "id": "sonarr-0046",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1588,7 +1554,7 @@
       }
     },
     {
-      "id": "sonarr-0048",
+      "id": "sonarr-0047",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1622,7 +1588,7 @@
       }
     },
     {
-      "id": "sonarr-0049",
+      "id": "sonarr-0048",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1654,7 +1620,7 @@
       }
     },
     {
-      "id": "sonarr-0050",
+      "id": "sonarr-0049",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1686,7 +1652,7 @@
       }
     },
     {
-      "id": "sonarr-0051",
+      "id": "sonarr-0050",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1720,7 +1686,7 @@
       }
     },
     {
-      "id": "sonarr-0052",
+      "id": "sonarr-0051",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1754,7 +1720,7 @@
       }
     },
     {
-      "id": "sonarr-0053",
+      "id": "sonarr-0052",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1788,7 +1754,7 @@
       }
     },
     {
-      "id": "sonarr-0054",
+      "id": "sonarr-0053",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1820,7 +1786,7 @@
       }
     },
     {
-      "id": "sonarr-0055",
+      "id": "sonarr-0054",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1852,7 +1818,7 @@
       }
     },
     {
-      "id": "sonarr-0056",
+      "id": "sonarr-0055",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1886,7 +1852,7 @@
       }
     },
     {
-      "id": "sonarr-0057",
+      "id": "sonarr-0056",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1920,7 +1886,7 @@
       }
     },
     {
-      "id": "sonarr-0058",
+      "id": "sonarr-0057",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1954,7 +1920,7 @@
       }
     },
     {
-      "id": "sonarr-0059",
+      "id": "sonarr-0058",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -1986,7 +1952,7 @@
       }
     },
     {
-      "id": "sonarr-0060",
+      "id": "sonarr-0059",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2018,7 +1984,7 @@
       }
     },
     {
-      "id": "sonarr-0061",
+      "id": "sonarr-0060",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2050,7 +2016,7 @@
       }
     },
     {
-      "id": "sonarr-0062",
+      "id": "sonarr-0061",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2082,7 +2048,7 @@
       }
     },
     {
-      "id": "sonarr-0063",
+      "id": "sonarr-0062",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2114,7 +2080,7 @@
       }
     },
     {
-      "id": "sonarr-0064",
+      "id": "sonarr-0063",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2146,7 +2112,7 @@
       }
     },
     {
-      "id": "sonarr-0065",
+      "id": "sonarr-0064",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2182,7 +2148,7 @@
       }
     },
     {
-      "id": "sonarr-0066",
+      "id": "sonarr-0065",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2218,7 +2184,7 @@
       }
     },
     {
-      "id": "sonarr-0067",
+      "id": "sonarr-0066",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2252,7 +2218,7 @@
       }
     },
     {
-      "id": "sonarr-0068",
+      "id": "sonarr-0067",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2286,7 +2252,7 @@
       }
     },
     {
-      "id": "sonarr-0069",
+      "id": "sonarr-0068",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2320,7 +2286,7 @@
       }
     },
     {
-      "id": "sonarr-0070",
+      "id": "sonarr-0069",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2354,7 +2320,7 @@
       }
     },
     {
-      "id": "sonarr-0071",
+      "id": "sonarr-0070",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2390,7 +2356,7 @@
       }
     },
     {
-      "id": "sonarr-0072",
+      "id": "sonarr-0071",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2426,7 +2392,7 @@
       }
     },
     {
-      "id": "sonarr-0073",
+      "id": "sonarr-0072",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2460,7 +2426,7 @@
       }
     },
     {
-      "id": "sonarr-0074",
+      "id": "sonarr-0073",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2494,7 +2460,7 @@
       }
     },
     {
-      "id": "sonarr-0075",
+      "id": "sonarr-0074",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2528,7 +2494,7 @@
       }
     },
     {
-      "id": "sonarr-0076",
+      "id": "sonarr-0075",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2562,7 +2528,7 @@
       }
     },
     {
-      "id": "sonarr-0077",
+      "id": "sonarr-0076",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2596,7 +2562,7 @@
       }
     },
     {
-      "id": "sonarr-0078",
+      "id": "sonarr-0077",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2630,7 +2596,7 @@
       }
     },
     {
-      "id": "sonarr-0079",
+      "id": "sonarr-0078",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2664,7 +2630,7 @@
       }
     },
     {
-      "id": "sonarr-0080",
+      "id": "sonarr-0079",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2698,7 +2664,7 @@
       }
     },
     {
-      "id": "sonarr-0081",
+      "id": "sonarr-0080",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2732,7 +2698,7 @@
       }
     },
     {
-      "id": "sonarr-0082",
+      "id": "sonarr-0081",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2766,7 +2732,7 @@
       }
     },
     {
-      "id": "sonarr-0083",
+      "id": "sonarr-0082",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -2800,7 +2766,7 @@
       }
     },
     {
-      "id": "sonarr-0084",
+      "id": "sonarr-0083",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2834,7 +2800,7 @@
       }
     },
     {
-      "id": "sonarr-0085",
+      "id": "sonarr-0084",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2868,7 +2834,7 @@
       }
     },
     {
-      "id": "sonarr-0086",
+      "id": "sonarr-0085",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2902,7 +2868,7 @@
       }
     },
     {
-      "id": "sonarr-0087",
+      "id": "sonarr-0086",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -2936,12 +2902,12 @@
       }
     },
     {
-      "id": "sonarr-0088",
-      "media_kind": "anime",
+      "id": "sonarr-0087",
+      "media_kind": "series",
       "origin": "live_feed",
       "tags": [
         "live_feed",
-        "anime"
+        "series"
       ],
       "raw_title": "[Erai-raws] Magical Explorer - 13 [1080p CR WEB-DL AVC AAC][MultiSub][A391856B].mkv",
       "expected": {
@@ -2970,7 +2936,7 @@
       }
     },
     {
-      "id": "sonarr-0089",
+      "id": "sonarr-0088",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3004,7 +2970,7 @@
       }
     },
     {
-      "id": "sonarr-0090",
+      "id": "sonarr-0089",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3038,7 +3004,7 @@
       }
     },
     {
-      "id": "sonarr-0091",
+      "id": "sonarr-0090",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3072,7 +3038,7 @@
       }
     },
     {
-      "id": "sonarr-0092",
+      "id": "sonarr-0091",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3106,7 +3072,7 @@
       }
     },
     {
-      "id": "sonarr-0093",
+      "id": "sonarr-0092",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3140,7 +3106,7 @@
       }
     },
     {
-      "id": "sonarr-0094",
+      "id": "sonarr-0093",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3174,7 +3140,7 @@
       }
     },
     {
-      "id": "sonarr-0095",
+      "id": "sonarr-0094",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3208,7 +3174,7 @@
       }
     },
     {
-      "id": "sonarr-0096",
+      "id": "sonarr-0095",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3242,7 +3208,7 @@
       }
     },
     {
-      "id": "sonarr-0097",
+      "id": "sonarr-0096",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3276,7 +3242,7 @@
       }
     },
     {
-      "id": "sonarr-0098",
+      "id": "sonarr-0097",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3310,7 +3276,7 @@
       }
     },
     {
-      "id": "sonarr-0099",
+      "id": "sonarr-0098",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3344,7 +3310,7 @@
       }
     },
     {
-      "id": "sonarr-0100",
+      "id": "sonarr-0099",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3378,7 +3344,7 @@
       }
     },
     {
-      "id": "sonarr-0101",
+      "id": "sonarr-0100",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3412,7 +3378,7 @@
       }
     },
     {
-      "id": "sonarr-0102",
+      "id": "sonarr-0101",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3446,7 +3412,7 @@
       }
     },
     {
-      "id": "sonarr-0103",
+      "id": "sonarr-0102",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3480,7 +3446,7 @@
       }
     },
     {
-      "id": "sonarr-0104",
+      "id": "sonarr-0103",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3514,7 +3480,7 @@
       }
     },
     {
-      "id": "sonarr-0105",
+      "id": "sonarr-0104",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3548,7 +3514,7 @@
       }
     },
     {
-      "id": "sonarr-0106",
+      "id": "sonarr-0105",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3582,7 +3548,7 @@
       }
     },
     {
-      "id": "sonarr-0107",
+      "id": "sonarr-0106",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3616,7 +3582,7 @@
       }
     },
     {
-      "id": "sonarr-0108",
+      "id": "sonarr-0107",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3652,7 +3618,7 @@
       }
     },
     {
-      "id": "sonarr-0109",
+      "id": "sonarr-0108",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3688,7 +3654,7 @@
       }
     },
     {
-      "id": "sonarr-0110",
+      "id": "sonarr-0109",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3724,7 +3690,7 @@
       }
     },
     {
-      "id": "sonarr-0111",
+      "id": "sonarr-0110",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3760,7 +3726,7 @@
       }
     },
     {
-      "id": "sonarr-0112",
+      "id": "sonarr-0111",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3794,7 +3760,7 @@
       }
     },
     {
-      "id": "sonarr-0113",
+      "id": "sonarr-0112",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -3828,7 +3794,7 @@
       }
     },
     {
-      "id": "sonarr-0114",
+      "id": "sonarr-0113",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3862,7 +3828,7 @@
       }
     },
     {
-      "id": "sonarr-0115",
+      "id": "sonarr-0114",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3896,7 +3862,7 @@
       }
     },
     {
-      "id": "sonarr-0116",
+      "id": "sonarr-0115",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3930,7 +3896,7 @@
       }
     },
     {
-      "id": "sonarr-0117",
+      "id": "sonarr-0116",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -3964,7 +3930,7 @@
       }
     },
     {
-      "id": "sonarr-0118",
+      "id": "sonarr-0117",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4000,7 +3966,7 @@
       }
     },
     {
-      "id": "sonarr-0119",
+      "id": "sonarr-0118",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4032,7 +3998,7 @@
       }
     },
     {
-      "id": "sonarr-0120",
+      "id": "sonarr-0119",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4066,7 +4032,7 @@
       }
     },
     {
-      "id": "sonarr-0121",
+      "id": "sonarr-0120",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4100,7 +4066,7 @@
       }
     },
     {
-      "id": "sonarr-0122",
+      "id": "sonarr-0121",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4134,7 +4100,7 @@
       }
     },
     {
-      "id": "sonarr-0123",
+      "id": "sonarr-0122",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4168,7 +4134,7 @@
       }
     },
     {
-      "id": "sonarr-0124",
+      "id": "sonarr-0123",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4200,7 +4166,7 @@
       }
     },
     {
-      "id": "sonarr-0125",
+      "id": "sonarr-0124",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4236,7 +4202,7 @@
       }
     },
     {
-      "id": "sonarr-0126",
+      "id": "sonarr-0125",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4268,7 +4234,7 @@
       }
     },
     {
-      "id": "sonarr-0127",
+      "id": "sonarr-0126",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4305,7 +4271,7 @@
       }
     },
     {
-      "id": "sonarr-0128",
+      "id": "sonarr-0127",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4340,7 +4306,7 @@
       }
     },
     {
-      "id": "sonarr-0129",
+      "id": "sonarr-0128",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4372,7 +4338,7 @@
       }
     },
     {
-      "id": "sonarr-0130",
+      "id": "sonarr-0129",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4404,7 +4370,7 @@
       }
     },
     {
-      "id": "sonarr-0131",
+      "id": "sonarr-0130",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4436,7 +4402,7 @@
       }
     },
     {
-      "id": "sonarr-0132",
+      "id": "sonarr-0131",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4468,7 +4434,7 @@
       }
     },
     {
-      "id": "sonarr-0133",
+      "id": "sonarr-0132",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4500,7 +4466,7 @@
       }
     },
     {
-      "id": "sonarr-0134",
+      "id": "sonarr-0133",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4532,7 +4498,7 @@
       }
     },
     {
-      "id": "sonarr-0135",
+      "id": "sonarr-0134",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4564,7 +4530,7 @@
       }
     },
     {
-      "id": "sonarr-0136",
+      "id": "sonarr-0135",
       "media_kind": "anime",
       "origin": "live_feed",
       "tags": [
@@ -4600,7 +4566,7 @@
       }
     },
     {
-      "id": "sonarr-0137",
+      "id": "sonarr-0136",
       "media_kind": "series",
       "origin": "live_feed",
       "tags": [
@@ -4632,7 +4598,7 @@
       }
     },
     {
-      "id": "sonarr-0138",
+      "id": "sonarr-0137",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4666,7 +4632,7 @@
       }
     },
     {
-      "id": "sonarr-0139",
+      "id": "sonarr-0138",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4700,7 +4666,7 @@
       }
     },
     {
-      "id": "sonarr-0140",
+      "id": "sonarr-0139",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4734,7 +4700,7 @@
       }
     },
     {
-      "id": "sonarr-0141",
+      "id": "sonarr-0140",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4766,7 +4732,7 @@
       }
     },
     {
-      "id": "sonarr-0142",
+      "id": "sonarr-0141",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4799,7 +4765,7 @@
       }
     },
     {
-      "id": "sonarr-0143",
+      "id": "sonarr-0142",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4834,7 +4800,7 @@
       }
     },
     {
-      "id": "sonarr-0144",
+      "id": "sonarr-0143",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4868,7 +4834,7 @@
       }
     },
     {
-      "id": "sonarr-0145",
+      "id": "sonarr-0144",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4903,7 +4869,7 @@
       }
     },
     {
-      "id": "sonarr-0146",
+      "id": "sonarr-0145",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4936,7 +4902,7 @@
       }
     },
     {
-      "id": "sonarr-0147",
+      "id": "sonarr-0146",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -4971,7 +4937,7 @@
       }
     },
     {
-      "id": "sonarr-0148",
+      "id": "sonarr-0147",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5005,7 +4971,7 @@
       }
     },
     {
-      "id": "sonarr-0149",
+      "id": "sonarr-0148",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5037,7 +5003,7 @@
       }
     },
     {
-      "id": "sonarr-0150",
+      "id": "sonarr-0149",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5073,7 +5039,7 @@
       }
     },
     {
-      "id": "sonarr-0151",
+      "id": "sonarr-0150",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5108,7 +5074,7 @@
       }
     },
     {
-      "id": "sonarr-0152",
+      "id": "sonarr-0151",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5142,7 +5108,7 @@
       }
     },
     {
-      "id": "sonarr-0153",
+      "id": "sonarr-0152",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5176,7 +5142,7 @@
       }
     },
     {
-      "id": "sonarr-0154",
+      "id": "sonarr-0153",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5210,7 +5176,7 @@
       }
     },
     {
-      "id": "sonarr-0155",
+      "id": "sonarr-0154",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5244,7 +5210,7 @@
       }
     },
     {
-      "id": "sonarr-0156",
+      "id": "sonarr-0155",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5278,7 +5244,7 @@
       }
     },
     {
-      "id": "sonarr-0157",
+      "id": "sonarr-0156",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5314,7 +5280,7 @@
       }
     },
     {
-      "id": "sonarr-0158",
+      "id": "sonarr-0157",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5348,7 +5314,7 @@
       }
     },
     {
-      "id": "sonarr-0159",
+      "id": "sonarr-0158",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5382,7 +5348,7 @@
       }
     },
     {
-      "id": "sonarr-0160",
+      "id": "sonarr-0159",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5416,7 +5382,7 @@
       }
     },
     {
-      "id": "sonarr-0161",
+      "id": "sonarr-0160",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5450,7 +5416,7 @@
       }
     },
     {
-      "id": "sonarr-0162",
+      "id": "sonarr-0161",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5484,7 +5450,7 @@
       }
     },
     {
-      "id": "sonarr-0163",
+      "id": "sonarr-0162",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5518,7 +5484,7 @@
       }
     },
     {
-      "id": "sonarr-0164",
+      "id": "sonarr-0163",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5552,7 +5518,7 @@
       }
     },
     {
-      "id": "sonarr-0165",
+      "id": "sonarr-0164",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5586,7 +5552,7 @@
       }
     },
     {
-      "id": "sonarr-0166",
+      "id": "sonarr-0165",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5620,7 +5586,7 @@
       }
     },
     {
-      "id": "sonarr-0167",
+      "id": "sonarr-0166",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5656,7 +5622,7 @@
       }
     },
     {
-      "id": "sonarr-0168",
+      "id": "sonarr-0167",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5692,7 +5658,7 @@
       }
     },
     {
-      "id": "sonarr-0169",
+      "id": "sonarr-0168",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5726,7 +5692,7 @@
       }
     },
     {
-      "id": "sonarr-0170",
+      "id": "sonarr-0169",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5760,7 +5726,7 @@
       }
     },
     {
-      "id": "sonarr-0171",
+      "id": "sonarr-0170",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5794,7 +5760,7 @@
       }
     },
     {
-      "id": "sonarr-0172",
+      "id": "sonarr-0171",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5828,7 +5794,7 @@
       }
     },
     {
-      "id": "sonarr-0173",
+      "id": "sonarr-0172",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5862,7 +5828,7 @@
       }
     },
     {
-      "id": "sonarr-0174",
+      "id": "sonarr-0173",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5896,7 +5862,7 @@
       }
     },
     {
-      "id": "sonarr-0175",
+      "id": "sonarr-0174",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5930,7 +5896,7 @@
       }
     },
     {
-      "id": "sonarr-0176",
+      "id": "sonarr-0175",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5964,7 +5930,7 @@
       }
     },
     {
-      "id": "sonarr-0177",
+      "id": "sonarr-0176",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -5998,7 +5964,7 @@
       }
     },
     {
-      "id": "sonarr-0178",
+      "id": "sonarr-0177",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6032,7 +5998,7 @@
       }
     },
     {
-      "id": "sonarr-0179",
+      "id": "sonarr-0178",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6066,7 +6032,7 @@
       }
     },
     {
-      "id": "sonarr-0180",
+      "id": "sonarr-0179",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6100,7 +6066,7 @@
       }
     },
     {
-      "id": "sonarr-0181",
+      "id": "sonarr-0180",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6132,7 +6098,7 @@
       }
     },
     {
-      "id": "sonarr-0182",
+      "id": "sonarr-0181",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6166,7 +6132,7 @@
       }
     },
     {
-      "id": "sonarr-0183",
+      "id": "sonarr-0182",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6201,7 +6167,7 @@
       }
     },
     {
-      "id": "sonarr-0184",
+      "id": "sonarr-0183",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6237,7 +6203,7 @@
       }
     },
     {
-      "id": "sonarr-0185",
+      "id": "sonarr-0184",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6272,7 +6238,7 @@
       }
     },
     {
-      "id": "sonarr-0186",
+      "id": "sonarr-0185",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6308,7 +6274,7 @@
       }
     },
     {
-      "id": "sonarr-0187",
+      "id": "sonarr-0186",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6340,7 +6306,7 @@
       }
     },
     {
-      "id": "sonarr-0188",
+      "id": "sonarr-0187",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6375,7 +6341,7 @@
       }
     },
     {
-      "id": "sonarr-0189",
+      "id": "sonarr-0188",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6407,7 +6373,7 @@
       }
     },
     {
-      "id": "sonarr-0190",
+      "id": "sonarr-0189",
       "media_kind": "series",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6439,7 +6405,7 @@
       }
     },
     {
-      "id": "sonarr-0191",
+      "id": "sonarr-0190",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6472,7 +6438,7 @@
       }
     },
     {
-      "id": "sonarr-0192",
+      "id": "sonarr-0191",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6507,7 +6473,7 @@
       }
     },
     {
-      "id": "sonarr-0193",
+      "id": "sonarr-0192",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6542,7 +6508,7 @@
       }
     },
     {
-      "id": "sonarr-0194",
+      "id": "sonarr-0193",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6577,7 +6543,7 @@
       }
     },
     {
-      "id": "sonarr-0195",
+      "id": "sonarr-0194",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6612,7 +6578,7 @@
       }
     },
     {
-      "id": "sonarr-0196",
+      "id": "sonarr-0195",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6647,7 +6613,7 @@
       }
     },
     {
-      "id": "sonarr-0197",
+      "id": "sonarr-0196",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6682,7 +6648,7 @@
       }
     },
     {
-      "id": "sonarr-0198",
+      "id": "sonarr-0197",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6717,7 +6683,7 @@
       }
     },
     {
-      "id": "sonarr-0199",
+      "id": "sonarr-0198",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6752,7 +6718,7 @@
       }
     },
     {
-      "id": "sonarr-0200",
+      "id": "sonarr-0199",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6789,7 +6755,7 @@
       }
     },
     {
-      "id": "sonarr-0201",
+      "id": "sonarr-0200",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6824,7 +6790,7 @@
       }
     },
     {
-      "id": "sonarr-0202",
+      "id": "sonarr-0201",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6859,7 +6825,7 @@
       }
     },
     {
-      "id": "sonarr-0203",
+      "id": "sonarr-0202",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6894,7 +6860,7 @@
       }
     },
     {
-      "id": "sonarr-0204",
+      "id": "sonarr-0203",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6927,7 +6893,7 @@
       }
     },
     {
-      "id": "sonarr-0205",
+      "id": "sonarr-0204",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6964,7 +6930,7 @@
       }
     },
     {
-      "id": "sonarr-0206",
+      "id": "sonarr-0205",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -6999,7 +6965,7 @@
       }
     },
     {
-      "id": "sonarr-0207",
+      "id": "sonarr-0206",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7036,7 +7002,7 @@
       }
     },
     {
-      "id": "sonarr-0208",
+      "id": "sonarr-0207",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7071,7 +7037,7 @@
       }
     },
     {
-      "id": "sonarr-0209",
+      "id": "sonarr-0208",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7106,7 +7072,7 @@
       }
     },
     {
-      "id": "sonarr-0210",
+      "id": "sonarr-0209",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7141,7 +7107,7 @@
       }
     },
     {
-      "id": "sonarr-0211",
+      "id": "sonarr-0210",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7176,7 +7142,7 @@
       }
     },
     {
-      "id": "sonarr-0212",
+      "id": "sonarr-0211",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7211,7 +7177,7 @@
       }
     },
     {
-      "id": "sonarr-0213",
+      "id": "sonarr-0212",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7246,7 +7212,7 @@
       }
     },
     {
-      "id": "sonarr-0214",
+      "id": "sonarr-0213",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7281,7 +7247,7 @@
       }
     },
     {
-      "id": "sonarr-0215",
+      "id": "sonarr-0214",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7316,7 +7282,7 @@
       }
     },
     {
-      "id": "sonarr-0216",
+      "id": "sonarr-0215",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [
@@ -7351,7 +7317,7 @@
       }
     },
     {
-      "id": "sonarr-0217",
+      "id": "sonarr-0216",
       "media_kind": "anime",
       "origin": "synthetic_edge_case",
       "tags": [

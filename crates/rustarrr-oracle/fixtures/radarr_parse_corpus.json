@@ -1957,6 +1957,38 @@
         "live_feed",
         "movie"
       ],
+      "raw_title": "La gradiva (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "La gradiva",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0062",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
       "raw_title": "La gradiva (2026) 720p WEBRip x264 -YTS",
       "expected": {
         "parsed": true,
@@ -1982,7 +2014,7 @@
       }
     },
     {
-      "id": "radarr-0062",
+      "id": "radarr-0063",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2014,7 +2046,7 @@
       }
     },
     {
-      "id": "radarr-0063",
+      "id": "radarr-0064",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2046,7 +2078,7 @@
       }
     },
     {
-      "id": "radarr-0064",
+      "id": "radarr-0065",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2081,7 +2113,7 @@
       }
     },
     {
-      "id": "radarr-0065",
+      "id": "radarr-0066",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2116,7 +2148,7 @@
       }
     },
     {
-      "id": "radarr-0066",
+      "id": "radarr-0067",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2151,7 +2183,7 @@
       }
     },
     {
-      "id": "radarr-0067",
+      "id": "radarr-0068",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2183,7 +2215,7 @@
       }
     },
     {
-      "id": "radarr-0068",
+      "id": "radarr-0069",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2215,7 +2247,7 @@
       }
     },
     {
-      "id": "radarr-0069",
+      "id": "radarr-0070",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2247,7 +2279,7 @@
       }
     },
     {
-      "id": "radarr-0070",
+      "id": "radarr-0071",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2279,7 +2311,7 @@
       }
     },
     {
-      "id": "radarr-0071",
+      "id": "radarr-0072",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2311,7 +2343,7 @@
       }
     },
     {
-      "id": "radarr-0072",
+      "id": "radarr-0073",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2343,7 +2375,7 @@
       }
     },
     {
-      "id": "radarr-0073",
+      "id": "radarr-0074",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2375,7 +2407,7 @@
       }
     },
     {
-      "id": "radarr-0074",
+      "id": "radarr-0075",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2407,7 +2439,7 @@
       }
     },
     {
-      "id": "radarr-0075",
+      "id": "radarr-0076",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2439,7 +2471,7 @@
       }
     },
     {
-      "id": "radarr-0076",
+      "id": "radarr-0077",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2471,7 +2503,7 @@
       }
     },
     {
-      "id": "radarr-0077",
+      "id": "radarr-0078",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2503,7 +2535,7 @@
       }
     },
     {
-      "id": "radarr-0078",
+      "id": "radarr-0079",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2535,7 +2567,7 @@
       }
     },
     {
-      "id": "radarr-0079",
+      "id": "radarr-0080",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2567,7 +2599,7 @@
       }
     },
     {
-      "id": "radarr-0080",
+      "id": "radarr-0081",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2599,7 +2631,7 @@
       }
     },
     {
-      "id": "radarr-0081",
+      "id": "radarr-0082",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2631,7 +2663,7 @@
       }
     },
     {
-      "id": "radarr-0082",
+      "id": "radarr-0083",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2663,7 +2695,7 @@
       }
     },
     {
-      "id": "radarr-0083",
+      "id": "radarr-0084",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2695,7 +2727,7 @@
       }
     },
     {
-      "id": "radarr-0084",
+      "id": "radarr-0085",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2727,7 +2759,7 @@
       }
     },
     {
-      "id": "radarr-0085",
+      "id": "radarr-0086",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2759,7 +2791,7 @@
       }
     },
     {
-      "id": "radarr-0086",
+      "id": "radarr-0087",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2791,7 +2823,7 @@
       }
     },
     {
-      "id": "radarr-0087",
+      "id": "radarr-0088",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2823,7 +2855,7 @@
       }
     },
     {
-      "id": "radarr-0088",
+      "id": "radarr-0089",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2855,7 +2887,7 @@
       }
     },
     {
-      "id": "radarr-0089",
+      "id": "radarr-0090",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2887,7 +2919,7 @@
       }
     },
     {
-      "id": "radarr-0090",
+      "id": "radarr-0091",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2919,7 +2951,7 @@
       }
     },
     {
-      "id": "radarr-0091",
+      "id": "radarr-0092",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2951,7 +2983,7 @@
       }
     },
     {
-      "id": "radarr-0092",
+      "id": "radarr-0093",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -2983,7 +3015,7 @@
       }
     },
     {
-      "id": "radarr-0093",
+      "id": "radarr-0094",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3015,7 +3047,7 @@
       }
     },
     {
-      "id": "radarr-0094",
+      "id": "radarr-0095",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3050,7 +3082,7 @@
       }
     },
     {
-      "id": "radarr-0095",
+      "id": "radarr-0096",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3085,7 +3117,7 @@
       }
     },
     {
-      "id": "radarr-0096",
+      "id": "radarr-0097",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3117,7 +3149,7 @@
       }
     },
     {
-      "id": "radarr-0097",
+      "id": "radarr-0098",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3149,7 +3181,7 @@
       }
     },
     {
-      "id": "radarr-0098",
+      "id": "radarr-0099",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3181,7 +3213,7 @@
       }
     },
     {
-      "id": "radarr-0099",
+      "id": "radarr-0100",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3213,7 +3245,7 @@
       }
     },
     {
-      "id": "radarr-0100",
+      "id": "radarr-0101",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3245,7 +3277,7 @@
       }
     },
     {
-      "id": "radarr-0101",
+      "id": "radarr-0102",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3279,7 +3311,7 @@
       }
     },
     {
-      "id": "radarr-0102",
+      "id": "radarr-0103",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3311,7 +3343,7 @@
       }
     },
     {
-      "id": "radarr-0103",
+      "id": "radarr-0104",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3343,7 +3375,7 @@
       }
     },
     {
-      "id": "radarr-0104",
+      "id": "radarr-0105",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3375,7 +3407,7 @@
       }
     },
     {
-      "id": "radarr-0105",
+      "id": "radarr-0106",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3407,7 +3439,7 @@
       }
     },
     {
-      "id": "radarr-0106",
+      "id": "radarr-0107",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3439,7 +3471,7 @@
       }
     },
     {
-      "id": "radarr-0107",
+      "id": "radarr-0108",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3471,7 +3503,7 @@
       }
     },
     {
-      "id": "radarr-0108",
+      "id": "radarr-0109",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3503,7 +3535,7 @@
       }
     },
     {
-      "id": "radarr-0109",
+      "id": "radarr-0110",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3535,7 +3567,7 @@
       }
     },
     {
-      "id": "radarr-0110",
+      "id": "radarr-0111",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3567,7 +3599,7 @@
       }
     },
     {
-      "id": "radarr-0111",
+      "id": "radarr-0112",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3599,7 +3631,7 @@
       }
     },
     {
-      "id": "radarr-0112",
+      "id": "radarr-0113",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3631,7 +3663,7 @@
       }
     },
     {
-      "id": "radarr-0113",
+      "id": "radarr-0114",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3663,7 +3695,7 @@
       }
     },
     {
-      "id": "radarr-0114",
+      "id": "radarr-0115",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3695,7 +3727,7 @@
       }
     },
     {
-      "id": "radarr-0115",
+      "id": "radarr-0116",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3727,7 +3759,7 @@
       }
     },
     {
-      "id": "radarr-0116",
+      "id": "radarr-0117",
       "media_kind": "movie",
       "origin": "live_feed",
       "tags": [
@@ -3754,38 +3786,6 @@
         "languages": [],
         "edition": null,
         "oracle_quality_name": "WEBRip-1080p",
-        "is_daily": false,
-        "is_absolute_numbering": false
-      }
-    },
-    {
-      "id": "radarr-0117",
-      "media_kind": "movie",
-      "origin": "live_feed",
-      "tags": [
-        "live_feed",
-        "movie"
-      ],
-      "raw_title": "The Magic Carpet (1951) 1080p BRRip x264 -YTS",
-      "expected": {
-        "parsed": true,
-        "title": "The Magic Carpet",
-        "year": 1951,
-        "season": null,
-        "episodes": [],
-        "absolute_episodes": [],
-        "release_type": "movie",
-        "quality": {
-          "source": "bluray",
-          "resolution": "fhd1080",
-          "proper": false,
-          "repack": false,
-          "real": 0
-        },
-        "release_group": "YTS",
-        "languages": [],
-        "edition": null,
-        "oracle_quality_name": "Bluray-1080p",
         "is_daily": false,
         "is_absolute_numbering": false
       }

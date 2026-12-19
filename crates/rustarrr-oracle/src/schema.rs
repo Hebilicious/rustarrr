@@ -135,6 +135,13 @@ pub struct OracleQualityProfile {
     pub format_scores: Vec<OracleFormatScore>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpectationSource {
+    OracleParseApi,
+    DerivedFromOracleProfileRules,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyScoringCase {
     pub id: String,
@@ -145,7 +152,8 @@ pub struct PolicyScoringCase {
     pub parsed_languages: Vec<String>,
     pub quality_name: Option<String>,
     pub quality_allowed: bool,
-    pub matched_custom_formats: Vec<String>,
+    pub oracle_matched_custom_formats: Vec<String>,
+    pub expectation_source: ExpectationSource,
     pub expected_cf_score: i32,
     pub expected_accepted: bool,
     pub expected_rejections: Vec<String>,

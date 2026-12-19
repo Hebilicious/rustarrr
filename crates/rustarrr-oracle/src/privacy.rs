@@ -4,12 +4,11 @@ use std::fmt;
 pub struct PrivacyViolation {
     pub rule: &'static str,
     pub line: usize,
-    pub snippet: String,
 }
 
 impl fmt::Display for PrivacyViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {} [{}]: {}", self.line, self.rule, self.snippet)
+        write!(f, "line {} [{}]", self.line, self.rule)
     }
 }
 
@@ -54,16 +53,14 @@ pub fn scan_text(text: &str, forbidden_literals: &[&str]) -> Vec<PrivacyViolatio
                 violations.push(PrivacyViolation {
                     rule,
                     line: line_no,
-                    snippet: truncate_snippet(line),
                 });
             }
         }
 
-        if let Some(ip) = find_private_ipv4(line) {
+        if contains_private_ipv4(line) {
             violations.push(PrivacyViolation {
                 rule: "private_ipv4",
                 line: line_no,
-                snippet: format!("matched {ip}"),
             });
         }
 
@@ -72,7 +69,6 @@ pub fn scan_text(text: &str, forbidden_literals: &[&str]) -> Vec<PrivacyViolatio
                 violations.push(PrivacyViolation {
                     rule: "runtime_secret_or_host",
                     line: line_no,
-                    snippet: "redacted forbidden runtime literal".to_owned(),
                 });
             }
         }
@@ -86,7 +82,7 @@ pub fn is_safe_release_title(title: &str, forbidden_literals: &[&str]) -> bool {
     !trimmed.is_empty() && scan_text(trimmed, forbidden_literals).is_empty()
 }
 
-fn find_private_ipv4(line: &str) -> Option<String> {
+fn contains_private_ipv4(line: &str) -> bool {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -95,29 +91,27 @@ fn find_private_ipv4(line: &str) -> Option<String> {
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
-            let token = &line[start..i];
-            if let Some(octets) = parse_ipv4_octets(token)
-                && is_private_ipv4(octets)
-            {
-                return Some(token.to_owned());
+            let segments: Vec<&str> = line[start..i]
+                .trim_matches('.')
+                .split('.')
+                .filter(|s| !s.is_empty())
+                .collect();
+            for window in segments.windows(4) {
+                if let (Ok(a), Ok(b), Ok(c), Ok(d)) = (
+                    window[0].parse::<u8>(),
+                    window[1].parse::<u8>(),
+                    window[2].parse::<u8>(),
+                    window[3].parse::<u8>(),
+                ) && is_private_ipv4([a, b, c, d])
+                {
+                    return true;
+                }
             }
         } else {
             i += 1;
         }
     }
-    None
-}
-
-fn parse_ipv4_octets(token: &str) -> Option<[u8; 4]> {
-    let mut parts = token.split('.');
-    let a = parts.next()?.parse::<u8>().ok()?;
-    let b = parts.next()?.parse::<u8>().ok()?;
-    let c = parts.next()?.parse::<u8>().ok()?;
-    let d = parts.next()?.parse::<u8>().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some([a, b, c, d])
+    false
 }
 
 fn is_private_ipv4([a, b, _, _]: [u8; 4]) -> bool {
@@ -127,13 +121,4 @@ fn is_private_ipv4([a, b, _, _]: [u8; 4]) -> bool {
         || (a == 192 && b == 168)
         || (a == 100 && (64..=127).contains(&b))
         || (a == 169 && b == 254)
-}
-
-fn truncate_snippet(line: &str) -> String {
-    let trimmed = line.trim();
-    if trimmed.len() <= 100 {
-        trimmed.to_owned()
-    } else {
-        format!("{}...", &trimmed[..trimmed.floor_char_boundary(97)])
-    }
 }
