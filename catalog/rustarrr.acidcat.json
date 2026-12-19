@@ -1,0 +1,3207 @@
+{
+  "acidcat": "0.1",
+  "title": "rustarrr",
+  "description": "Headless media automation daemon managing titles, library, indexers, downloads, subtitles, policies, and streams.",
+  "targets": {
+    "api": {
+      "surfaces": [
+        "http",
+        "capnp",
+        "rust"
+      ],
+      "description": "Headless HTTP, Cap'n Proto, and in-process Rust API clients."
+    },
+    "cli": {
+      "surfaces": [
+        "cli"
+      ],
+      "description": "Local operator command line and daemon launchers.",
+      "options": {
+        "cli": {
+          "aliases": {
+            "find": {
+              "arguments": [
+                "query"
+              ],
+              "capability": "title.find"
+            },
+            "health": {
+              "capability": "health.get"
+            },
+            "mcp": {
+              "capability": "daemon.mcp"
+            },
+            "serve": {
+              "capability": "daemon.serve"
+            },
+            "status": {
+              "capability": "library.status"
+            }
+          }
+        }
+      }
+    },
+    "mcp": {
+      "surfaces": [
+        "mcp"
+      ],
+      "description": "AI agents and MCP clients.",
+      "options": {
+        "mcp": {
+          "skills": [
+            "rustarrr"
+          ]
+        }
+      }
+    }
+  },
+  "scopes": [
+    "media.read",
+    "media.write",
+    "admin"
+  ],
+  "$defs": {
+    "CachedStream": {
+      "properties": {
+        "audio": {
+          "type": "string"
+        },
+        "cached": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "quality": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streamId": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "streamId",
+        "url",
+        "quality",
+        "audio",
+        "sizeBytes",
+        "cached",
+        "provider"
+      ],
+      "type": "object"
+    },
+    "CanonStatus": {
+      "enum": [
+        "unknown",
+        "canon",
+        "filler",
+        "mixed_canon_filler"
+      ],
+      "type": "string"
+    },
+    "ClientUnavailable": {
+      "properties": {
+        "_tag": {
+          "const": "ClientUnavailable",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "message"
+      ],
+      "type": "object"
+    },
+    "DownloadEventFilter": {
+      "properties": {
+        "downloadId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "titleId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "DownloadItemSummary": {
+      "properties": {
+        "downloadId": {
+          "type": "string"
+        },
+        "downloadedBytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "outputPath": {
+          "type": "string"
+        },
+        "progressBps": {
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "$ref": "#/$defs/DownloadProtocol"
+        },
+        "state": {
+          "$ref": "#/$defs/DownloadState"
+        },
+        "titleId": {
+          "type": "string"
+        },
+        "totalBytes": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "downloadId",
+        "protocol",
+        "name",
+        "state",
+        "progressBps",
+        "totalBytes",
+        "downloadedBytes"
+      ],
+      "type": "object"
+    },
+    "DownloadProtocol": {
+      "enum": [
+        "real_debrid",
+        "bit_torrent",
+        "q_bittorrent"
+      ],
+      "type": "string"
+    },
+    "DownloadState": {
+      "enum": [
+        "queued",
+        "resolving",
+        "downloading",
+        "completed",
+        "seeding",
+        "paused",
+        "failed",
+        "rerouted_to_bit_torrent"
+      ],
+      "type": "string"
+    },
+    "EpisodeSummary": {
+      "properties": {
+        "absoluteNumber": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "airDate": {
+          "type": "string"
+        },
+        "canonStatus": {
+          "$ref": "#/$defs/CanonStatus"
+        },
+        "episodeId": {
+          "type": "string"
+        },
+        "episodeNumber": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "monitored": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "seasonNumber": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "episodeId",
+        "seasonNumber",
+        "episodeNumber",
+        "monitored",
+        "canonStatus"
+      ],
+      "type": "object"
+    },
+    "EvaluatedRelease": {
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/PolicyDecisionSummary"
+        },
+        "indexerId": {
+          "type": "string"
+        },
+        "releaseGuid": {
+          "type": "string"
+        },
+        "seeders": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "releaseGuid",
+        "indexerId",
+        "title",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "ExternalIds": {
+      "properties": {
+        "anidb": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "anilist": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imdb": {
+          "type": "string"
+        },
+        "jellyfin": {
+          "type": "string"
+        },
+        "mal": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tmdb": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tvdb": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "FileReadinessStatus": {
+      "properties": {
+        "audioLanguages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mediaFileId": {
+          "type": "string"
+        },
+        "missingLanguages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "subtitles": {
+          "items": {
+            "$ref": "#/$defs/SubtitleSummary"
+          },
+          "type": "array"
+        },
+        "titleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "titleId",
+        "mediaFileId",
+        "path",
+        "ready",
+        "audioLanguages",
+        "subtitles",
+        "missingLanguages"
+      ],
+      "type": "object"
+    },
+    "HealthIssue": {
+      "properties": {
+        "cause": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string"
+        },
+        "retryAfter": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/HealthSeverity"
+        }
+      },
+      "required": [
+        "component",
+        "severity",
+        "cause"
+      ],
+      "type": "object"
+    },
+    "HealthSeverity": {
+      "enum": [
+        "ok",
+        "warning",
+        "error"
+      ],
+      "type": "string"
+    },
+    "HistoryEntry": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "timestamp",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "IndexerNotFound": {
+      "properties": {
+        "_tag": {
+          "const": "IndexerNotFound",
+          "type": "string"
+        },
+        "indexerId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "indexerId"
+      ],
+      "type": "object"
+    },
+    "IndexerSummary": {
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "definition": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "indexerId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "priority": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "solverUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "indexerId",
+        "name",
+        "definition",
+        "priority",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "IndexerUnavailable": {
+      "properties": {
+        "_tag": {
+          "const": "IndexerUnavailable",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "message"
+      ],
+      "type": "object"
+    },
+    "LibraryItemSummary": {
+      "properties": {
+        "fileCount": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "monitored": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "titleId": {
+          "type": "string"
+        },
+        "year": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "titleId",
+        "kind",
+        "name",
+        "monitored",
+        "profileId",
+        "fileCount"
+      ],
+      "type": "object"
+    },
+    "MediaFileNotFound": {
+      "properties": {
+        "_tag": {
+          "const": "MediaFileNotFound",
+          "type": "string"
+        },
+        "mediaFileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "mediaFileId"
+      ],
+      "type": "object"
+    },
+    "MediaFileSummary": {
+      "properties": {
+        "audioLanguages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "crc32": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jellyfinItemId": {
+          "type": "string"
+        },
+        "mediaFileId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "titleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaFileId",
+        "titleId",
+        "path",
+        "sizeBytes",
+        "audioLanguages"
+      ],
+      "type": "object"
+    },
+    "MediaKind": {
+      "enum": [
+        "movie",
+        "series",
+        "anime"
+      ],
+      "type": "string"
+    },
+    "PolicyDecisionSummary": {
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "matchedRules": {
+          "items": {
+            "$ref": "#/$defs/RuleScore"
+          },
+          "type": "array"
+        },
+        "rejections": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "totalScore": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "accepted",
+        "totalScore",
+        "matchedRules",
+        "rejections"
+      ],
+      "type": "object"
+    },
+    "PolicyKind": {
+      "enum": [
+        "scoring",
+        "lifecycle"
+      ],
+      "type": "string"
+    },
+    "PolicyPack": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/PolicyKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "policyId": {
+          "type": "string"
+        },
+        "regoSource": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policyId",
+        "name",
+        "kind",
+        "regoSource",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "ProviderUnavailable": {
+      "properties": {
+        "_tag": {
+          "const": "ProviderUnavailable",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "message"
+      ],
+      "type": "object"
+    },
+    "QualityProfile": {
+      "properties": {
+        "cutoff": {
+          "type": "string"
+        },
+        "minCustomFormatScore": {
+          "maximum": 100000,
+          "minimum": -100000,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "upgradeAllowed": {
+          "type": "boolean"
+        },
+        "wantedSubtitleLanguages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "profileId",
+        "name",
+        "cutoff",
+        "upgradeAllowed",
+        "minCustomFormatScore",
+        "wantedSubtitleLanguages"
+      ],
+      "type": "object"
+    },
+    "RawIndexerResult": {
+      "properties": {
+        "guid": {
+          "type": "string"
+        },
+        "indexerId": {
+          "type": "string"
+        },
+        "magnetUri": {
+          "type": "string"
+        },
+        "seeders": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "guid",
+        "indexerId",
+        "title"
+      ],
+      "type": "object"
+    },
+    "RuleScore": {
+      "properties": {
+        "ruleName": {
+          "type": "string"
+        },
+        "score": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ruleName",
+        "score"
+      ],
+      "type": "object"
+    },
+    "SeasonSummary": {
+      "properties": {
+        "monitored": {
+          "type": "boolean"
+        },
+        "seasonNumber": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seasonNumber",
+        "monitored"
+      ],
+      "type": "object"
+    },
+    "StoreUnavailable": {
+      "properties": {
+        "_tag": {
+          "const": "StoreUnavailable",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "message"
+      ],
+      "type": "object"
+    },
+    "SubtitleCandidateSummary": {
+      "properties": {
+        "candidateId": {
+          "type": "string"
+        },
+        "hearingImpaired": {
+          "type": "boolean"
+        },
+        "language": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "releaseMatch": {
+          "type": "string"
+        },
+        "score": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "candidateId",
+        "provider",
+        "language",
+        "releaseMatch",
+        "score",
+        "hearingImpaired"
+      ],
+      "type": "object"
+    },
+    "SubtitleFileNotFound": {
+      "properties": {
+        "_tag": {
+          "const": "SubtitleFileNotFound",
+          "type": "string"
+        },
+        "subtitleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "subtitleId"
+      ],
+      "type": "object"
+    },
+    "SubtitleGuardFailed": {
+      "properties": {
+        "_tag": {
+          "const": "SubtitleGuardFailed",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SubtitleSummary": {
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "mediaFileId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "subtitleId": {
+          "type": "string"
+        },
+        "synced": {
+          "type": "boolean"
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "subtitleId",
+        "mediaFileId",
+        "language",
+        "path",
+        "source",
+        "verified",
+        "synced"
+      ],
+      "type": "object"
+    },
+    "SubtitleSyncMode": {
+      "enum": [
+        "auto",
+        "cue",
+        "audio"
+      ],
+      "type": "string"
+    },
+    "TitleEventFilter": {
+      "properties": {
+        "titleId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TitleMatch": {
+      "properties": {
+        "externalIds": {
+          "$ref": "#/$defs/ExternalIds"
+        },
+        "inLibrary": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "monitored": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "streamable": {
+          "type": "boolean"
+        },
+        "titleId": {
+          "type": "string"
+        },
+        "year": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "titleId",
+        "kind",
+        "name",
+        "externalIds",
+        "inLibrary",
+        "monitored",
+        "streamable"
+      ],
+      "type": "object"
+    },
+    "TitleNotFound": {
+      "properties": {
+        "_tag": {
+          "const": "TitleNotFound",
+          "type": "string"
+        },
+        "titleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_tag",
+        "titleId"
+      ],
+      "type": "object"
+    }
+  },
+  "capabilities": {
+    "daemon.mcp": {
+      "description": "Serve the MCP target over standard input and standard output until standard input closes.",
+      "audience": [
+        "cli"
+      ],
+      "access": "admin",
+      "failures": {
+        "TransportClosed": {
+          "properties": {
+            "_tag": {
+              "const": "TransportClosed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": false
+    },
+    "daemon.serve": {
+      "description": "Serve the HTTP, MCP, and optional Cap'n Proto surfaces until cancelled, closing open subscriptions cleanly on shutdown.",
+      "audience": [
+        "cli"
+      ],
+      "access": "admin",
+      "input": {
+        "properties": {
+          "capnpPort": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "title": "DaemonServeInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "capnpAddress": {
+            "type": "string"
+          },
+          "httpUrl": {
+            "type": "string"
+          },
+          "mcpUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "httpUrl",
+          "mcpUrl"
+        ],
+        "title": "DaemonServeOutput",
+        "type": "object"
+      },
+      "failures": {
+        "InvalidBindAddress": {
+          "properties": {
+            "_tag": {
+              "const": "InvalidBindAddress",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": false
+    },
+    "download.cancel": {
+      "description": "Cancel an active download and optionally delete its downloaded data.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "deleteData": {
+            "type": "boolean"
+          },
+          "downloadId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "downloadId"
+        ],
+        "title": "DownloadCancelInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "deletedData": {
+            "type": "boolean"
+          },
+          "downloadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "downloadId",
+          "cancelled",
+          "deletedData"
+        ],
+        "title": "DownloadCancelOutput",
+        "type": "object"
+      },
+      "failures": {
+        "ClientUnavailable": {
+          "$ref": "#/$defs/ClientUnavailable"
+        },
+        "DownloadNotFound": {
+          "properties": {
+            "_tag": {
+              "const": "DownloadNotFound",
+              "type": "string"
+            },
+            "downloadId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "downloadId"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": true,
+      "idempotent": true
+    },
+    "download.grab": {
+      "description": "Send a selected release to a download client and emit a release grabbed event.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "releaseGuid": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "releaseGuid"
+        ],
+        "title": "DownloadGrabInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "decision": {
+            "$ref": "#/$defs/PolicyDecisionSummary"
+          },
+          "downloadId": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "releaseGuid": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/DownloadState"
+          }
+        },
+        "required": [
+          "downloadId",
+          "releaseGuid",
+          "protocol",
+          "state",
+          "decision"
+        ],
+        "title": "DownloadGrabOutput",
+        "type": "object"
+      },
+      "failures": {
+        "ClientUnavailable": {
+          "$ref": "#/$defs/ClientUnavailable"
+        },
+        "RejectedByPolicy": {
+          "properties": {
+            "_tag": {
+              "const": "RejectedByPolicy",
+              "type": "string"
+            },
+            "rejections": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "_tag",
+            "rejections"
+          ],
+          "type": "object"
+        },
+        "ReleaseNotFound": {
+          "properties": {
+            "_tag": {
+              "const": "ReleaseNotFound",
+              "type": "string"
+            },
+            "releaseGuid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "releaseGuid"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": false
+    },
+    "download.list": {
+      "description": "List active, queued, completed, and failed downloads across configured download clients.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "state": {
+            "$ref": "#/$defs/DownloadState"
+          }
+        },
+        "title": "DownloadListInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/DownloadItemSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DownloadListOutput",
+        "type": "object"
+      },
+      "failures": {
+        "ClientUnavailable": {
+          "$ref": "#/$defs/ClientUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "download.magnet": {
+      "description": "Queue a magnet URI directly in Real-Debrid, built-in BitTorrent, or qBittorrent.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "magnetUri": {
+            "maxLength": 4096,
+            "minLength": 8,
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "sequential": {
+            "type": "boolean"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "magnetUri"
+        ],
+        "title": "DownloadMagnetInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "downloadId": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "state": {
+            "$ref": "#/$defs/DownloadState"
+          }
+        },
+        "required": [
+          "downloadId",
+          "protocol",
+          "state"
+        ],
+        "title": "DownloadMagnetOutput",
+        "type": "object"
+      },
+      "failures": {
+        "ClientUnavailable": {
+          "$ref": "#/$defs/ClientUnavailable"
+        },
+        "InvalidMagnet": {
+          "properties": {
+            "_tag": {
+              "const": "InvalidMagnet",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": false
+    },
+    "download.releases": {
+      "description": "Find candidate releases for a title, season, or episode with Rego policy scores and rejections.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "episode": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "includeRejected": {
+            "type": "boolean"
+          },
+          "season": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId"
+        ],
+        "title": "DownloadReleasesInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "releases": {
+            "items": {
+              "$ref": "#/$defs/EvaluatedRelease"
+            },
+            "type": "array"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "releases"
+        ],
+        "title": "DownloadReleasesOutput",
+        "type": "object"
+      },
+      "failures": {
+        "IndexerUnavailable": {
+          "$ref": "#/$defs/IndexerUnavailable"
+        },
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        }
+      },
+      "readOnly": true
+    },
+    "health.get": {
+      "description": "Report current daemon health and any active component issues with their causes.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "public",
+      "output": {
+        "properties": {
+          "healthy": {
+            "type": "boolean"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/$defs/HealthIssue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "healthy",
+          "issues"
+        ],
+        "title": "HealthGetOutput",
+        "type": "object"
+      },
+      "failures": {
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "indexer.add": {
+      "description": "Configure a new Cardigann or Torznab indexer definition with priority and optional solver.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "admin",
+      "input": {
+        "properties": {
+          "baseUrl": {
+            "type": "string"
+          },
+          "definition": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "priority": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "solverUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "definition"
+        ],
+        "title": "IndexerAddInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "indexer": {
+            "$ref": "#/$defs/IndexerSummary"
+          }
+        },
+        "required": [
+          "indexer"
+        ],
+        "title": "IndexerAddOutput",
+        "type": "object"
+      },
+      "failures": {
+        "AlreadyExists": {
+          "properties": {
+            "_tag": {
+              "const": "AlreadyExists",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "name"
+          ],
+          "type": "object"
+        },
+        "DefinitionNotFound": {
+          "properties": {
+            "_tag": {
+              "const": "DefinitionNotFound",
+              "type": "string"
+            },
+            "definition": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "definition"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": false
+    },
+    "indexer.list": {
+      "description": "List configured indexers with their definitions, priorities, and enabled state.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "enabledOnly": {
+            "type": "boolean"
+          }
+        },
+        "title": "IndexerListInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/IndexerSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "IndexerListOutput",
+        "type": "object"
+      },
+      "failures": {
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "indexer.search": {
+      "description": "Run a raw search query across configured indexers without policy filtering.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "categories": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "indexerIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "IndexerSearchInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/RawIndexerResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "IndexerSearchOutput",
+        "type": "object"
+      },
+      "failures": {
+        "IndexerNotFound": {
+          "$ref": "#/$defs/IndexerNotFound"
+        },
+        "IndexerUnavailable": {
+          "$ref": "#/$defs/IndexerUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "indexer.test": {
+      "description": "Verify connectivity, authentication, and sample feed parsing for a configured indexer.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "admin",
+      "input": {
+        "properties": {
+          "indexerId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "indexerId"
+        ],
+        "title": "IndexerTestInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "indexerId": {
+            "type": "string"
+          },
+          "latencyMs": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "sampleCount": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "indexerId",
+          "reachable",
+          "latencyMs",
+          "sampleCount"
+        ],
+        "title": "IndexerTestOutput",
+        "type": "object"
+      },
+      "failures": {
+        "IndexerNotFound": {
+          "$ref": "#/$defs/IndexerNotFound"
+        },
+        "IndexerUnavailable": {
+          "$ref": "#/$defs/IndexerUnavailable"
+        },
+        "SolverUnavailable": {
+          "properties": {
+            "_tag": {
+              "const": "SolverUnavailable",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "library.add": {
+      "description": "Add and monitor a film, series, or anime with a quality profile and optional immediate search.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/MediaKind"
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "profileId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "searchNow": {
+            "type": "boolean"
+          },
+          "seasons": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "year": {
+            "maximum": 2100,
+            "minimum": 1888,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "titleId",
+          "kind",
+          "name"
+        ],
+        "title": "LibraryAddInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "monitored": {
+            "type": "boolean"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "searchQueued": {
+            "type": "boolean"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "monitored",
+          "profileId",
+          "searchQueued"
+        ],
+        "title": "LibraryAddOutput",
+        "type": "object"
+      },
+      "failures": {
+        "AlreadyInLibrary": {
+          "properties": {
+            "_tag": {
+              "const": "AlreadyInLibrary",
+              "type": "string"
+            },
+            "titleId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "titleId"
+          ],
+          "type": "object"
+        },
+        "ProfileNotFound": {
+          "properties": {
+            "_tag": {
+              "const": "ProfileNotFound",
+              "type": "string"
+            },
+            "profileId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "profileId"
+          ],
+          "type": "object"
+        },
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "library.import": {
+      "description": "Verify and import a media file into the library using Jellyfin naming and notify the media server.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "episode": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hardlink": {
+            "type": "boolean"
+          },
+          "season": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sourcePath": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "sourcePath"
+        ],
+        "title": "LibraryImportInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "crc32": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "destinationPath": {
+            "type": "string"
+          },
+          "jellyfinNotified": {
+            "type": "boolean"
+          },
+          "mediaFileId": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaFileId",
+          "titleId",
+          "destinationPath",
+          "sizeBytes",
+          "jellyfinNotified"
+        ],
+        "title": "LibraryImportOutput",
+        "type": "object"
+      },
+      "failures": {
+        "ImportFailed": {
+          "properties": {
+            "_tag": {
+              "const": "ImportFailed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        },
+        "VerificationFailed": {
+          "properties": {
+            "_tag": {
+              "const": "VerificationFailed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": false
+    },
+    "library.list": {
+      "description": "List monitored and unmonitored titles in the library with cursor pagination.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/MediaKind"
+          },
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "monitored": {
+            "type": "boolean"
+          }
+        },
+        "title": "LibraryListInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/LibraryItemSummary"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "LibraryListOutput",
+        "type": "object"
+      },
+      "failures": {
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "library.remove": {
+      "description": "Remove a title from the database and optionally delete files, clear Jellyfin entries, and cancel active downloads.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "cancelDownloads": {
+            "type": "boolean"
+          },
+          "deleteFiles": {
+            "type": "boolean"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId"
+        ],
+        "title": "LibraryRemoveInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "cancelledDownloads": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deletedFiles": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removedFromDb": {
+            "type": "boolean"
+          },
+          "removedFromJellyfin": {
+            "type": "boolean"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "removedFromDb",
+          "deletedFiles",
+          "removedFromJellyfin",
+          "cancelledDownloads"
+        ],
+        "title": "LibraryRemoveOutput",
+        "type": "object"
+      },
+      "failures": {
+        "CleanupFailed": {
+          "properties": {
+            "_tag": {
+              "const": "CleanupFailed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "stage": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "stage",
+            "message"
+          ],
+          "type": "object"
+        },
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        }
+      },
+      "destructive": true,
+      "idempotent": true
+    },
+    "library.status": {
+      "description": "Inspect per-file audio tracks, verified subtitles, and missing languages in the library.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "LibraryStatusInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/FileReadinessStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "LibraryStatusOutput",
+        "type": "object"
+      },
+      "failures": {
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        }
+      },
+      "readOnly": true
+    },
+    "policy.list": {
+      "description": "List configured Rego scoring and lifecycle policy packs.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/PolicyPack"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "PolicyListOutput",
+        "type": "object"
+      },
+      "failures": {
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "policy.set": {
+      "description": "Create or replace a Rego scoring or lifecycle policy pack.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "admin",
+      "input": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/$defs/PolicyKind"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "policyId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "regoSource": {
+            "maxLength": 262144,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "policyId",
+          "name",
+          "kind",
+          "regoSource",
+          "enabled"
+        ],
+        "title": "PolicySetInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "policy": {
+            "$ref": "#/$defs/PolicyPack"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "title": "PolicySetOutput",
+        "type": "object"
+      },
+      "failures": {
+        "InvalidPolicy": {
+          "properties": {
+            "_tag": {
+              "const": "InvalidPolicy",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "destructive": true,
+      "idempotent": true
+    },
+    "profile.list": {
+      "description": "List configured quality profiles, cutoffs, custom format score thresholds, and wanted subtitle languages.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/QualityProfile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ProfileListOutput",
+        "type": "object"
+      },
+      "failures": {
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "profile.set": {
+      "description": "Create or replace a quality profile and its wanted subtitle language configuration.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "admin",
+      "input": {
+        "properties": {
+          "cutoff": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minCustomFormatScore": {
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "profileId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "upgradeAllowed": {
+            "type": "boolean"
+          },
+          "wantedSubtitleLanguages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profileId",
+          "name",
+          "cutoff",
+          "upgradeAllowed",
+          "minCustomFormatScore",
+          "wantedSubtitleLanguages"
+        ],
+        "title": "ProfileSetInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "profile": {
+            "$ref": "#/$defs/QualityProfile"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "title": "ProfileSetOutput",
+        "type": "object"
+      },
+      "failures": {
+        "InvalidProfile": {
+          "properties": {
+            "_tag": {
+              "const": "InvalidProfile",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "destructive": true,
+      "idempotent": true
+    },
+    "stream.find": {
+      "description": "Discover cached debrid stream links for a title or episode with quality, audio, and size metadata.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "episode": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "season": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId"
+        ],
+        "title": "StreamFindInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "streams": {
+            "items": {
+              "$ref": "#/$defs/CachedStream"
+            },
+            "type": "array"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "streams"
+        ],
+        "title": "StreamFindOutput",
+        "type": "object"
+      },
+      "failures": {
+        "DebridUnavailable": {
+          "properties": {
+            "_tag": {
+              "const": "DebridUnavailable",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        }
+      },
+      "readOnly": true
+    },
+    "subtitle.check": {
+      "description": "Verify a subtitle track's script share, encoding, and timing against the subtitle guard.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "subtitleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtitleId"
+        ],
+        "title": "SubtitleCheckInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "encodingRepaired": {
+            "type": "boolean"
+          },
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "language": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "scriptSharePct": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subtitleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtitleId",
+          "language",
+          "passed",
+          "scriptSharePct",
+          "encodingRepaired",
+          "issues"
+        ],
+        "title": "SubtitleCheckOutput",
+        "type": "object"
+      },
+      "failures": {
+        "SubtitleFileNotFound": {
+          "$ref": "#/$defs/SubtitleFileNotFound"
+        },
+        "SubtitleGuardFailed": {
+          "$ref": "#/$defs/SubtitleGuardFailed"
+        }
+      },
+      "readOnly": true
+    },
+    "subtitle.find": {
+      "description": "Search subtitle providers for candidate tracks matching a library media file and languages.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "mediaFileId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaFileId",
+          "languages"
+        ],
+        "title": "SubtitleFindInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/$defs/SubtitleCandidateSummary"
+            },
+            "type": "array"
+          },
+          "mediaFileId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaFileId",
+          "candidates"
+        ],
+        "title": "SubtitleFindOutput",
+        "type": "object"
+      },
+      "failures": {
+        "MediaFileNotFound": {
+          "$ref": "#/$defs/MediaFileNotFound"
+        },
+        "ProviderUnavailable": {
+          "$ref": "#/$defs/ProviderUnavailable"
+        }
+      },
+      "readOnly": true
+    },
+    "subtitle.get": {
+      "description": "Download, extract, or translate a subtitle track and run the subtitle guard before saving it.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "allowTranslate": {
+            "type": "boolean"
+          },
+          "candidateId": {
+            "type": "string"
+          },
+          "extractEmbedded": {
+            "type": "boolean"
+          },
+          "language": {
+            "maxLength": 16,
+            "minLength": 2,
+            "type": "string"
+          },
+          "mediaFileId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaFileId",
+          "language"
+        ],
+        "title": "SubtitleGetInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "subtitle": {
+            "$ref": "#/$defs/SubtitleSummary"
+          }
+        },
+        "required": [
+          "subtitle",
+          "ready"
+        ],
+        "title": "SubtitleGetOutput",
+        "type": "object"
+      },
+      "failures": {
+        "MediaFileNotFound": {
+          "$ref": "#/$defs/MediaFileNotFound"
+        },
+        "ProviderUnavailable": {
+          "$ref": "#/$defs/ProviderUnavailable"
+        },
+        "SubtitleGuardFailed": {
+          "$ref": "#/$defs/SubtitleGuardFailed"
+        },
+        "SubtitleLanguageNotFound": {
+          "properties": {
+            "_tag": {
+              "const": "SubtitleLanguageNotFound",
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "language"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "subtitle.sync": {
+      "description": "Align a subtitle track to the media file using cue matching or audio FFT synchronization.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.write",
+      "input": {
+        "properties": {
+          "mode": {
+            "$ref": "#/$defs/SubtitleSyncMode"
+          },
+          "subtitleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtitleId"
+        ],
+        "title": "SubtitleSyncInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "modeUsed": {
+            "$ref": "#/$defs/SubtitleSyncMode"
+          },
+          "offsetMs": {
+            "type": "integer"
+          },
+          "subtitleId": {
+            "type": "string"
+          },
+          "synced": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subtitleId",
+          "offsetMs",
+          "modeUsed",
+          "synced"
+        ],
+        "title": "SubtitleSyncOutput",
+        "type": "object"
+      },
+      "failures": {
+        "SubtitleFileNotFound": {
+          "$ref": "#/$defs/SubtitleFileNotFound"
+        },
+        "SyncFailed": {
+          "properties": {
+            "_tag": {
+              "const": "SyncFailed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": true,
+      "idempotent": true
+    },
+    "title.find": {
+      "description": "Search films, series, and anime and report library, monitoring, and stream availability.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/MediaKind"
+          },
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "year": {
+            "maximum": 2100,
+            "minimum": 1888,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "TitleFindInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/TitleMatch"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TitleFindOutput",
+        "type": "object"
+      },
+      "failures": {
+        "MetadataUnavailable": {
+          "properties": {
+            "_tag": {
+              "const": "MetadataUnavailable",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "title.get": {
+      "description": "Fetch a title with its seasons, episodes, media files, subtitles, canon flags, and history.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "titleId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId"
+        ],
+        "title": "TitleGetInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "airedEpisodeCount": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/$defs/EpisodeSummary"
+            },
+            "type": "array"
+          },
+          "externalIds": {
+            "$ref": "#/$defs/ExternalIds"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/MediaFileSummary"
+            },
+            "type": "array"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/$defs/HistoryEntry"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/$defs/MediaKind"
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "seasons": {
+            "items": {
+              "$ref": "#/$defs/SeasonSummary"
+            },
+            "type": "array"
+          },
+          "subtitles": {
+            "items": {
+              "$ref": "#/$defs/SubtitleSummary"
+            },
+            "type": "array"
+          },
+          "titleId": {
+            "type": "string"
+          },
+          "year": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "titleId",
+          "kind",
+          "name",
+          "externalIds",
+          "monitored",
+          "seasons",
+          "episodes",
+          "files",
+          "subtitles",
+          "history"
+        ],
+        "title": "TitleGetOutput",
+        "type": "object"
+      },
+      "failures": {
+        "TitleNotFound": {
+          "$ref": "#/$defs/TitleNotFound"
+        }
+      },
+      "readOnly": true
+    }
+  },
+  "events": {
+    "download.completed": {
+      "description": "Emitted when a download finishes and its files are ready for staged import.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/DownloadEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "downloadId": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "titleId": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "downloadId",
+          "protocol",
+          "outputPath",
+          "totalBytes"
+        ],
+        "title": "DownloadCompletedPayload",
+        "type": "object"
+      }
+    },
+    "download.failed": {
+      "description": "Emitted when a download fails, is cancelled, or falls back from Real-Debrid to BitTorrent.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/DownloadEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "downloadId": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "reroutedToBitTorrent": {
+            "type": "boolean"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "downloadId",
+          "protocol",
+          "cause",
+          "reroutedToBitTorrent"
+        ],
+        "title": "DownloadFailedPayload",
+        "type": "object"
+      }
+    },
+    "download.progressed": {
+      "description": "Emitted when a download's state or transfer progress changes.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/DownloadEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "downloadId": {
+            "type": "string"
+          },
+          "downloadedBytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "progressBps": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "state": {
+            "$ref": "#/$defs/DownloadState"
+          },
+          "titleId": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "downloadId",
+          "protocol",
+          "state",
+          "progressBps",
+          "downloadedBytes",
+          "totalBytes"
+        ],
+        "title": "DownloadProgressedPayload",
+        "type": "object"
+      }
+    },
+    "episode.aired": {
+      "description": "Emitted when a monitored episode airs and automatic release search begins.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/TitleEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "episodeId": {
+            "type": "string"
+          },
+          "episodeNumber": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "searchStarted": {
+            "type": "boolean"
+          },
+          "seasonNumber": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "titleId",
+          "episodeId",
+          "seasonNumber",
+          "episodeNumber",
+          "searchStarted"
+        ],
+        "title": "EpisodeAiredPayload",
+        "type": "object"
+      }
+    },
+    "health.changed": {
+      "description": "Emitted when a daemon health check changes state or severity.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "public",
+      "input": {
+        "properties": {
+          "component": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "HealthChangedFilter",
+        "type": "object"
+      },
+      "payload": {
+        "properties": {
+          "healthy": {
+            "type": "boolean"
+          },
+          "issue": {
+            "$ref": "#/$defs/HealthIssue"
+          }
+        },
+        "required": [
+          "healthy",
+          "issue"
+        ],
+        "title": "HealthChangedPayload",
+        "type": "object"
+      }
+    },
+    "library.imported": {
+      "description": "Emitted when a media file passes verification and is committed into the library.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/TitleEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "crc32": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "jellyfinItemId": {
+            "type": "string"
+          },
+          "mediaFileId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaFileId",
+          "titleId",
+          "path",
+          "sizeBytes"
+        ],
+        "title": "LibraryImportedPayload",
+        "type": "object"
+      }
+    },
+    "library.ready": {
+      "description": "Emitted when a newly imported media file's required subtitles pass the subtitle guard.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/TitleEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "mediaFileId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "titleId": {
+            "type": "string"
+          },
+          "verifiedLanguages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "mediaFileId",
+          "titleId",
+          "path",
+          "verifiedLanguages"
+        ],
+        "title": "LibraryReadyPayload",
+        "type": "object"
+      }
+    },
+    "release.grabbed": {
+      "description": "Emitted when a release is sent to a download client along with its Rego score breakdown.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "$ref": "#/$defs/TitleEventFilter"
+      },
+      "payload": {
+        "properties": {
+          "decision": {
+            "$ref": "#/$defs/PolicyDecisionSummary"
+          },
+          "downloadId": {
+            "type": "string"
+          },
+          "indexerId": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/$defs/DownloadProtocol"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "releaseGuid": {
+            "type": "string"
+          },
+          "releaseTitle": {
+            "type": "string"
+          },
+          "titleId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "downloadId",
+          "titleId",
+          "releaseGuid",
+          "releaseTitle",
+          "indexerId",
+          "protocol",
+          "decision",
+          "reason"
+        ],
+        "title": "ReleaseGrabbedPayload",
+        "type": "object"
+      }
+    }
+  }
+}
