@@ -15,22 +15,22 @@ use crate::schema::{
     DownloadMagnetFailure, DownloadMagnetInput, DownloadMagnetOutput, DownloadProgressedPayload,
     DownloadProtocol, DownloadReleasesFailure, DownloadReleasesInput, DownloadReleasesOutput,
     DownloadState, EpisodeSummary, EvaluatedRelease, ExternalIds, FileReadinessStatus,
-    HealthChangedPayload, HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry,
-    IndexerAddFailure, IndexerAddInput, IndexerAddOutput, IndexerListInput, IndexerListOutput,
-    IndexerSearchFailure, IndexerSearchInput, IndexerSearchOutput, IndexerSummary,
-    IndexerTestFailure, IndexerTestInput, IndexerTestOutput, LibraryAddFailure, LibraryAddInput,
-    LibraryAddOutput, LibraryImportFailure, LibraryImportInput, LibraryImportOutput,
-    LibraryImportedPayload, LibraryItemSummary, LibraryListInput, LibraryListOutput,
-    LibraryReadyPayload, LibraryRemoveFailure, LibraryRemoveInput, LibraryRemoveOutput,
-    LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput, MediaFileSummary, MediaKind,
-    PolicyDecisionSummary, PolicyKind, PolicyListOutput, PolicyPack, PolicySetFailure,
-    PolicySetInput, PolicySetOutput, ProfileListOutput, ProfileSetFailure, ProfileSetInput,
-    ProfileSetOutput, QualityProfile, RawIndexerResult, ReleaseGrabbedPayload, RuleScore,
-    SeasonSummary, StreamFindFailure, StreamFindInput, StreamFindOutput, SubtitleCandidateSummary,
-    SubtitleCheckFailure, SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure,
-    SubtitleFindInput, SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput,
-    SubtitleSummary, SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode, SubtitleSyncOutput,
-    TitleFindInput, TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
+    HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, IndexerAddFailure, IndexerAddInput,
+    IndexerAddOutput, IndexerListInput, IndexerListOutput, IndexerSearchFailure,
+    IndexerSearchInput, IndexerSearchOutput, IndexerSummary, IndexerTestFailure, IndexerTestInput,
+    IndexerTestOutput, LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure,
+    LibraryImportInput, LibraryImportOutput, LibraryImportedPayload, LibraryItemSummary,
+    LibraryListInput, LibraryListOutput, LibraryReadyPayload, LibraryRemoveFailure,
+    LibraryRemoveInput, LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput,
+    LibraryStatusOutput, MediaFileSummary, MediaKind, PolicyDecisionSummary, PolicyKind,
+    PolicyListOutput, PolicyPack, PolicySetFailure, PolicySetInput, PolicySetOutput,
+    ProfileListOutput, ProfileSetFailure, ProfileSetInput, ProfileSetOutput, QualityProfile,
+    RawIndexerResult, ReleaseGrabbedPayload, RuleScore, SeasonSummary, StreamFindFailure,
+    StreamFindInput, StreamFindOutput, SubtitleCandidateSummary, SubtitleCheckFailure,
+    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
+    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput, SubtitleSummary,
+    SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode, SubtitleSyncOutput, TitleFindInput,
+    TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
 };
 
 pub const SCOPE_MEDIA_READ: &str = "media.read";
@@ -1279,27 +1279,6 @@ impl AppContext {
             healthy,
             issues: state.health_issues.clone(),
         }
-    }
-
-    pub fn record_health_issue(&self, issue: HealthIssue) {
-        let mut state = self.write_state();
-        state
-            .health_issues
-            .retain(|existing| existing.component != issue.component);
-        if issue.severity != HealthSeverity::Ok {
-            state.health_issues.push(issue.clone());
-        }
-        let healthy = state
-            .health_issues
-            .iter()
-            .all(|entry| entry.severity == HealthSeverity::Ok);
-        drop(state);
-
-        self.bus
-            .publish(DomainEvent::HealthChanged(HealthChangedPayload {
-                healthy,
-                issue,
-            }));
     }
 
     pub fn apply_download_event(

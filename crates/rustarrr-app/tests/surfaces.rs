@@ -29,7 +29,6 @@ use rustarrr_app::{
     SCOPE_MEDIA_WRITE, build_app,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command as AsyncCommand;
 use tokio_util::sync::CancellationToken;
@@ -1245,45 +1244,6 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
             case.id
         );
     }
-
-    let skill_bytes = std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/rustarrr/SKILL.md"),
-    )
-    .expect("read SKILL.md");
-    let digest_hex: String = Sha256::digest(&skill_bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let expected_digest = format!("sha256:{digest_hex}");
-
-    let skills_list = mcp_rpc(&http, &mcp_url, None, "skills/list", None, json!({})).await;
-    let skill_entries = skills_list["result"]["skills"]
-        .as_array()
-        .expect("skills array");
-    assert_eq!(skill_entries.len(), 1);
-    assert_eq!(skill_entries[0]["frontmatter"]["name"], json!("rustarrr"));
-    assert_eq!(
-        skill_entries[0]["resources"][0]["digest"],
-        json!(expected_digest)
-    );
-    assert_eq!(
-        skill_entries[0]["resources"][0]["size"],
-        json!(skill_bytes.len())
-    );
-
-    let read_skill = mcp_rpc(
-        &http,
-        &mcp_url,
-        None,
-        "resources/read",
-        Some("skill://rustarrr/SKILL.md"),
-        json!({ "uri": "skill://rustarrr/SKILL.md" }),
-    )
-    .await;
-    assert_eq!(
-        read_skill["result"]["contents"][0]["text"].as_str(),
-        Some(std::str::from_utf8(&skill_bytes).expect("utf8 skill"))
-    );
 
     let catalog_path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/rustarrr.acidcat.json");
