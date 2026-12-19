@@ -71,10 +71,6 @@ impl HttpClient {
         val.to_str().ok().map(str::to_owned)
     }
 
-    pub fn raw(&self) -> &Client {
-        &self.client
-    }
-
     pub async fn request(
         &self,
         method: Method,

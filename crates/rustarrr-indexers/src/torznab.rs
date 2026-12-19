@@ -62,10 +62,6 @@ impl TorznabIndexer {
         })
     }
 
-    pub fn config(&self) -> &TorznabConfig {
-        &self.config
-    }
-
     pub async fn resolve_magnet(
         &self,
         download_url: &str,

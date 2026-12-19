@@ -39,12 +39,6 @@ impl ManualClock {
         }
     }
 
-    pub fn set(&self, time: DateTime<Utc>) {
-        if let Ok(mut guard) = self.now.lock() {
-            *guard = time;
-        }
-    }
-
     pub fn advance(&self, delta: ChronoDuration) {
         if let Ok(mut guard) = self.now.lock() {
             *guard += delta;

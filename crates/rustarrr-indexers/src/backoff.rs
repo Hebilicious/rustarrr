@@ -159,10 +159,6 @@ impl BackoffMachine {
         &self.state
     }
 
-    pub fn policy(&self) -> BackoffPolicy {
-        self.policy
-    }
-
     pub fn gate(&self, now: DateTime<Utc>) -> GateDecision {
         match &self.state {
             BackoffState::Healthy => GateDecision::Allowed,

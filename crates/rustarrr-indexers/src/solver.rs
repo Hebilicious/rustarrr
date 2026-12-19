@@ -99,10 +99,6 @@ impl FlareSolverrClient {
         }
     }
 
-    pub fn solver_url(&self) -> &str {
-        &self.solver_url
-    }
-
     pub fn cached_session(&self, host: &str) -> Option<ClearanceSession> {
         self.clearances
             .read()

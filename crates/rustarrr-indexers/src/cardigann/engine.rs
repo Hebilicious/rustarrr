@@ -101,10 +101,6 @@ impl CardigannIndexer {
         })
     }
 
-    pub fn definition(&self) -> &CardigannDefinition {
-        &self.definition
-    }
-
     pub async fn resolve_download_page(
         &self,
         details_url: &str,
