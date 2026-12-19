@@ -210,7 +210,8 @@ impl FlareSolverrClient {
             ("request.get", None)
         };
 
-        let cookies = extract_request_cookies(extra_headers);
+        let cookies =
+            collect_solver_cookies(self.http.cookies_for_url(url).as_deref(), extra_headers);
         let payload = FlareSolverrRequest {
             cmd,
             url,
@@ -319,25 +320,38 @@ fn host_key(url: &str) -> String {
         .unwrap_or_else(|| url.to_owned())
 }
 
-fn extract_request_cookies(headers: Option<&HeaderMap>) -> Option<Vec<FlareSolverrCookie>> {
-    let header_val = headers?.get(reqwest::header::COOKIE)?.to_str().ok()?;
-    let cookies: Vec<FlareSolverrCookie> = header_val
-        .split(';')
-        .filter_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            let name = name.trim();
-            if name.is_empty() {
-                return None;
+fn collect_solver_cookies(
+    jar_cookie_header: Option<&str>,
+    headers: Option<&HeaderMap>,
+) -> Option<Vec<FlareSolverrCookie>> {
+    let mut merged: indexmap::IndexMap<String, String> = indexmap::IndexMap::new();
+    let mut insert_pairs = |raw: &str| {
+        for pair in raw.split(';') {
+            if let Some((name, value)) = pair.trim().split_once('=') {
+                let name = name.trim();
+                if !name.is_empty() {
+                    merged.insert(name.to_owned(), value.trim().to_owned());
+                }
             }
-            Some(FlareSolverrCookie {
-                name: name.to_owned(),
-                value: value.trim().to_owned(),
-            })
-        })
-        .collect();
-    if cookies.is_empty() {
+        }
+    };
+    if let Some(jar_raw) = jar_cookie_header {
+        insert_pairs(jar_raw);
+    }
+    if let Some(header_raw) = headers
+        .and_then(|h| h.get(reqwest::header::COOKIE))
+        .and_then(|v| v.to_str().ok())
+    {
+        insert_pairs(header_raw);
+    }
+    if merged.is_empty() {
         None
     } else {
-        Some(cookies)
+        Some(
+            merged
+                .into_iter()
+                .map(|(name, value)| FlareSolverrCookie { name, value })
+                .collect(),
+        )
     }
 }

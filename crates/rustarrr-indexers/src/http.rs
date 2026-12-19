@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, TimeZone, Utc};
 use indexmap::IndexMap;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{
     COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER, USER_AGENT,
 };
@@ -31,12 +33,14 @@ pub enum ResolvedDownload {
 pub struct HttpClient {
     client: Client,
     no_redirect_client: Client,
+    cookie_jar: Arc<Jar>,
 }
 
 impl HttpClient {
     pub fn new(timeout: Duration) -> Result<Self, ExtensionError> {
+        let cookie_jar = Arc::new(Jar::default());
         let client = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(Arc::clone(&cookie_jar))
             .user_agent(DEFAULT_USER_AGENT)
             .timeout(timeout)
             .build()
@@ -45,7 +49,7 @@ impl HttpClient {
             })?;
 
         let no_redirect_client = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(Arc::clone(&cookie_jar))
             .user_agent(DEFAULT_USER_AGENT)
             .redirect(Policy::none())
             .timeout(timeout)
@@ -57,7 +61,14 @@ impl HttpClient {
         Ok(Self {
             client,
             no_redirect_client,
+            cookie_jar,
         })
+    }
+
+    pub fn cookies_for_url(&self, url: &str) -> Option<String> {
+        let parsed = Url::parse(url).ok()?;
+        let val = self.cookie_jar.cookies(&parsed)?;
+        val.to_str().ok().map(str::to_owned)
     }
 
     pub fn raw(&self) -> &Client {
