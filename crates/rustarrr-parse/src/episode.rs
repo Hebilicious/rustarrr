@@ -7,6 +7,7 @@ pub struct EpisodeMatch {
     pub title_end: usize,
     pub meta_start: usize,
     pub season: Option<u32>,
+    pub seasons: Vec<u32>,
     pub episodes: Vec<u32>,
     pub absolute_episodes: Vec<u32>,
     pub release_type: ReleaseType,
@@ -16,8 +17,9 @@ pub struct EpisodeMatch {
 static RE_SXXEXX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[\s._\-\(\[])S(?P<season>\d{1,2})[\s._-]?E(?P<ep>\d{1,3})(?P<rest>(?:[\s._-]?E\d{1,3}|-E?\d{1,3})*)(?:$|[\s._\-\)\]\(\[])").unwrap()
 });
-static RE_EP_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)E(\d{1,3})").unwrap());
-static RE_EP_RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)-E?(\d{1,3})").unwrap());
+static RE_EP_PART: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:(?P<dash>-)E?(?P<rep>\d{1,3})|E(?P<sep>\d{1,3}))").unwrap()
+});
 
 static RE_NXNN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?P<season>\d{1,2})x(?P<ep>\d{1,3})(?:-(?P<end>\d{1,3}))?(?:$|[\s._\-\)\]])").unwrap()
@@ -31,7 +33,7 @@ static RE_SEASON_PART: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RE_SEASON_PACK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?:S(?P<s1>\d{1,2})(?:-S?\d{1,2})?|Season[\s._]+(?P<s2>\d{1,2})(?:-\d{1,2})?)(?:$|[\s._\-\)\]\(\[])").unwrap()
+    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?:S(?P<s1>\d{1,2})(?:-S?(?P<s1_end>\d{1,2}))?|Season[\s._]+(?P<s2>\d{1,2})(?:-(?P<s2_end>\d{1,2}))?)(?:$|[\s._\-\)\]\(\[])").unwrap()
 });
 
 static RE_DAILY: LazyLock<Regex> = LazyLock::new(|| {
@@ -57,19 +59,23 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
         let first_ep: u32 = caps["ep"].parse().ok()?;
         let rest = &caps["rest"];
         let mut episodes = vec![first_ep];
+        let mut last_ep = first_ep;
 
-        if let Some(range_cap) = RE_EP_RANGE.captures(rest) {
-            if let Ok(end_ep) = range_cap[1].parse::<u32>()
-                && end_ep > first_ep
-                && end_ep - first_ep <= 100
-            {
-                episodes.extend((first_ep + 1)..=end_ep);
-            }
-        } else {
-            for ep_cap in RE_EP_TOKEN.captures_iter(rest) {
-                if let Ok(ep) = ep_cap[1].parse::<u32>() {
-                    episodes.push(ep);
+        for part in RE_EP_PART.captures_iter(rest) {
+            if let Some(rep_m) = part.name("rep") {
+                if let Ok(end_ep) = rep_m.as_str().parse::<u32>() {
+                    if end_ep > last_ep && end_ep - last_ep <= 100 {
+                        episodes.extend((last_ep + 1)..=end_ep);
+                    } else {
+                        episodes.push(end_ep);
+                    }
+                    last_ep = end_ep;
                 }
+            } else if let Some(sep_m) = part.name("sep")
+                && let Ok(ep) = sep_m.as_str().parse::<u32>()
+            {
+                episodes.push(ep);
+                last_ep = ep;
             }
         }
         episodes.sort_unstable();
@@ -83,6 +89,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             title_end: m.start(),
             meta_start: m.end(),
             season: Some(season),
+            seasons: vec![season],
             episodes,
             absolute_episodes: Vec::new(),
             release_type,
@@ -111,6 +118,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             title_end: m.start(),
             meta_start: m.end(),
             season: Some(season),
+            seasons: vec![season],
             episodes,
             absolute_episodes: Vec::new(),
             release_type,
@@ -125,6 +133,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             title_end: m.start(),
             meta_start: m.end(),
             season: Some(season),
+            seasons: vec![season],
             episodes: Vec::new(),
             absolute_episodes: Vec::new(),
             release_type: ReleaseType::Unknown,
@@ -138,6 +147,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             title_end: m.start(),
             meta_start: m.end(),
             season: None,
+            seasons: Vec::new(),
             episodes: Vec::new(),
             absolute_episodes: Vec::new(),
             release_type: ReleaseType::Unknown,
@@ -149,10 +159,20 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
         let m = caps.get(0)?;
         let season_str = caps.name("s1").or_else(|| caps.name("s2"))?.as_str();
         let season: u32 = season_str.parse().ok()?;
+        let end_season = caps
+            .name("s1_end")
+            .or_else(|| caps.name("s2_end"))
+            .and_then(|e| e.as_str().parse::<u32>().ok())
+            .filter(|&e| e > season && e - season <= 50);
+        let seasons = match end_season {
+            Some(end) => (season..=end).collect(),
+            None => vec![season],
+        };
         return Some(EpisodeMatch {
             title_end: m.start(),
             meta_start: m.end(),
             season: Some(season),
+            seasons,
             episodes: Vec::new(),
             absolute_episodes: Vec::new(),
             release_type: ReleaseType::SeasonPack,
@@ -189,6 +209,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             title_end: m.start(),
             meta_start: ep_end,
             season: None,
+            seasons: Vec::new(),
             episodes: Vec::new(),
             absolute_episodes: abs_eps,
             release_type,
@@ -209,6 +230,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
                 title_end: ep_m.start(),
                 meta_start: ep_end,
                 season: None,
+                seasons: Vec::new(),
                 episodes: Vec::new(),
                 absolute_episodes: vec![ep],
                 release_type: ReleaseType::SingleEpisode,
@@ -227,6 +249,7 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
                 title_end: start_m.start(),
                 meta_start: caps.get(0)?.end(),
                 season: None,
+                seasons: Vec::new(),
                 episodes: Vec::new(),
                 absolute_episodes: abs_eps,
                 release_type: ReleaseType::MultiEpisode,

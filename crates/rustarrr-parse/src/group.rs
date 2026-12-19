@@ -109,14 +109,23 @@ pub fn extract_release_group(
     let stripped = strip_ext_and_trailers(meta.trim());
 
     if let Some(caps) = RE_DASH_GROUP.captures(&stripped) {
-        let candidate = caps[1].trim();
-        let before = &stripped[..caps.get(0).unwrap().start()];
+        let mut candidate = caps[1].trim();
+        let mut before = stripped[..caps.get(0).unwrap().start()].to_owned();
+        while is_compound_dash_suffix(&before, candidate) {
+            if let Some((head, tail)) = candidate.split_once('-') {
+                before.push('-');
+                before.push_str(head);
+                candidate = tail.trim();
+            } else {
+                candidate = "";
+                break;
+            }
+        }
         let all_meta_parts = candidate
             .split(['.', '-'])
             .all(|part| is_non_group_token(part) || is_pure_number(part));
         if !candidate.is_empty()
             && !all_meta_parts
-            && !is_compound_dash_suffix(before, candidate)
             && !before.trim().is_empty()
             && !is_pure_number(candidate)
             && candidate.len() >= 2

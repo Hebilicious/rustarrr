@@ -179,7 +179,24 @@ fn parses_prd_r1_quality_and_disambiguation_traps() {
     assert_eq!(disambig.title, "Doctor Who");
     assert_eq!(disambig.year, Some(2005));
     assert_eq!(disambig.season, Some(1));
+    assert_eq!(disambig.seasons, vec![1]);
     assert_eq!(disambig.episodes, vec![1]);
+
+    let chained = parse_release("Show.S01E01-E02-E03.1080p.WEB-DL-GRP", MediaKind::Series);
+    assert_eq!(chained.episodes, vec![1, 2, 3]);
+    assert_eq!(chained.release_type, ReleaseType::MultiEpisode);
+    assert_eq!(chained.release_group.as_deref(), Some("GRP"));
+
+    let multi_season = parse_release(
+        "Silver Spoon (Season 1-2) [1080p][BluRay]",
+        MediaKind::Anime,
+    );
+    assert_eq!(multi_season.season, Some(1));
+    assert_eq!(multi_season.seasons, vec![1, 2]);
+    assert_eq!(multi_season.release_type, ReleaseType::SeasonPack);
+
+    let after_webdl = parse_release("Film.2024.1080p.WEB-DL-FLUX", MediaKind::Movie);
+    assert_eq!(after_webdl.release_group.as_deref(), Some("FLUX"));
 }
 
 #[test]
