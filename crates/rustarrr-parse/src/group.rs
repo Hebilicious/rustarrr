@@ -20,9 +20,10 @@ static RE_PAREN_END_GROUP: LazyLock<Regex> =
 const NON_GROUP_TOKENS: &[&str] = &[
     "dl", "rip", "hd", "ma", "x264", "x265", "h264", "h265", "hevc", "avc", "aac", "ac3", "eac3",
     "dts", "flac", "opus", "10bit", "8bit", "hdr", "hdr10", "dv", "dovi", "atmos", "multi", "dual",
-    "subs", "sub", "vostfr", "end", "batch", "weekly", "complete", "proper", "repack", "real",
-    "1080p", "720p", "2160p", "480p", "576p", "5.1", "7.1", "2.0", "1.0", "mp4", "mkv", "avi",
-    "encode", "audio", "dub", "eng", "ita", "fre", "ger", "spa", "jpn", "cht", "chs",
+    "subs", "sub", "multi-subs", "multi-sub", "eng-subs", "eng-sub", "dual-audio", "vostfr", "end",
+    "batch", "weekly", "complete", "proper", "repack", "real", "1080p", "720p", "2160p", "480p",
+    "576p", "5.1", "7.1", "2.0", "1.0", "mp4", "mkv", "avi", "encode", "audio", "dub", "eng",
+    "ita", "fre", "ger", "spa", "jpn", "cht", "chs",
 ];
 
 pub fn extract_leading_group(raw: &str) -> (Option<String>, &str) {
@@ -53,20 +54,17 @@ pub fn extract_release_group(
     if let Some(caps) = RE_DASH_GROUP.captures(&stripped) {
         let candidate = caps[1].trim();
         let before = &stripped[..caps.get(0).unwrap().start()];
-        let is_compound_dash = candidate.eq_ignore_ascii_case("dl")
-            || candidate.eq_ignore_ascii_case("hd")
-            || candidate.eq_ignore_ascii_case("ac3")
-            || candidate.eq_ignore_ascii_case("subs")
-            || candidate.eq_ignore_ascii_case("sub")
-            || candidate.eq_ignore_ascii_case("audio")
-            || candidate.eq_ignore_ascii_case("encode")
-            || candidate.eq_ignore_ascii_case("rip")
-            || candidate.eq_ignore_ascii_case("ray")
-            || candidate.eq_ignore_ascii_case("10bit");
-        if !candidate.is_empty() && !is_compound_dash && !before.trim().is_empty() {
-            if !is_pure_number(candidate) && candidate.len() >= 2 {
-                return Some(candidate.to_owned());
-            }
+        let all_meta_parts = candidate
+            .split(['.', '-'])
+            .all(|part| is_non_group_token(part) || is_pure_number(part));
+        if !candidate.is_empty()
+            && !all_meta_parts
+            && !is_compound_dash_suffix(before, candidate)
+            && !before.trim().is_empty()
+            && !is_pure_number(candidate)
+            && candidate.len() >= 2
+        {
+            return Some(candidate.to_owned());
         }
     }
 
@@ -101,6 +99,28 @@ fn strip_ext_and_trailers(input: &str) -> String {
         s = s[..idx].trim().to_owned();
     }
     s
+}
+
+fn is_compound_dash_suffix(before: &str, candidate: &str) -> bool {
+    let first = candidate.split(['.', '-']).next().unwrap_or("");
+    let prev = before
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or("");
+    matches!(
+        (
+            prev.to_ascii_lowercase().as_str(),
+            first.to_ascii_lowercase().as_str()
+        ),
+        ("web", "dl" | "rip" | "encode")
+            | ("blu", "ray")
+            | ("dts", "hd")
+            | ("e", "ac3")
+            | ("multi", "subs" | "sub")
+            | ("eng", "subs" | "sub")
+            | ("dual", "audio")
+            | ("hevc", "10bit")
+    )
 }
 
 fn is_non_group_token(tok: &str) -> bool {
