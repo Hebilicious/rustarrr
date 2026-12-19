@@ -1,0 +1,4 @@
+interface:
+  display_name: "Testing"
+  short_description: "Design fast, intentional test evidence"
+  default_prompt: "Use $testing to design or revise this repository test work."

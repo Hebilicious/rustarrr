@@ -1,0 +1,9 @@
+/target/
+/.tmp/
+/.worktrees/
+/.moon/cache/
+.DS_Store
+*.swp
+*.swo
+.env
+.env.local

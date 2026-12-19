@@ -1,0 +1,5 @@
+interface:
+  display_name: "Implement"
+  short_description: "Build, review, hand off, and integrate one task"
+policy:
+  allow_implicit_invocation: true

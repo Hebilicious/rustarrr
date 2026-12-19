@@ -1,0 +1,3 @@
+interface:
+  display_name: "Razor"
+  short_description: "Occam cuts overkill, scope creep, and avoidable weight from a branch diff before QA handoff"

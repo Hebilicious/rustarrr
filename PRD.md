@@ -1,0 +1,197 @@
+# PRD: rustarrr
+
+Status: ready for implementation, started 2026-11-14, updated 2026-12-20; standalone repository `Hebilicious/rustarrr` (starts private, published later). Owner: the user. Kept up to date as decisions are made: findings in "Background", choices in "Decisions", what is still unknown in "Open questions".
+
+rustarrr is one headless Rust program that replaces Radarr, Sonarr, Prowlarr, Bazarr, rdt-client, and Seerr. It is built natively on SurrealDB 4.1 (embedded `surrealkv://` by default, or server `ws://`), evaluates release scoring and lifecycle policies with Rego (`regorus`), has no web UI, and is driven by agents and people through a CLI, HTTP, Cap'n Proto, and MCP server made from one AcidCat catalog. It tells a media server (Jellyfin) about what it files; it does not play anything.
+
+## Problem
+
+A traditional `*arr` media stack runs five to six programs in separate containers, each with its own runtime, web UI, and database (~940 MiB working set combined on an 8 GiB Raspberry Pi 5: Radarr ~233 MiB, Sonarr ~207 MiB, Prowlarr ~182 MiB, Bazarr ~200 MiB, rdt-client ~117 MiB, plus a shared PostgreSQL instance). When media is driven primarily by AI agents and CLI rather than browser UIs, those apps also force an integration layer to paper over four API dialects, polling loops, release-push workarounds, subtitle quality failures, and Real-Debrid DMCA fallbacks.
+
+## Goals
+
+1. **One program.** One Rust binary and one pod replace Radarr, Sonarr, Prowlarr, Bazarr, and rdt-client, plus the media-automation glue usually built around them.
+2. **Small.** Under 80 MiB idle and 200 MiB while searching and importing on an ARM64 SBC (Raspberry Pi 5 target).
+3. **Agent first.** Every action is a typed capability with a schema, served as MCP tools, CLI commands, HTTP, and Cap'n Proto from one AcidCat catalog; every change of state is a durable event an agent can subscribe to. No polling.
+4. **As good at choosing as the apps it replaces.** The same release picked as Sonarr and Radarr would pick, for the same profiles, on real feeds (Quality bar).
+5. **A media server stays the player.** rustarrr files and names media the way Jellyfin reads it, and tells Jellyfin to rescan; Jellyfin and TV/Kodi/native players keep serving and playing it.
+6. **Fits hybrid streaming.** Exposes unified search and stream discovery (`title.find` with `inLibrary`, `monitored`, and `streamable`; `stream.find`; `library.*`; `download.*`) for native streaming clients.
+
+## Non-goals
+
+- A web UI. Media servers are where people browse; agents and the CLI are where things are asked for. AcidCat's WebMCP binding can be added later if a page is ever wanted.
+- Playing media, transcoding, or replacing Jellyfin or Kodi.
+- MP4-to-Matroska remuxing on import.
+- Usenet in v1. Music (Lidarr) and books.
+- Solving Cloudflare in-process. Browser solvers peak near 1 GiB; rustarrr calls an optional external FlareSolverr-compatible solver only for indexers configured to require one, and prefers indexers that don't.
+- A runtime WASM plugin host in v1. Extension traits stay narrow and pure-DTO so an optional `wasmtime` host can be added post-public without a core rewrite.
+
+## Background
+
+### Prior art (updated 2026-12-20)
+
+- **[Scryer](https://github.com/scryer-media/scryer)** (Rust, GPL-3.0, 621★, v0.23.3): single Rust binary replacing Sonarr, Radarr, Seerr, and Bazarr, with SQLite/PostgreSQL, embedded web UI, GraphQL, built-in MCP, WASM plugins (`wasmtime`), Rego scoring/lifecycle rules (`regorus`), first-party Cardigann v12 plugin, multi-source anime (AniDB/AniList/MAL + filler/canon), and pure-Rust media probing. Doesn't fit as a drop-in (GPL-3.0, web UI/GraphQL rather than AcidCat, no SurrealDB, no native Real-Debrid, no R7c plays cache, no `stream.find`, no Thai subtitle guard/translation or RD DMCA fallback), but we adopt its best ideas cleanly plus its Apache-2.0 **[`mediaprobe`](https://github.com/scryer-media/mediaprobe)** crate.
+- **[HolyArrs](https://github.com/HolyArrs/HolyArrs)** (Go + Svelte, SQLite, AGPL-3.0, 3,776★, v1.4.9): single ~16 MB container replacing Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, and Seerr, with 11 custom indexers and old-app import. Still Go + web UI, no Cardigann YAML engine, no Real-Debrid, no built-in BitTorrent, no MCP/AcidCat.
+- **[cellarr](https://github.com/poiley/cellarr)** (Rust, SQLite, ~29k LOC): clean-room differential-oracle rewrite of Radarr + Sonarr in Rust. Its parity docs catalogue concrete Sonarr/Radarr oracle traps we design for from day 1: app-specific `QualitySource` enum indices (e.g., index 7 is `blurayRaw` in Sonarr vs `WEB-DL` in Radarr), implementation-grouped Custom Format boolean algebra (OR within an implementation for non-required conditions, AND across implementations; required conditions pure AND), case-insensitive regex `ReleaseGroupSpecification`, first-class `ReleaseType` (`Single Episode` / `Season Pack` / `Multi-Episode`), resolution-only anime quality (`[1080p]` → `HDTV-1080p`), and Torznab 301 → `magnet:` redirects.
+- **Other 2026 unified stacks:** [Cinephage](https://github.com/Cinephage/Cinephage) (TypeScript/SvelteKit, GPL-3.0, 988★), [Mydia](https://github.com/getmydia/mydia) (Elixir, AGPL-3.0, 823★), [Replacearr](https://github.com/replacearr/replacearr) (Go, MIT, native Cardigann YAML), [Decypharr](https://github.com/sirrobot01/decypharr) (Go, MIT, 956★, multi-debrid gateway).
+- **Live oracles:** Running Radarr 7.0.3, Sonarr 4.0.20, Prowlarr 3.1.0, and Bazarr act as black-box API oracles (configured via environment variables at collection time). rustarrr is written fresh against their behaviour, never ported from their code. Prowlarr's indexer definitions (Cardigann YAML, [Prowlarr/Indexers](https://github.com/Prowlarr/Indexers)) describe ~500 sites declaratively and are fetched as data, never bundled.
+- **Permissive Rust building blocks (verified 2026-12-20):** `acid-cat-core` 0.35.0 (MIT), `surrealdb` 4.1.2 (BSL 1.1, pure-Rust `kv-surrealkv`), `regorus` 0.15.0 (Apache-2.0, Rego policy engine), `mediaprobe` 0.4.1 (Apache-2.0, pure-Rust media container/HDR/DV/track prober), `librqbit` 9.1.0 (Apache-2.0, BitTorrent client library), `crc-turbo` (verified moves), `symphonia` + `rustfft` (audio/VAD subtitle sync, replacing unmaintained 2019 `alass-core`).
+
+### AcidCat in Rust
+
+Done (`acid-cat-core` 0.35.0 on crates.io): AcidCat's Rust core serves CLI, MCP, HTTP, and Cap'n Proto bindings, events, access scopes, and output views, and passes `acid-cat conform` in the AcidCat repository. Milestone 1 is done; rustarrr builds directly on `acid-cat-core` 0.35.0.
+
+## Architecture
+
+```
+ AI Agents (MCP) ──┐                        Single process, one Tokio runtime
+ People (CLI) ─────┤  MCP/CLI/HTTP/Cap'nP   ┌──────────────────────────────────────────────────────┐
+ TV Concierge ─────┤  from one catalog ───▶ │ rustarrr                                             │
+ Streaming App ────┘                        │  catalog: titles, seasons, episodes, anime mappings  │
+                                            │  indexers: Torznab + Cardigann v12 engine ──▶ sites  │
+                                            │     └─ optional FlareSolverr-compatible solver       │
+                                            │  parser + Rego policy engine (regorus):              │
+                                            │     scoring (CFs/TRaSH/SeaDex) + lifecycle rules     │
+                                            │  downloads: Real-Debrid (+ DMCA→BT fallback),        │
+                                            │     librqbit built-in (+ plays cache), or qBittorrent│
+                                            │  import: mediaprobe + crc-turbo stage/verify/commit  │
+                                            │     ──▶ media library (move+clean default / hardlink)│
+                                            │  subtitles: providers, script/encoding guard,        │
+                                            │     embedded extract, cue/audio sync, LLM translate  │
+                                            │  streams: addons + debrid cache                      │
+                                            │  storage: SurrealDB 4.1 (surrealkv:// or ws://)      │
+                                            │     graph RELATE + DEFINE EVENT + LIVE SELECT ──▶    │
+                                            │     AcidCat events (durable state precedes fanout)   │
+                                            └───────────────┬──────────────────────────────────────┘
+                                                            │ rescan, item lookup, delete
+                                                            ▼
+                                                        Jellyfin ──▶ TVs, Kodis, native players
+```
+
+Dependencies point inward toward domain and policy: pure crates (`rustarrr-domain`, `rustarrr-parse`, `rustarrr-policy`, subtitle-check) have zero I/O or database dependencies so unit, property, and oracle tests run in seconds. Extension boundaries (`Indexer`, `DownloadClient`, `SubtitleProvider`, `MetadataSource`, `MediaServer`) are narrow, serializable DTO traits so an optional `wasmtime` plugin host can plug in post-public without changing the core.
+
+### Storage (SurrealDB-native)
+
+rustarrr embraces **SurrealDB 4.1** (`surrealdb::engine::any`, pure-Rust `kv-surrealkv` — no C++ RocksDB) as its native data and event layer, rather than wrapping it behind a lowest-common-denominator SQL trait:
+
+- **Schemaful core + nested documents:** `SCHEMAFULL` tables (`title`, `season`, `episode`, `release`, `download`, `media_file`, `subtitle_file`, `indexer`, `profile`, `rule_pack`, `event_log`) store rich nested structures (parsed release fields, per-rule Rego score breakdowns, rejection reasons, `mediaprobe` stream maps) directly.
+- **Graph lineage (`RELATE`):**
+  - `title -> has_season -> season -> has_episode -> episode -> backed_by -> media_file -> has_subtitle -> subtitle_file`
+  - `release -> evaluated_for { score, matched_rules, rejections } -> title|episode`
+  - `release -> grabbed_as -> download -> imported_as -> media_file`
+  - "Why did this release win?", "which subtitles are missing or failed for aired episodes?", and "what 4 places must `library.remove` clean?" are each single graph traversals.
+- **Durable state precedes live fanout (`LIVE SELECT` + `DEFINE EVENT`):** State mutations and their durable `event_log` records commit atomically in a SurrealQL transaction; `LIVE SELECT` streams commits directly into AcidCat's event subscriptions with cursor recovery across restarts. `DEFINE EVENT` triggers maintain derived state such as emitting `library.ready` once every required subtitle track passes the guard.
+- **Built-in Full-Text Search:** `DEFINE ANALYZER` + `SEARCH INDEX` over titles, aliases, anime synonyms, and history.
+- **Embedded or server with the same code:** `surrealkv://<path>` in-process by default; `ws://` against a SurrealDB server if the ARM64 benchmark favors isolating storage or if sibling apps want live shared access. Only if *both* SurrealDB modes fail the memory or SD-write bar in Milestone 3 will a SQLite fallback be built.
+
+## Decisions
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-11-14 | One Rust program for the whole stack, headless | Memory, one pod, no unused web UIs |
+| 2026-11-14 | CLI, MCP, HTTP, and Cap'n Proto from one AcidCat catalog | Single typed contract via `acid-cat-core` 0.35.0 |
+| 2026-11-14 | Connects to Jellyfin, doesn't replace it | Media server stays the player |
+| 2026-11-14 | Written fresh and hill-climbed against live apps; no code ported | Clean-room Rust; live apps are black-box oracles, never GPL source |
+| 2026-11-14 | Metadata sources configurable; proxy default | No TVDB subscriber key required by default |
+| 2026-11-14 | BitTorrent built in (`librqbit`), external qBittorrent optional | One fewer pod by default; qBittorrent remains supported |
+| 2026-11-14 | SurrealDB's BSL 1.1 accepted | Only restricts offering SurrealDB as a hosted database service |
+| 2026-11-14 | Optional external Cloudflare solver only | Browser solvers peak near 1 GiB; disabled by default |
+| 2026-12-20 | Standalone repository (`Hebilicious/rustarrr`, starts private, public later) | Clean `main`/PR workflow, zero Copybara ceremony, strict privacy boundary; private cluster manifests/secrets stay in the homelab repo |
+| 2026-12-20 | Embrace SurrealDB 4.1 natively; drop upfront SQLite backend | Leverage graph `RELATE`, `LIVE SELECT`, `DEFINE EVENT`, full-text search, and embedded→server parity; keep Milestone 3 Pi benchmark as the validation gate |
+| 2026-12-20 | Rego (`regorus`, Apache-2.0) for scoring & lifecycle policies | Unifies release scoring (Sonarr/Radarr CFs + TRaSH/SeaDex compiled to Rego) and lifecycle policies (plays-cache eviction, cleanup) in one inspectable language |
+| 2026-12-20 | DTO-clean native Rust traits in v1; optional `wasmtime` plugin host post-public | Keeps Pi binary/RAM/startup lean while Cardigann YAML and Rego already handle the volatile parts; leaves a zero-rewrite seam for third-party WASM plugins later |
+| 2026-12-20 | Adopt Scryer's best ideas cleanly (`mediaprobe`, multi-source anime, crash-safe `crc-turbo` ops, durable-before-fanout, modern audio sync) | Pure-Rust bounded-I/O probing, stronger anime accuracy, crash safety, and drops unmaintained 2019 `alass-core`; strictly clean-room / Apache-2.0 crates only |
+| 2026-12-20 | Include production hardening (configurable move/no-seed default, subtitle guard/extract/translate, RD DMCA→BT fallback, anime guards, 4-place delete, readiness event); skip MP4→MKV remux | Covers real-world failure modes proven in daily use without legacy player workarounds |
+
+## Requirements
+
+### Capabilities (the catalog)
+
+| Capability | Does |
+|---|---|
+| `title.find` | One search over films and series; each match says `inLibrary`, `monitored`, and `streamable` |
+| `title.get` | A title with its seasons, episodes, files, subtitles, canon/filler flags, and history |
+| `library.add` | Keep it: monitor a title (film, series, or selected seasons) with a profile; search now or on the next feed |
+| `library.list`, `library.status`, `library.remove`, `library.import` | The library; detailed per-file subtitle/audio status; 4-place delete (DB, file, Jellyfin, active/unimported download); manual import |
+| `download.list`, `download.releases`, `download.grab`, `download.magnet`, `download.cancel` | Downloads, releases found for a title/season/episode with scores and rejections, grab one, add a magnet |
+| `stream.find` | Cached debrid links for a title or episode, with quality, audio, and size |
+| `indexer.add`, `indexer.list`, `indexer.test`, `indexer.search` | Indexers by definition name; raw search |
+| `subtitle.find`, `subtitle.get`, `subtitle.sync`, `subtitle.check` | Subtitles for a file, per language; sync, verify script/timing, extract embedded, or translate |
+| `profile.list`, `profile.set`, `policy.list`, `policy.set` | Quality profiles, custom formats, and Rego scoring/lifecycle rules |
+| `health.get` | What is wrong, each with its cause (indexer backed off, solver down, RD refusal, full disk) |
+
+| Event | When |
+|---|---|
+| `release.grabbed` | A release was sent to a download client, with its Rego/CF score breakdown and why it won |
+| `download.progressed`, `download.completed`, `download.failed` | A download moved, finished, failed, or fell back from Real-Debrid to BitTorrent |
+| `library.imported` | A file was verified and filed in the library |
+| `library.ready` | A newly imported file's required subtitles passed the subtitle guard (drives readiness notification) |
+| `episode.aired` | A monitored episode aired and is being searched |
+| `health.changed` | A health check changed |
+
+### Behaviour
+
+| # | Requirement |
+|---|---|
+| R1 | Release parsing gives the same title, year, season, episodes, `ReleaseType` (`Single Episode` / `Season Pack` / `Multi-Episode`), quality, source, codec, HDR/DV, audio, group, and language as Sonarr's and Radarr's `parse` APIs across a corpus of real feeds plus generated variants (including resolution-only anime `[1080p]` → `HDTV-1080p`, source-only `HDTV` → `SDTV`, `BR-DISK`, and disambiguating series years) |
+| R2 | Quality profiles, cutoffs, upgrades, custom formats, and lifecycle policies evaluate through `regorus` (Rego). Imported Sonarr/Radarr CFs compile to Rego faithfully (respecting app-specific `QualitySource` enum dialects, implementation-grouped boolean algebra, and regex `ReleaseGroup`); each grab persists every candidate's score breakdown and rejections in SurrealDB |
+| R3 | Feed sync (RSS) every 15 minutes, one request per indexer, shared between films and series |
+| R4 | Cardigann v12 definitions from Prowlarr/Indexers run unchanged as fetched data: search paths, CSS selectors, filters, login, categories; Torznab for anything else, handling `/download` 301 → `magnet:` redirects and `<guid>`/`infohash` magnets |
+| R5 | A failing indexer backs off exponentially and reports why; one slow or blocked indexer never delays the others |
+| R6 | An indexer can name a FlareSolverr-compatible solver; it is never called for others, and its clearance cookie is reused until refused |
+| R7 | Real-Debrid natively: add a magnet, pick files, wait for cache, download over HTTPS. On DMCA refusal (`infringing`), automatically reroute that exact release to BitTorrent, while never rerouting stalled `magnet_conversion` |
+| R7b | BitTorrent built in (`librqbit`): magnets and `.torrent` files, configurable listen port and speed limits. Seeding policy is configurable: **move-and-remove at ratio 0 by default**, or hardlink + seed to a target ratio when configured. External qBittorrent remains supported via its Web API |
+| R7c | Watch while it downloads from `librqbit`: sequential piece priority for the file being played, bandwidth priority over background downloads, and a capped plays folder (20 GiB default) managed by Rego lifecycle policy (oldest-watched evicted first, never the last-watched play or a kept title; from [torrential](https://github.com/nexxeln/torrential)) |
+| R8 | Crash-safe import (stage → `crc-turbo` verify → atomic commit → durable log), moving and removing the download by default or hardlinking when configured; Jellyfin naming (`Title (Year)/Title (Year).ext`, `Show/Season 01/Show - S01E01.ext`); pure-Rust `mediaprobe` (bounded byte/I/O budget) for container/codec/HDR/DV/track probing |
+| R9 | After import, Jellyfin rescans that path only and rustarrr records Jellyfin's item IDs. `library.remove --deleteFiles` cleans all 4 places (DB, library file, Jellyfin entry, active/unimported download). Once subtitles pass the guard, `library.ready` fires for notifications |
+| R10 | Subtitles: configurable wanted languages (e.g., English and Thai, plus Japanese for anime) saved as `.<lang>.srt` beside the file. Full subtitle guard pipeline: verify actual script share (never trust upload language tags), repair mis-decoded codepages (e.g., Windows-874 read as Windows-1252), validate English against the video's embedded English text track (cached on disk to avoid repeated network-share scans), extract full-dialogue embedded text tracks (never forced, signs/songs, commentary, or PGS/VobSub) as fallback, align cues (cue-to-cue plus pure-Rust audio/VAD FFT sync via `symphonia` + `rustfft` when no reference track exists), and translate missing wanted languages from English line-by-line via configurable LLM fallback |
+| R11 | Anime: multi-source metadata and mapping (TVDB/TMDB + AniDB/AniList/MAL + XEM/Fribb `anime-lists`), split-cours, multi-season packs, absolute numbering, canon/filler flags, **aired-count guard** (refuse releases numbered past metadata `aired` count), and configurable anime profile rejection of Japanese-subtitle-only (`Japanese Sub`) releases (`-10000`) |
+| R11b | Configurable metadata sources cached in SurrealDB: proxy default (Sonarr/Radarr public services or self-hosted proxy), or TVDB/TMDB/AniList/AniDB directly with keys; one source per kind with fallback |
+| R12 | Imports current state from Radarr 7.x, Sonarr 4.x, Prowlarr 3.x, and Bazarr through their APIs: titles, profiles, custom formats (compiled to Rego), indexers, history, blocklist |
+| R13 | Shadow mode: runs beside existing apps, evaluates real feeds and decides without grabbing, logging every divergence as graph records for diffing |
+| R14 | Restarts lose nothing: durable state commits before live event fanout; grabs, downloads, imports, and subtitle jobs resume cleanly from SurrealDB |
+
+### Packaging & Deployment
+
+Publishes multi-arch (`linux/arm64` + `linux/amd64`) container images built in CI and pinned by digest, with all environment-specific paths, ports, volumes, and secrets injected by the deployment repo (e.g., Kubernetes manifests + OpenBao in the operator's homelab repository).
+
+## Quality bar
+
+| Measure | Target |
+|---|---|
+| Parser parity | ≥ 99.5% of the corpus parses as live Radarr 7.0.3 or Sonarr 4.0.20 `parse` API answers; every remaining difference listed and accepted |
+| Decision parity | Two weeks of shadow mode on real feeds: the same pick as Sonarr or Radarr, or a pick the user prefers |
+| Memory (ARM64 Pi 5) | Under 80 MiB idle, under 200 MiB during a feed sync with an import and a subtitle search |
+| Start | Serving in under 2 s, no Chrome, no runtime warm-up |
+| Feed sync | All configured indexers in under 60 s; host I/O pressure unchanged while it runs |
+| Agents | Catalog passes `acid-cat check --strict` with deterministic code-to-JSON parity; every capability and event passes `Session`, CLI, MCP (`checkMcpSkills`), HTTP, and Cap'n Proto client tests |
+| Data | No title, file, or history lost in the import from existing apps (counts compared) |
+| Storage | With a realistic library and a month of history: SurrealDB embedded (`surrealkv://`) under 40 MiB RSS and under 50 MB/day written to flash/SD. Above either, measure SurrealDB server (`ws://`); build a SQLite fallback only if both fail |
+
+## Milestones
+
+1. **AcidCat serves Rust.** Done (`acid-cat-core` 0.35.0 on crates.io).
+2. **Workspace, catalog & oracle harness.** Cargo + moon workspace, SurrealDB 4.1 schema/graph foundation, full AcidCat catalog passing `acid-cat check --strict` and session/surface client tests, live oracle collector and differential harness.
+3. **Parser, Rego policies & storage benchmark.** Pure-Rust parser hill-climbed to ≥ 99.5% parity; `regorus` scoring/CF compiler + lifecycle policies; SurrealDB embedded vs server Pi benchmark.
+4. **Indexers & metadata.** Torznab (with 301→`magnet:` handling), Cardigann v12 engine against public definitions (Knaben, TPB, LimeTorrents, YTS, Nyaa.si, SubsPlease), backoff, optional solver; configurable metadata + multi-source anime mappings + aired-count guard.
+5. **Shadow mode & container packaging.** State import from live apps (R12), shadow mode (R13), arm64 CI image + homelab shadow deployment, two weeks of shadow parity climbing.
+6. **Downloads & crash-safe import.** Real-Debrid (+ DMCA `infringing` → BitTorrent fallback), built-in `librqbit` (configurable move/no-seed + plays cache R7c), external qBittorrent option, `mediaprobe` + `crc-turbo` staged import, Jellyfin rescan + 4-place delete.
+7. **Subtitles & readiness.** Providers, full subtitle guard (script verification, Windows-874 repair, cached embedded check/extract, cue + `symphonia`/`rustfft` audio sync, LLM translation fallback), and `library.ready` event.
+8. **Switch.** Operator cuts media tools over to rustarrr and scales legacy apps to zero (retaining legacy data for 1 month as rollback).
+9. **Streams.** `stream.find` and `title.find`'s `streamable` for native streaming clients.
+
+## Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Keep the apps and trim them | .NET GC tuning gave no measurable win; the stack stays ~940 MiB |
+| Adopt Scryer | Strongest Rust peer (v0.23.3), but GPL-3.0, web UI/GraphQL instead of AcidCat, no SurrealDB, no Real-Debrid, no R7c plays cache, no `stream.find`, no Thai subtitle guard/translation or RD DMCA fallback. We adopt its best ideas cleanly and its Apache-2.0 `mediaprobe` crate |
+| Adopt HolyArrs / Cinephage / Replacearr | Go/TS + web UI; lack AcidCat, native Real-Debrid, built-in BitTorrent, and subtitle/debrid guard pipelines |
+| SQLite or PostgreSQL upfront | User chose SurrealDB 4.1 to leverage native graph relations, `LIVE SELECT` events, and embedded→server parity; SQLite stays a contingency only if both SurrealDB modes fail the Pi benchmark |
+| WASM plugins (`wasmtime`) in v1 | Adds binary size, arm64 startup latency, and RAM while Cardigann YAML and Rego already make indexers and policies hot-reloadable data. Kept as a post-public option behind DTO-clean traits |
+| Keep inside private homelab monorepo | Adds Copybara/`<public>` friction and branch-policy mismatch; standalone repository cleanly separates generic app code from private homelab deployment |
+| Port Servarr / Scryer code | Clean-room hill-climbing against live oracle APIs avoids GPL contamination and NzbDrone architecture debt |
+
+## Open questions
+
+None open. New ones go here.

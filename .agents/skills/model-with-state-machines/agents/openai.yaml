@@ -1,0 +1,4 @@
+interface:
+  display_name: "Model with State Machines"
+  short_description: "Choose and design explicit state models"
+  default_prompt: "Use $model-with-state-machines to model this behavior and select the smallest clear implementation."

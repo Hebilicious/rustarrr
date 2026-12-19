@@ -1,0 +1,4 @@
+interface:
+  display_name: "Integrate Task Branch"
+  short_description: "Check, merge and clean up one accepted task branch"
+  default_prompt: "Use $integrate to integrate this task branch."
