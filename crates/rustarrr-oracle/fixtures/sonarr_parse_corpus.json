@@ -1,0 +1,7389 @@
+{
+  "provenance": {
+    "oracle_app": "sonarr",
+    "oracle_version": "4.0.20.3014",
+    "prowlarr_version": "3.1.0.5799",
+    "collected_date": "2026-12-19",
+    "total_cases": 217,
+    "live_feed_cases": 137,
+    "synthetic_cases": 80
+  },
+  "cases": [
+    {
+      "id": "sonarr-0001",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "12 12 12 S01E07 1080p HEVC x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "12 12 12",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          7
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0002",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Adachi and Shimamura v13 [Seven Seas] [Anon]",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0003",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "Black Clover - S02E12 (182) [H3LL][1080p][x264][10bit][AAC][Multi-Subs].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Subs",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0004",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Cyberpunk.Edgerunners.S02.1080p.NF.WEB-DL.DUAL.DDP5.1.H.264-VARYG",
+      "expected": {
+        "parsed": true,
+        "title": "Cyberpunk Edgerunners",
+        "year": null,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "VARYG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0005",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter (2006) S01-8 S01-S08 (1080p BluRay x265 HEVC 10bit A",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter",
+        "year": 2006,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0006",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E01 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0007",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E02 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0008",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E03 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          3
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0009",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E04 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0010",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E05 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0011",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E06 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          6
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0012",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E07 1080p HEVC x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          7
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0013",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E07 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          7
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0014",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E08 1080p HEVC x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0015",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Dexter Resurrection S02E08 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Dexter Resurrection",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0016",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Frauen-Bundesliga 2026 12 18 Frankfurt vs Freiburg 720p WEB h264-ViCEROYS",
+      "expected": {
+        "parsed": true,
+        "title": "Frauen-Bundesliga",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ViCEROYS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": true,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0017",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Frisco King S01E01 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Frisco King",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0018",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "From (2022) S01 S01 (1080p AMZN WEB-DL x265 HEVC 10bit EAC3",
+      "expected": {
+        "parsed": true,
+        "title": "From",
+        "year": 2022,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0019",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "From.S04.Complete.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "From",
+        "year": null,
+        "season": 4,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0020",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Jujutsu Kaisen - S03 MULTi VF/VOSTFR [BD 1080p Opus E-AC3] (Darki) | FRENCH",
+      "expected": {
+        "parsed": true,
+        "title": "Jujutsu Kaisen",
+        "year": null,
+        "season": 3,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "AC3",
+        "languages": [
+          "French"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0021",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Loki (2021) S01 S01 (1080p BluRay x265 HEVC 10bit EAC3 5.1 Silence)",
+      "expected": {
+        "parsed": true,
+        "title": "Loki",
+        "year": 2021,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Silence",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0022",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Loki (2021) S02 S02 (1080p DSNP WEB-DL x265 HEVC 10bit EAC3 5.1 Silence)",
+      "expected": {
+        "parsed": true,
+        "title": "Loki",
+        "year": 2021,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Silence",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0023",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "Magic Repo Man Dumped by My Party Ill Cash In With a Cute Support Fairy to Become the Strongest S01E12 1080p CR WEB-DL AAC2.0 H.264-VARYG (Multi-Subs)",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man Dumped by My Party Ill Cash In With a Cute Support Fairy to Become the Strongest",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "VARYG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0024",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "Magic Repo Man Dumped by My Party Ill Cash In with a Cute Support Fairy to Become the Strongest S01E12 SUBFRENCH 1080p CR WEB-DL AAC2.0 H.264-Tsundere-Raws (VOSTFR, Kashita Maryoku wa Revo Barai de Kyousei Choushuu)",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man Dumped by My Party Ill Cash In with a Cute Support Fairy to Become the Strongest",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Tsundere-Raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0025",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "Magic Repo Man Dumped by My Party Ill Cash In with a Cute Support Fairy to Become the Strongest S01E12 SUBFRENCH 720p CR WEB-DL AAC2.0 H.264-Tsundere-Raws (VOSTFR, Kashita Maryoku wa Revo Barai de Kyousei Choushuu)",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man Dumped by My Party Ill Cash In with a Cute Support Fairy to Become the Strongest",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Tsundere-Raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0026",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "Magic Repo Man S01E12 1080p BILI WEB-DL AAC2.0 H.264-VARYG (Kashita Maryoku wa [Revo Barai] de Kyousei Choushuu, Multi-Subs)",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "VARYG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0027",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Mob Psycho 100 - S03 MULTi VF/VOSTFR [BD 1080p Opus AAC] (Darki) | FRENCH",
+      "expected": {
+        "parsed": true,
+        "title": "Mob Psycho 100",
+        "year": null,
+        "season": 3,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "French"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0028",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "MobLand S02E10 The Queen is Dead 1080p AMZN WEB-DL DDP5 1 H 264-RAWR",
+      "expected": {
+        "parsed": true,
+        "title": "MobLand",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          10
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "RAWR",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0029",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "MobLand.S02.Complete.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "MobLand",
+        "year": null,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0030",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Mobland 2025 S01 1080p BluRay HEVC x265 5.1 BONE",
+      "expected": {
+        "parsed": true,
+        "title": "Mobland",
+        "year": 2025,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0031",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Nocturne 2026 S01E08 1080p HEVC x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "Nocturne",
+        "year": 2026,
+        "season": 1,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0032",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Nocturne 2026 S01E09 1080p HEVC x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "Nocturne",
+        "year": 2026,
+        "season": 1,
+        "episodes": [
+          9
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0033",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Nocturne 2026 S01E09 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Nocturne",
+        "year": 2026,
+        "season": 1,
+        "episodes": [
+          9
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0034",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Only Murders in the Building S06E01 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Only Murders in the Building",
+        "year": null,
+        "season": 6,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0035",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Only Murders in the Building S06E02 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Only Murders in the Building",
+        "year": null,
+        "season": 6,
+        "episodes": [
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0036",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Only Murders in the Building S06E03 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Only Murders in the Building",
+        "year": null,
+        "season": 6,
+        "episodes": [
+          3
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0037",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Only Murders in the Building S06E04 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Only Murders in the Building",
+        "year": null,
+        "season": 6,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0038",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Ore dake Level Up na Ken S2 (Solo Leveling -Arise from the Shadow-) [Bluray.1080p.AV1.AAC.ITA.Opus.JPN.Sub.Ita]",
+      "expected": {
+        "parsed": true,
+        "title": "Ore dake Level Up na Ken",
+        "year": null,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0039",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Percy Jackson and the Olympians S03E07 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Percy Jackson and the Olympians",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          7
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0040",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Percy Jackson and the Olympians S03E08 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Percy Jackson and the Olympians",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0041",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Saturday Kitchen S2026E49 720p WEB H264-JFF",
+      "expected": {
+        "parsed": true,
+        "title": "Saturday Kitchen",
+        "year": null,
+        "season": 2026,
+        "episodes": [
+          49
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "JFF",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0042",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "South Park S29E02 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "South Park",
+        "year": null,
+        "season": 29,
+        "episodes": [
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0043",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "South.Park.S29E06.City.Endings.1080p.HDTV.DD5.1.x264-Slurpuff",
+      "expected": {
+        "parsed": true,
+        "title": "South Park",
+        "year": null,
+        "season": 29,
+        "episodes": [
+          6
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Slurpuff",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0044",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The Football Interview S02E17 720p WEB H264-JFF",
+      "expected": {
+        "parsed": true,
+        "title": "The Football Interview",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          17
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "JFF",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0045",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The Lord of The Rings The Rings of Power S03E07 1080p WEB h264-ETHEL",
+      "expected": {
+        "parsed": true,
+        "title": "The Lord of The Rings The Rings of Power",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          7
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ETHEL",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0046",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The Lord of the Rings The Rings of Power S03E01 Marnûkh 1080p AMZN WEB-DL DDP5 1 Atmos H 264-playWEB",
+      "expected": {
+        "parsed": true,
+        "title": "The Lord of the Rings The Rings of Power",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "playWEB",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0047",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The Lord of the Rings The Rings of Power S03E05 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "The Lord of the Rings The Rings of Power",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0048",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The Lord of the Rings The Rings of Power S03E06 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "The Lord of the Rings The Rings of Power",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          6
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0049",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The Office (US) (2005) S01-9 S01-S09 (1080p BluRay x265 HEV",
+      "expected": {
+        "parsed": true,
+        "title": "The Office (US)",
+        "year": 2005,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0050",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "The.Sopranos.S01.1080p.BluRay.x265-",
+      "expected": {
+        "parsed": true,
+        "title": "The Sopranos",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0051",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Tulsa King S04E08 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Tulsa King",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0052",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Tulsa King S04E09 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Tulsa King",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          9
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0053",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Tulsa King S04E10 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Tulsa King",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          10
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0054",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "VisionQuest.S01.Complete.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "VisionQuest",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0055",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Widows.Bay.S01.Complete.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Widows Bay",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0056",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Yellowjackets S04E04 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Yellowjackets",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0057",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Yellowjackets S04E05 1080p HEVC x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "Yellowjackets",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0058",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "Yellowjackets S04E05 1080p WEB H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Yellowjackets",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0059",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[7³ACG & ktnbytes] Ranma 1/2 🍁らんま½ (2024) S2 [BDRip 1080p AV1 OPUS]",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1/2 🍁らんま½",
+        "year": 2024,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "7³ACG & ktnbytes",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0060",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[7³ACG & ktnbytes] Ranma 1/2 🍥 らんま½ (2024) S1 [BDRip 1080p AV1 OPUS]",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1/2 🍥 らんま½",
+        "year": 2024,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "7³ACG & ktnbytes",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0061",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[7³ACG & ktnbytes] Seihantai na Kimi to Boku 🌺 正反対な君と僕 S2 [BDRip 1080p AV1 OPUS] (You and I Are Polar Opposites 2)",
+      "expected": {
+        "parsed": true,
+        "title": "Seihantai na Kimi to Boku 🌺 正反対な君と僕",
+        "year": null,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "7³ACG & ktnbytes",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0062",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[7³ACG] Ranma 1/2 🍁らんま½ (2024) S2 [BDRip 1080p x265 OPUS]",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1/2 🍁らんま½",
+        "year": 2024,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "7³ACG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0063",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[7³ACG] Ranma 1/2 🍥 らんま½ (2024) S1 [BDRip 1080p AV1 OPUS]",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1/2 🍥 らんま½",
+        "year": 2024,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "7³ACG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0064",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[7³ACG] Seihantai na Kimi to Boku 🌺 正反対な君と僕 S2 [BDRip 1080p x265 OPUS] (You and I Are Polar Opposites 2)",
+      "expected": {
+        "parsed": true,
+        "title": "Seihantai na Kimi to Boku 🌺 正反対な君と僕",
+        "year": null,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "7³ACG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0065",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ANi]  用【循環利息】強制收回借出的魔力 - 12 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+      "expected": {
+        "parsed": true,
+        "title": "強制收回借出的魔力",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ANi]  用[循環利息",
+        "languages": [
+          "Chinese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0066",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[ANi] Tanuki and Kitsune /  小狸貓和小狐狸 - 12 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+      "expected": {
+        "parsed": true,
+        "title": "Tanuki and Kitsune",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ANi",
+        "languages": [
+          "Chinese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0067",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ASW] Black Clover - 182 [1080p HEVC x265 10Bit][AAC]",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          182
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ASW",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0068",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ASW] Kashita Maryoku wa Revo Barai de Kyousei Choushuu - 12 [1080p HEVC x265 10Bit][AAC]",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa Revo Barai de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ASW",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0069",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ASW] Kyoufu Collector - 11 [1080p HEVC x265 10Bit][AAC]",
+      "expected": {
+        "parsed": true,
+        "title": "Kyoufu Collector",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ASW",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0070",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[AnoZu] Magic Repo Man: Dumped by My Party, I'll Cash In with a Cute Support Fairy to Become the Strongest! S01E12 1080p CR WEB-DL AAC 2.0 H.264 (Magic Repo Man) | Kashita Maryoku wa \"Revo Barai\" de Kyousei Choushuu",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man: Dumped by My Party, I'll Cash In with a Cute Support Fairy to Become the Strongest!",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "AnoZu",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0071",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Buzz-Subs] Black Clover (2017) S02E12 (1080p AMZN WEB-DL AAC H.264) [Eng-Subs].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": 2017,
+        "season": 2,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Buzz-Subs",
+        "languages": [
+          "English"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0072",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Buzz-Subs] Black Clover (2017) S02E12 (1080p Web-Encode AV1) [Eng-Subs].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": 2017,
+        "season": 2,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Buzz-Subs",
+        "languages": [
+          "English"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0073",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Chihiro] Kyouran Reijou Nia Liston Byoujaku Reijou ni Tensei shita Kamigoroshi no Bujin no Karei Naru Musouroku - 11 [1080p HEVC AAC][010C9063].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kyouran Reijou Nia Liston Byoujaku Reijou ni Tensei shita Kamigoroshi no Bujin no Karei Naru Musouroku",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Chihiro",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0074",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[DKB] Black Clover - S02E12 [900p][HEVC x265 10bit][Multi-Subs][weekly]",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DKB",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Unknown",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0075",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[DKB] Kashita Maryoku wa \"Revo Barai\" de Kyousei Choushuu - S01E12 [1080p][END][HEVC x265 10bit][Multi-Subs][weekly]",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa \"Revo Barai\" de Kyousei Choushuu",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DKB",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0076",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[DKB] Ranma ½ (2024) - S03E12 [1080p][END][HEVC x265 10bit][Dual-Audio][Multi-Subs][weekly]",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma ½",
+        "year": 2024,
+        "season": 3,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DKB",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0077",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Doomdos] - Magic Repo Man: Dumped by My Party, I'll Cash In With a Cute Support Fairy to Become the Strongest! - S01E12 [1080p BILIBILI INTERNATIONAL WEB-DL]",
+      "expected": {
+        "parsed": true,
+        "title": "- Magic Repo Man: Dumped by My Party, I'll Cash In With a Cute Support Fairy to Become the Strongest!",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Doomdos",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0078",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Doomdos] - Seitokai ni mo Ana wa Aru! - S01E08 [Uncensored] [Dub] [1080p OV WEB-DL] [Even the Student Council Has Its Holes!]",
+      "expected": {
+        "parsed": true,
+        "title": "- Seitokai ni mo Ana wa Aru!",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Doomdos",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0079",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Doomdos] - Seitokai ni mo Ana wa Aru! - S01E11 [Uncensored] [1080p OV WEB-DL] [Even the Student Council Has Its Holes!]",
+      "expected": {
+        "parsed": true,
+        "title": "- Seitokai ni mo Ana wa Aru!",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          11
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Doomdos",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0080",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Black Clover 2nd Season - 12 [1080p CR WEBRip HEVC AAC][MultiSub][C4A62C19].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover 2nd Season",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0081",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Erai-raws] Kashita Maryoku wa ~Revo Barai~ de Kyousei Choushuu - 12 [1080p CR WEB-DL AVC AAC][MultiSub][45DDEFC6]",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa ~Revo Barai~ de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0082",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Kashita Maryoku wa ~Revo Barai~ de Kyousei Choushuu - 12 [1080p CR WEBRip HEVC AAC][MultiSub][16C7377A]",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa ~Revo Barai~ de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0083",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Erai-raws] Kashita Maryoku wa ~Revo Barai~ de Kyousei Choushuu - 12 [720p CR WEB-DL AVC AAC][MultiSub][74908099]",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa ~Revo Barai~ de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0084",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Kyoufu Collector - 11 [1080p CR WEB-DL AVC AAC][MultiSub][A1A13294].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kyoufu Collector",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0085",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Kyoufu Collector - 11 [1080p CR WEBRip HEVC AAC][MultiSub][613538DE]",
+      "expected": {
+        "parsed": true,
+        "title": "Kyoufu Collector",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0086",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Kyoufu Collector - 11 [720p CR WEB-DL AVC AAC][MultiSub][28B93B62].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kyoufu Collector",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0087",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Magical Explorer - 01 [1080p CR WEB-DL AVC AAC][MultiSub][E4151A07].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Magical Explorer",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0088",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Erai-raws] Magical Explorer - 13 [1080p CR WEB-DL AVC AAC][MultiSub][A391856B].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Magical Explorer",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          13
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0089",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Erai-raws] Magical Explorer - 13 [1080p CR WEBRip HEVC AAC][MultiSub][E8798A00]",
+      "expected": {
+        "parsed": true,
+        "title": "Magical Explorer",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          13
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0090",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Magical Explorer - 13 [1080p CR WEBRip HEVC AAC][MultiSub][E8798A00].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Magical Explorer",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          13
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0091",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Erai-raws] Magical Explorer - 13 [720p CR WEB-DL AVC AAC][MultiSub][27AACEED].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Magical Explorer",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          13
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0092",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Marronnier Oukoku no Shichinin no Kishi - 11 [1080p AMZN WEB-DL AVC EAC3][MultiSub][8ACC83F1].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Marronnier Oukoku no Shichinin no Kishi",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0093",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Marronnier Oukoku no Shichinin no Kishi - 11 [720p AMZN WEB-DL AVC EAC3][MultiSub][2A4B0A66].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Marronnier Oukoku no Shichinin no Kishi",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0094",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Ranma 1/2 (2024) 3rd Season - 12 [1080p NF WEBRip HEVC AAC][MultiSub][A435687A]",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1/2",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0095",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Ranma 1_2 (2024) 3rd Season - 12 [1080p NF WEB-DL AVC AAC][MultiSub][99482E9B].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1 2",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0096",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Revo Barai - 12 [1080p CR WEB-DL AVC AAC][MultiSub][45DDEFC6].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Revo Barai",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0097",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Revo Barai - 12 [720p CR WEB-DL AVC AAC][MultiSub][74908099].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Revo Barai",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0098",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Romelia Senki - 12 [1080p CR WEBRip HEVC AAC][MultiSub][4D2C20EF].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Romelia Senki",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0099",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Shuiro no Kamen - 11 [1080p CR WEBRip HEVC AAC][MultiSub][4E0B448A].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Shuiro no Kamen",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0100",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Tensei shita Daiseijo wa Seijo de Aru Koto wo Hitakakusu - 13 [1080p CR WEBRip HEVC AAC][MultiSub][9E33896A].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Tensei shita Daiseijo wa Seijo de Aru Koto wo Hitakakusu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          13
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0101",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Vertex Force - 12 [1080p CR WEB-DL AVC AAC][MultiSub][0BEE79A4].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Vertex Force",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0102",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Vertex Force - 12 [720p CR WEB-DL AVC AAC][MultiSub][A894DEA2].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Vertex Force",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0103",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Erai-raws] Zombie Sagashitemasu - 11 [1080p CR WEBRip HEVC AAC][MultiSub][36BBAEE1].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Zombie Sagashitemasu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          11
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0104",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Gecko] Odekake Kozame - S01E97 (おでかけ子ザメ; Odekake Kozame 2nd Season) [YTB.WEB-DL 1080P AVC, Opus][D0DF4203]",
+      "expected": {
+        "parsed": true,
+        "title": "Odekake Kozame",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          97
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Gecko",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0105",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Judas] Kashita Maryoku wa \"Revo Barai\" de Kyousei Choushuu (Magic Repo Man: Dumped by My Party, I’ll Cash In With a Cute Support Fairy to Become the Strongest!) - S01E12 [1080p][HEVC x265 10bit][Multi-Subs] (Weekly)",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa \"Revo Barai\" de Kyousei Choushuu (Magic Repo Man: Dumped by My Party, I’ll Cash In With a Cute Support Fairy to Become the Strongest!)",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Judas",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0106",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Judas] Ranma 1_2 (2024) - S03E12 [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Weekly)",
+      "expected": {
+        "parsed": true,
+        "title": "Ranma 1 2",
+        "year": 2024,
+        "season": 3,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Judas",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0107",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[Judas] Seitokai ni mo Ana wa Aru! {Even the Student Council Has Its Holes) - S01E11 [1080p][HEVC x265 10bit][Multi-Subs] (Weekly)",
+      "expected": {
+        "parsed": true,
+        "title": "Seitokai ni mo Ana wa Aru! {Even the Student Council Has Its Holes)",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          11
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Judas",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0108",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[LoliHouse] 罗梅莉亚战记 / Romelia Senki - 12 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]",
+      "expected": {
+        "parsed": true,
+        "title": "Romelia Senki",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "LoliHouse",
+        "languages": [
+          "Chinese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0109",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[LoliHouse] 至高之力 / VERTEX FORCE - 12 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕][END]",
+      "expected": {
+        "parsed": true,
+        "title": "VERTEX FORCE",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "LoliHouse",
+        "languages": [
+          "Chinese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0110",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[LoliHouse] 转生后的大圣女，极力隐瞒圣女的身份 / 转生了的大圣女，拼死隐瞒自己身为圣女的身份 / Daiseijo - 13 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕][END]",
+      "expected": {
+        "parsed": true,
+        "title": "Daiseijo",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          13
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "LoliHouse",
+        "languages": [
+          "Chinese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0111",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Pokefans] Pocket Monsters (2023) 162 [RUS SUB, 1080p].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Pocket Monsters",
+        "year": 2023,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          162
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Pokefans",
+        "languages": [
+          "Russian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0112",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[Raze] Black Clover - 182 x265 10bit 1080p 143.8561fps.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          182
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Raze",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0113",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[SubsPlease] Black Clover - 182 (1080p) [BAB334E5].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Black Clover",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          182
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0114",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[SubsPlease] Kashita Maryoku wa Revo Barai de Kyousei Choushuu - 12 (1080p) [88025262].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa Revo Barai de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0115",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[SubsPlease] Kashita Maryoku wa Revo Barai de Kyousei Choushuu - 12 (480p) [C1D0FB27].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa Revo Barai de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "SDTV",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0116",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[SubsPlease] Kashita Maryoku wa Revo Barai de Kyousei Choushuu - 12 (720p) [09DCC05B].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kashita Maryoku wa Revo Barai de Kyousei Choushuu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0117",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ToonsHub] Even the Student Council Has Its Holes S01E08 1080p UNCENSORED ADN WEB-DL DUAL AAC2.0 H.264 (Seitokai ni mo Ana wa Aru!, Dual-Audio, Multi-Subs)",
+      "expected": {
+        "parsed": true,
+        "title": "Even the Student Council Has Its Holes",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          8
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0118",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ToonsHub] Even the Student Council Has Its Holes S01E11 1080p UNCENSORED OV WEB-DL AAC2.0 H.264 (Seitokai ni mo Ana wa Aru!, English-Sub)",
+      "expected": {
+        "parsed": true,
+        "title": "Even the Student Council Has Its Holes",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          11
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [
+          "English"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0119",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ToonsHub] Magic Repo Man S01 1080p CR WEB-DL AAC2.0 H.264 (Kashita Maryoku wa Revo Barai de Kyousei Choushuu, Multi-Subs) [Batch]",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0120",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ToonsHub] Magic Repo Man S01E12 1080p BILI WEB-DL AAC2.0 H.265 (Multi-Subs)",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0121",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "[ToonsHub] Magic Repo Man S01E12 1080p CR WEB-DL AAC2.0 H.264 (Kashita Maryoku wa Revo Barai de Kyousei Choushuu, Multi-Subs)",
+      "expected": {
+        "parsed": true,
+        "title": "Magic Repo Man",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0122",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[ToonsHub] Shou 3 Ashibe QQ Goma-chan S01E37 1080p AMZN WEB-DL DDP2.0 H.264",
+      "expected": {
+        "parsed": true,
+        "title": "Shou 3 Ashibe QQ Goma-chan",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          37
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0123",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[ToonsHub] Yuruyuru Zukan S01E12 1080p AMZN WEB-DL DDP2.0 H.264 (yuruyuru zukan: The Lo-fi creatures Guide)",
+      "expected": {
+        "parsed": true,
+        "title": "Yuruyuru Zukan",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0124",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[中台闽配] 孤独摇滚！ (Bocchi the Rock!) (Series + Movies) (Mainland + Taiwanese Mandarin + Hokkien Chinese Dub) (Matching Soft Subs) [国语][中文配音][台語][闽南语] (孤獨搖滾！) (Re: / Re:Re:)",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0125",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[台粤闽配] 白银之匙 (Silver Spoon) (Season 1-2) (Taiwanese Mandarin + Cantonese Chinese + Hokkien Dub) (Matching Soft Subs) [国语][中文配音][粵語][台語][闽南语] (銀之匙) (银之匙) (白銀之匙) (Gin no Saji)",
+      "expected": {
+        "parsed": true,
+        "title": "白银之匙 (Silver Spoon) (Season",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "台粤闽配",
+        "languages": [
+          "Chinese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Unknown",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0126",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "[台闽配] 异世界药局 (Isekai Yakkyoku) (Taiwanese Mandarin + Hokkien Chinese Dub) (Matching Soft Subs) [国语][中文配音][台語][闽南语] (異世界藥局) (Parallel World Pharmacy)",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0127",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "さよなら私のクズ旦那 第01-04巻 [Sayonara Watashi no Kuzudanna vol 01-04]",
+      "expected": {
+        "parsed": true,
+        "title": "さよなら私のクズ旦那 第01-04巻 [Sayonara Watashi no Kuzudanna vol",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Unknown",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0128",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "ウィーンで歌ってみて 第01-02巻 [Vien de utattemite vol 01-02]",
+      "expected": {
+        "parsed": true,
+        "title": "ウィーンで歌ってみて 第01-02巻 [Vien de utattemite vol",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1,
+          2
+        ],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Unknown",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0129",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "テレメンタリー2026「AIは人類を滅ぼすのか 〜開発者たちの警告〜」",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0130",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "ビストロボイス　声優のＤＥＥＰな世界「潘めぐみ×山寺宏一×若山詩音」",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0131",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "ブラタモリ東京・奥多摩▼なぜ東京のオアシスに？絶景！初日の出スポット",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0132",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "ヴィランの言い分　対決ＳＰ　イカｖｓ．タコ",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0133",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "探検ファクトリー　年末年始　和食の味わいを支える！削り節工場",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0134",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "新プロジェクトＸ～挑戦者たち～　日本初のセクハラ裁判",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0135",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "日本のチカラ「たね家族 〜青森在来種を守りたい〜」",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0136",
+      "media_kind": "anime",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "anime"
+      ],
+      "raw_title": "瑠東さんには敵いません！ 第01-03巻 [Rutosan Niwa Kanaimasen ! vol 01-03]",
+      "expected": {
+        "parsed": true,
+        "title": "瑠東さんには敵いません！ 第01-03巻 [Rutosan Niwa Kanaimasen ! vol",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1,
+          2,
+          3
+        ],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Unknown",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0137",
+      "media_kind": "series",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "series"
+      ],
+      "raw_title": "ＥＴＶ特集　Ｌａｓ　Ｖｅｇａｓ　Ｂｌｕｅ　　夢と幻想のアメリカ",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0138",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "hyphenated_numeric_title"
+      ],
+      "raw_title": "9-1-1.S07E01.1080p.WEB.H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "9-1-1",
+        "year": null,
+        "season": 7,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0139",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "dotted_acronym_title"
+      ],
+      "raw_title": "Agents.of.S.H.I.E.L.D.S07E13.1080p.WEB.H264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Agents of S H I E L D",
+        "year": null,
+        "season": 7,
+        "episodes": [
+          13
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0140",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "series_year_disambig"
+      ],
+      "raw_title": "Battlestar.Galactica.2003.S01E01.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Battlestar Galactica",
+        "year": 2003,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0141",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "season_pack"
+      ],
+      "raw_title": "Breaking.Bad.S01.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Breaking Bad",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0142",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "season_pack",
+        "remux"
+      ],
+      "raw_title": "Breaking.Bad.S01.COMPLETE.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-EPSiLON",
+      "expected": {
+        "parsed": true,
+        "title": "Breaking Bad",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EPSiLON",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p Remux",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0143",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "single_episode",
+        "bluray_1080p"
+      ],
+      "raw_title": "Breaking.Bad.S01E01.1080p.BluRay.x264-ROVERS",
+      "expected": {
+        "parsed": true,
+        "title": "Breaking Bad",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ROVERS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0144",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "series_year_disambig"
+      ],
+      "raw_title": "Doctor.Who.2005.S01E01.1080p.BluRay.x264-SHORTBREHD",
+      "expected": {
+        "parsed": true,
+        "title": "Doctor Who",
+        "year": 2005,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SHORTBREHD",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0145",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "series_year_disambig",
+        "parenthesized_year"
+      ],
+      "raw_title": "Fallout (2024) S01E01 2160p AMZN WEB-DL DDP5.1 Atmos H.265-FLUX",
+      "expected": {
+        "parsed": true,
+        "title": "Fallout",
+        "year": 2024,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0146",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_season_pack",
+        "remux_1080p"
+      ],
+      "raw_title": "Frieren.Beyond.Journeys.End.S01.1080p.BluRay.REMUX.AVC.FLAC.2.0-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Frieren Beyond Journeys End",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p Remux",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0147",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_scene_multi"
+      ],
+      "raw_title": "Frieren.Beyond.Journeys.End.S01E01E02.1080p.WEB-DL.DDP2.0.H.264-VARYG",
+      "expected": {
+        "parsed": true,
+        "title": "Frieren Beyond Journeys End",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1,
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "VARYG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0148",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "season_pack",
+        "remux_2160p",
+        "hdr_dv"
+      ],
+      "raw_title": "Game.of.Thrones.S01.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-FraMeSToR",
+      "expected": {
+        "parsed": true,
+        "title": "Game of Thrones",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FraMeSToR",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-2160p Remux",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0149",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "daily_show_dashed"
+      ],
+      "raw_title": "Late.Night.2024-11-03.720p.HDTV.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Late Night",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "tv",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-720p",
+        "is_daily": true,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0150",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "x_notation",
+        "multi_episode_range"
+      ],
+      "raw_title": "Lost.1x01-02.720p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Lost",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1,
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0151",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "x_notation",
+        "single_episode"
+      ],
+      "raw_title": "Lost.1x01.720p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Lost",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0152",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "abbreviation_title"
+      ],
+      "raw_title": "Mr.Robot.S04E13.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Mr Robot",
+        "year": null,
+        "season": 4,
+        "episodes": [
+          13
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0153",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "remux_1080p"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.Bluray.Remux.AVC.DTS-HD.MA.5.1-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p Remux",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0154",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "standard"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.1080p.WEB-DL.H264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0155",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "uhd_webdl"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.2160p.WEB-DL.DDP5.1.H.265-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0156",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "res_480p"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Show.S01E01.480p.HDTV.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "SDTV",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0157",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "single_episode",
+        "uhd_webdl",
+        "hdr_dv"
+      ],
+      "raw_title": "Severance.S02E05.2160p.ATVP.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX",
+      "expected": {
+        "parsed": true,
+        "title": "Severance",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0158",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "series_year_disambig"
+      ],
+      "raw_title": "Shogun.2024.S01E01.1080p.DSNP.WEB-DL.DDP5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Shogun",
+        "year": 2024,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0159",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "special_season"
+      ],
+      "raw_title": "Some.Show.S00E01.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 0,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0160",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "special_episode"
+      ],
+      "raw_title": "Some.Show.S01E00.1080p.WEB-DL.DDP5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          0
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0161",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "remux_1080p"
+      ],
+      "raw_title": "Some.Show.S01E01.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-EPSiLON",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EPSiLON",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p Remux",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0162",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "group_dashed"
+      ],
+      "raw_title": "Some.Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-D-Z0N3",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "D-Z0N3",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0163",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "no_release_group"
+      ],
+      "raw_title": "Some.Show.S01E01.1080p.WEB-DL.H264",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0164",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "web_source"
+      ],
+      "raw_title": "Some.Show.S01E01.1080p.WEB.H264-CAKES",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CAKES",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0165",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "webrip"
+      ],
+      "raw_title": "Some.Show.S01E01.1080p.WEBRip.x265-MeGusta",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MeGusta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0166",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "remux_2160p"
+      ],
+      "raw_title": "Some.Show.S01E01.2160p.BluRay.Remux.HDR.TrueHD.7.1.Atmos-FraMeSToR",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FraMeSToR",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-2160p Remux",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0167",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_french"
+      ],
+      "raw_title": "Some.Show.S01E01.FRENCH.1080p.WEB-DL.H264-FW",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FW",
+        "languages": [
+          "French"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0168",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_german"
+      ],
+      "raw_title": "Some.Show.S01E01.GERMAN.1080p.WEB-DL.H264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "German"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0169",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_multi"
+      ],
+      "raw_title": "Some.Show.S01E01.MULTI.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0170",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "cf_vostfr"
+      ],
+      "raw_title": "Some.Show.S01E01.VOSTFR.1080p.WEB-DL.H264-FW",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FW",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0171",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "raw_hd"
+      ],
+      "raw_title": "Some.Show.S01E04.1080i.HDTV.MPEG2-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Raw-HD",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0172",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_real_proper"
+      ],
+      "raw_title": "Some.Show.S01E04.1080p.BluRay.REAL.PROPER.x264-DEMAND",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": true,
+          "repack": false,
+          "real": 1
+        },
+        "release_group": "DEMAND",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0173",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_proper"
+      ],
+      "raw_title": "Some.Show.S01E04.1080p.HDTV.PROPER.x264-DIMENSION",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": true,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DIMENSION",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0174",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_repack"
+      ],
+      "raw_title": "Some.Show.S01E04.1080p.WEB-DL.REPACK.DDP5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0175",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_repack2"
+      ],
+      "raw_title": "Some.Show.S01E04.1080p.WEB-DL.REPACK2.DDP5.1.H.264-FLUX",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0176",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "source_only_bluray"
+      ],
+      "raw_title": "Some.Show.S01E04.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0177",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "source_only_dvd"
+      ],
+      "raw_title": "Some.Show.S01E04.DVDRip.XviD-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "dvd",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "DVD",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0178",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "source_only_hdtv"
+      ],
+      "raw_title": "Some.Show.S01E04.HDTV.x264-LOL",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "LOL",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "SDTV",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0179",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "source_only_webdl"
+      ],
+      "raw_title": "Some.Show.S01E04.WEB-DL.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-480p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0180",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "source_only_webrip"
+      ],
+      "raw_title": "Some.Show.S01E04.WEBRip.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Some Show",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          4
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-480p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0181",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "partial_season"
+      ],
+      "raw_title": "Stranger.Things.S04.Part.1.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Stranger Things",
+        "year": null,
+        "season": 4,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0182",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "numeric_title"
+      ],
+      "raw_title": "The.100.S07E16.1080p.WEB-DL.DD5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "The 100",
+        "year": null,
+        "season": 7,
+        "episodes": [
+          16
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0183",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "multi_episode_range"
+      ],
+      "raw_title": "The.Bear.S03E01-02.720p.WEBRip.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "The Bear",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          1,
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0184",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "multi_episode_range"
+      ],
+      "raw_title": "The.Bear.S03E01-E03.1080p.WEB-DL.DDP5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "The Bear",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          1,
+          2,
+          3
+        ],
+        "absolute_episodes": [],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0185",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "multi_episode"
+      ],
+      "raw_title": "The.Bear.S03E01E02.1080p.HULU.WEB-DL.DDP5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "The Bear",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          1,
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0186",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "multi_episode"
+      ],
+      "raw_title": "The.Bear.S03E01E02E03.1080p.WEB-DL.DDP5.1.H.264-FLUX",
+      "expected": {
+        "parsed": true,
+        "title": "The Bear",
+        "year": null,
+        "season": 3,
+        "episodes": [
+          1,
+          2,
+          3
+        ],
+        "absolute_episodes": [],
+        "release_type": "multi_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0187",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "daily_show"
+      ],
+      "raw_title": "The.Daily.Show.2024.05.14.1080p.WEB.H264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "The Daily Show",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": true,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0188",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "series_year_disambig",
+        "hdtv_720p"
+      ],
+      "raw_title": "The.Flash.2014.S01E05.720p.HDTV.x264-DIMENSION",
+      "expected": {
+        "parsed": true,
+        "title": "The Flash",
+        "year": 2014,
+        "season": 1,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DIMENSION",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0189",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "season_pack_word"
+      ],
+      "raw_title": "The.Wire.Season.02.Complete.720p.WEB-DL.DD5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "The Wire",
+        "year": null,
+        "season": 2,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0190",
+      "media_kind": "series",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "season_pack_word"
+      ],
+      "raw_title": "The.Wire.Season.1.1080p.BluRay.x265-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "The Wire",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0191",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_bluray",
+        "anime_pack"
+      ],
+      "raw_title": "[ Beatrice-Raws ] Fullmetal Alchemist Brotherhood [BDRip 1920x1080 x264 FLAC]",
+      "expected": {
+        "parsed": false,
+        "title": "",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "unknown",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": null,
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0192",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "x265"
+      ],
+      "raw_title": "[ASW] Oshi no Ko - 01 [1080p HEVC x265 10Bit][AAC].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Oshi no Ko",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ASW",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0193",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_semicolon_title",
+        "anime_bluray"
+      ],
+      "raw_title": "[Commie] Steins;Gate - 01 [BD 720p AAC] [DEADBEEF].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Steins;Gate",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Commie",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0194",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_absolute"
+      ],
+      "raw_title": "[EMBER] Attack on Titan - 87 [1080p] [HEVC].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Attack on Titan",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          87
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EMBER",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0195",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_numeric_title"
+      ],
+      "raw_title": "[Erai-raws] 86 - Eighty Six - 01 [1080p][Multiple Subtitle].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "86 - Eighty Six",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0196",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "anime_absolute"
+      ],
+      "raw_title": "[Erai-raws] Dungeon Meshi - 01 [1080p][CR][WEB-DL][Multiple Subtitle].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Dungeon Meshi",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0197",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_absolute"
+      ],
+      "raw_title": "[Erai-raws] Dungeon Meshi - 12 [720p][Multiple Subtitle].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Dungeon Meshi",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          12
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Erai-raws",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0198",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_dashed_title",
+        "anime_bluray"
+      ],
+      "raw_title": "[GJM] Kaguya-sama - Love is War - 01 [1080p][BluRay].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Kaguya-sama - Love is War",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GJM",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0199",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "cf_bilibili"
+      ],
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E01 (1080p BILIBILI WEB-DL H.264).mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Anime",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Group",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0200",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "cf_japanese_sub"
+      ],
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Anime",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          2
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Group",
+        "languages": [
+          "Japanese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0201",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "cf_vostfr"
+      ],
+      "raw_title": "[Group] Nonexistent Synthetic Anime - S01E03 [1080p WEB-DL] VOSTFR.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Anime",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          3
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Group",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0202",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_x_in_title"
+      ],
+      "raw_title": "[HorribleSubs] Hunter x Hunter - 148 [1080p].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Hunter x Hunter",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          148
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "HorribleSubs",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0203",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_seasonal"
+      ],
+      "raw_title": "[Judas] Jujutsu Kaisen - S02E05 [1080p][HEVC x265 10bit][Multi-Subs].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Jujutsu Kaisen",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          5
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Judas",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0204",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_batch",
+        "anime_res_only"
+      ],
+      "raw_title": "[Judas] Vinland Saga - S01 (01-24) [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs]",
+      "expected": {
+        "parsed": true,
+        "title": "Vinland Saga",
+        "year": null,
+        "season": 1,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "season_pack",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Judas",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0205",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_batch",
+        "anime_bluray"
+      ],
+      "raw_title": "[MTBB] Mob Psycho 100 - 01-12 (BD 1080p) [Batch]",
+      "expected": {
+        "parsed": true,
+        "title": "Mob Psycho",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          12
+        ],
+        "absolute_episodes": [
+          100
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "MTBB",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0206",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_bluray",
+        "anime_absolute"
+      ],
+      "raw_title": "[ReinForce] Cowboy Bebop - 01 (BDRip 1920x1080 x264 FLAC).mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Cowboy Bebop",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ReinForce",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0207",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "cf_japanese_sub"
+      ],
+      "raw_title": "[SubsPlease] Nonexistent Synthetic Anime - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Anime",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [
+          "Japanese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0208",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_4digit_abs"
+      ],
+      "raw_title": "[SubsPlease] One Piece - 1122 (1080p) [99887766].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "One Piece",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1122
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0209",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "res_480p"
+      ],
+      "raw_title": "[SubsPlease] One Piece - 1122 (480p) [99887766].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "One Piece",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1122
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "SDTV",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0210",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "res_720p"
+      ],
+      "raw_title": "[SubsPlease] One Piece - 1122 (720p) [99887766].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "One Piece",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1122
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-720p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0211",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_absolute"
+      ],
+      "raw_title": "[SubsPlease] Re Zero kara Hajimeru Isekai Seikatsu - 50 (1080p) [CAFEBABE].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Re Zero kara Hajimeru Isekai Seikatsu",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          50
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0212",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_absolute"
+      ],
+      "raw_title": "[SubsPlease] Sousou no Frieren - 01 (1080p) [F02B9CEE].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Sousou no Frieren",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0213",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_v2"
+      ],
+      "raw_title": "[SubsPlease] Sousou no Frieren - 01v2 (1080p) [12345678].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Sousou no Frieren",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          1
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": true,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0214",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_res_only",
+        "anime_absolute"
+      ],
+      "raw_title": "[SubsPlease] Sousou no Frieren - 28 (1080p) [ABCDEF12].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Sousou no Frieren",
+        "year": null,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [
+          28
+        ],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SubsPlease",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": true
+      }
+    },
+    {
+      "id": "sonarr-0215",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "cf_bilibili"
+      ],
+      "raw_title": "[ToonsHub] Dandadan S01E01 1080p BILI WEB-DL AAC2.0 H.264.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Dandadan",
+        "year": null,
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0216",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "anime_seasonal"
+      ],
+      "raw_title": "[ToonsHub] Solo Leveling S02E01 1080p CR WEB-DL AAC2.0 H.264.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Solo Leveling",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "ToonsHub",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "sonarr-0217",
+      "media_kind": "anime",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "anime_webdl",
+        "anime_seasonal"
+      ],
+      "raw_title": "[VARYG] Solo Leveling - S02E01 (1080p CR WEB-DL AAC 2.0 H.264) [11223344].mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Solo Leveling",
+        "year": null,
+        "season": 2,
+        "episodes": [
+          1
+        ],
+        "absolute_episodes": [],
+        "release_type": "single_episode",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "VARYG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    }
+  ]
+}
