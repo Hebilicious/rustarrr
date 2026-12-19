@@ -1,0 +1,6665 @@
+{
+  "provenance": {
+    "oracle_app": "radarr",
+    "oracle_version": "7.0.3.10918",
+    "prowlarr_version": "3.1.0.5799",
+    "collected_date": "2026-12-19",
+    "total_cases": 205,
+    "live_feed_cases": 140,
+    "synthetic_cases": 65
+  },
+  "cases": [
+    {
+      "id": "radarr-0001",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Actor Martinez (2016) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Actor Martinez",
+        "year": 2016,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0002",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Actor Martinez (2016) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Actor Martinez",
+        "year": 2016,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0003",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "After the Silence (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "After the Silence",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0004",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "After the Silence (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "After the Silence",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0005",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Avengers.Doomsday.2026.1080p.CAM.EN-OnlyFlix",
+      "expected": {
+        "parsed": true,
+        "title": "Avengers Doomsday",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "cam",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "OnlyFlix",
+        "languages": [
+          "English"
+        ],
+        "edition": null,
+        "oracle_quality_name": "CAM",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0006",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Backrooms (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Backrooms",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0007",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Barbara (2017) 1080p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Barbara",
+        "year": 2017,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0008",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Barbara (2017) 720p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Barbara",
+        "year": 2017,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0009",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Batman.Knightfall.Part.2.Knightquest.2026.1080p.Bluray.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Batman Knightfall Part 2 Knightquest",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0010",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Brad Pitt Breaking Hollywood (2021) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Brad Pitt Breaking Hollywood",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0011",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Brad Pitt Breaking Hollywood (2021) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Brad Pitt Breaking Hollywood",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0012",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Buddy.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Buddy",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0013",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Cinco Tonos De Verdad (2025) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Cinco Tonos De Verdad",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0014",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Cinco Tonos De Verdad (2025) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Cinco Tonos De Verdad",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0015",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Clayface.2026.1080p.REPACK.WEB-DL.AAC5.1.H.264-DUDU",
+      "expected": {
+        "parsed": true,
+        "title": "Clayface",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "DUDU",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0016",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Clayface.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Clayface",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0017",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Coward (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Coward",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0018",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Coward (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Coward",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0019",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Coyote.vs.Acme.2026.1080p.DCPRIP.HEVC.x265.RMTeam",
+      "expected": {
+        "parsed": true,
+        "title": "Coyote vs Acme",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0020",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Disclosure Day (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Disclosure Day",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0021",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune (2021) [1080p] [WEBRip]",
+      "expected": {
+        "parsed": true,
+        "title": "Dune",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "WEBRip",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0022",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune 2021 1080p BluRay x265",
+      "expected": {
+        "parsed": true,
+        "title": "Dune",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0023",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune Part Two (2024) [1080p] [BluRay]",
+      "expected": {
+        "parsed": true,
+        "title": "Dune Part Two",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "BluRay",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0024",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune Part Two (2024) [1080p] [WEBRip] 88",
+      "expected": {
+        "parsed": true,
+        "title": "Dune Part Two",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0025",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune.2021.2160p.HMAX.WEB-DL.DDP5.1.Atmos.HDR.HEVC-EVO[TGx]",
+      "expected": {
+        "parsed": true,
+        "title": "Dune",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EVO",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0026",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune.Part.Two.2024.1080p.WEBRip.1600MB.DD2.0.x264-GalaxyRG",
+      "expected": {
+        "parsed": true,
+        "title": "Dune Part Two",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GalaxyRG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0027",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX[T",
+      "expected": {
+        "parsed": true,
+        "title": "Dune Part Two",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0028",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ebenezer.2026.HC.1080p.WEB-DL.AAC5.1.H.264-DUDU",
+      "expected": {
+        "parsed": true,
+        "title": "Ebenezer",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DUDU",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0029",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "F*ck de Familie (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Fck de Familie",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0030",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "F*ck de Familie (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Fck de Familie",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0031",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Felicidades (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Felicidades",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0032",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Felicidades (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Felicidades",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0033",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Gone to Ground (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Gone to Ground",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0034",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Gone to Ground (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Gone to Ground",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0035",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Harry Potter and the Goblet of Fire (2005) 4320p HDR Ai 7.1 Multi+Rifftrax -Mesc",
+      "expected": {
+        "parsed": true,
+        "title": "Harry Potter and the Goblet of Fire",
+        "year": 2005,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "unknown",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Mesc",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Unknown",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0036",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Heart of the Beast (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Heart of the Beast",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0037",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Heart of the Beast 2026 1080p WEB-DL HEVC x265 5.1 BONE",
+      "expected": {
+        "parsed": true,
+        "title": "Heart of the Beast",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0038",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Hitler How Germany Lost Itself (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Hitler How",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0039",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Hitler How Germany Lost Itself (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Hitler How",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0040",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Home Alone (1990) 1080p BrRip x264 -YIFY",
+      "expected": {
+        "parsed": true,
+        "title": "Home Alone",
+        "year": 1990,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YIFY",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0041",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Home Alone 2 Lost in New York (1992) 1080p BrRip x264 -YIFY",
+      "expected": {
+        "parsed": true,
+        "title": "Home Alone 2 Lost in New York",
+        "year": 1992,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YIFY",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0042",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Hope.2026.1080p.WEBRip.Korean.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Hope",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [
+          "Korean"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0043",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "How.to.Rob.a.Bank.2026.1080p.WEBRip.AAC5.1.10bits.x265-Rapta",
+      "expected": {
+        "parsed": true,
+        "title": "How to Rob a Bank",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Rapta",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0044",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "I.Play.Rocky.2026.2160p.iT.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-BYNDR",
+      "expected": {
+        "parsed": true,
+        "title": "I. Play Rocky",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "BYNDR",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0045",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Il Signore degli Anelli - Il ritorno del re (2003) 1080p AV1 EAC3 ITA ENG SUB IT",
+      "expected": {
+        "parsed": true,
+        "title": "Il Signore degli Anelli - Il ritorno del re",
+        "year": 2003,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0046",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Il Signore degli Anelli - La Compagnia dell'Anello (2001) 1080p AV1 EAC3 ITA ENG",
+      "expected": {
+        "parsed": true,
+        "title": "Il Signore degli Anelli - La Compagnia dell'Anello",
+        "year": 2001,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0047",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Il Signore degli Anelli - Le due torri (2002) 1080p AV1 EAC3 ITA ENG SUB ITA ENG",
+      "expected": {
+        "parsed": true,
+        "title": "Il Signore degli Anelli - Le due torri",
+        "year": 2002,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0048",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Il ministero dell&rsquo;amore (2026) 1080p AV1 EAC3 ITA SUB ITA ENG GER SPA FRE -Lull",
+      "expected": {
+        "parsed": true,
+        "title": "Il ministero dell&rsquo;amore",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "Lull",
+        "languages": [
+          "English",
+          "French",
+          "German",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0049",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Itch! (2024) 1080p WEBRip 10Bit x265 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Itch!",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0050",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Itch! (2024) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Itch!",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0051",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Itch! (2024) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Itch!",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0052",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Kashpirovsky. Under the Spell (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Kashpirovsky  Under the Spell",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0053",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Kashpirovsky. Under the Spell (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Kashpirovsky  Under the Spell",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0054",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Kill Kill Faster Faster (2008) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Kill Kill Faster Faster",
+        "year": 2008,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0055",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Kill Kill Faster Faster (2008) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Kill Kill Faster Faster",
+        "year": 2008,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0056",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Killing Castro (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Killing Castro",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0057",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Killing Castro (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Killing Castro",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0058",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Killing Time 2026 1080p Korean WEB-DL HEVC x265 BONE",
+      "expected": {
+        "parsed": true,
+        "title": "Killing Time",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "Korean"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0059",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Kung Fu (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Kung Fu",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0060",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Kung Fu (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Kung Fu",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0061",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "La gradiva (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "La gradiva",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0062",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "La gradiva (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "La gradiva",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0063",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Liebestraum (1991) 1080p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Liebestraum",
+        "year": 1991,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0064",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Liebestraum (1991) 720p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Liebestraum",
+        "year": 1991,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0065",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Lo Hobbit La battaglia delle cinque armate (2014) 1080p AV1 EAC3 ITA ENG SUB ITA",
+      "expected": {
+        "parsed": true,
+        "title": "Lo Hobbit La battaglia delle cinque armate",
+        "year": 2014,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0066",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Lo Hobbit La desolazione di Smaug (2013) 1080p AV1 EAC3 ITA ENG SUB ITA ENG - Lu",
+      "expected": {
+        "parsed": true,
+        "title": "Lo Hobbit La desolazione di Smaug",
+        "year": 2013,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0067",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Lo Hobbit Un viaggio inaspettato (2012) 1080p AV1 EAC3 ITA ENG SUB ITA ENG - Lul",
+      "expected": {
+        "parsed": true,
+        "title": "Lo Hobbit Un viaggio inaspettato",
+        "year": 2012,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0068",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Love Scam Aur Dhokha The Sukesh Chandrashekhar Story (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Love Scam Aur Dhokha The Sukesh Chandrashekhar Story",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0069",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Love Scam Aur Dhokha The Sukesh Chandrashekhar Story (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Love Scam Aur Dhokha The Sukesh Chandrashekhar Story",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0070",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Lower than A Penny (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Lower than A Penny",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0071",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Lower than A Penny (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Lower than A Penny",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0072",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Magick Mtn. (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Magick Mtn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0073",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Magick Mtn. (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Magick Mtn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0074",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Mutiny (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Mutiny",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0075",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "NAZA (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "NAZA",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0076",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "No Evidence of Man (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "No Evidence of Man",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0077",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "No Evidence of Man (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "No Evidence of Man",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0078",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "No quiero volver a casa (2000) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "No quiero volver a casa",
+        "year": 2000,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0079",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "No quiero volver a casa (2000) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "No quiero volver a casa",
+        "year": 2000,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0080",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Obsession.2026.1080p.AMZN.WEB-DL.DDP5.1.H264.MP4-BTM",
+      "expected": {
+        "parsed": true,
+        "title": "Obsession",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "BTM",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0081",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "One Battle After Another (2025) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "One Battle After Another",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0082",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Other Mommy (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Other Mommy",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0083",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Otiti (2022) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Otiti",
+        "year": 2022,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0084",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Otiti (2022) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Otiti",
+        "year": 2022,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0085",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ozzy & Black Sabbath Back to the Beginning (2026) 1080p BRRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Ozzy & Black Sabbath Back to the Beginning",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0086",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ozzy & Black Sabbath Back to the Beginning (2026) 720p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Ozzy & Black Sabbath Back to the Beginning",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0087",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Paper Tiger (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Paper Tiger",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0088",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Primetime.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Primetime",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0089",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Project Hail Mary (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Project Hail Mary",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0090",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Pure Scum (2025) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Pure Scum",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0091",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Pure Scum (2025) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Pure Scum",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0092",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ray Gunn (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Ray Gunn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0093",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ray Gunn (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Ray Gunn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0094",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ray Gunn (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Ray Gunn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0095",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ray.Gunn.2026.1080p.ITA-ENG.MULTI.WEBRip.x265.AAC-V3SP4EV3R.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Ray Gunn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "V3SP4EV3R",
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0096",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Ray.Gunn.2026.2160p.HDR.ITA-ENG.MULTI.WEBRip.x265.AAC-V3SP4EV3R.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Ray Gunn",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "V3SP4EV3R",
+        "languages": [
+          "English",
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0097",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Resident Evil 2026 REPACK 1080p AMZN WEB-DL DDP5 1 Atmos H 264-Kitsune",
+      "expected": {
+        "parsed": true,
+        "title": "Resident Evil",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "Kitsune",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0098",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Resident.Evil.2026.1080p.MA.WEB-DLRip.x264-FULCRUM_EniaHD",
+      "expected": {
+        "parsed": true,
+        "title": "Resident Evil",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FULCRUM",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0099",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Runner (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Runner",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0100",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Sade (2000) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Sade",
+        "year": 2000,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0101",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Sade (2000) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Sade",
+        "year": 2000,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0102",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Samakdo 2026 1080p Korean WEB-DL HEVC x265 BONE",
+      "expected": {
+        "parsed": true,
+        "title": "Samakdo",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [
+          "Korean"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0103",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Savage (2011) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Savage",
+        "year": 2011,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0104",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Savage (2011) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Savage",
+        "year": 2011,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0105",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Spades (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Spades",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0106",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Spades (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Spades",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0107",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Spider-Man Brand New Day (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Spider-Man Brand New Day",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0108",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Spider-Man.Brand.New.Day.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Spider-Man Brand New Day",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0109",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Spider-Man: Brand New Day 2026.1080p.HQ Pre.Multi.AAC 2.0.x264",
+      "expected": {
+        "parsed": true,
+        "title": "Spider-Man: Brand New Day",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0110",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Cat in the Hat (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Cat in the Hat",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0111",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Cat in the Hat (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Cat in the Hat",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0112",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Cat in the Hat (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "The Cat in the Hat",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0113",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Christmas App (2026) 1080p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Christmas App",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0114",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Christmas App (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Christmas App",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0115",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Hunger Games (2012) 1080p BrRip x264 - 2GB -YIFY",
+      "expected": {
+        "parsed": true,
+        "title": "The Hunger Games",
+        "year": 2012,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YIFY",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0116",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Hunger Games: Catching Fire (2013) 1080p BrRip x264 -YIFY",
+      "expected": {
+        "parsed": true,
+        "title": "The Hunger Games: Catching Fire",
+        "year": 2013,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YIFY",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0117",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Invite (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "The Invite",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0118",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Magic Carpet (1951) 720p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Magic Carpet",
+        "year": 1951,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0119",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Mandalorian and Grogu (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "The Mandalorian and Grogu",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0120",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Obsessed (2019) 1080p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Obsessed",
+        "year": 2019,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0121",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Obsessed (2019) 720p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "The Obsessed",
+        "year": 2019,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0122",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Odyssey (2026) [1080p] [BluRay] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "The Odyssey",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0123",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Odyssey (2026) [1080p] [BluRay] [x265] [10bit] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "The Odyssey",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0124",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Odyssey 2026 1080p BluRay HEVC x265 5.1 BONE",
+      "expected": {
+        "parsed": true,
+        "title": "The Odyssey",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0125",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The Odyssey 2026 2160p UHD BDRip HEVC 10bit HDR DTS-HD.MA.5.1 MUSHR00M",
+      "expected": {
+        "parsed": true,
+        "title": "The Odyssey",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0126",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "The.Odyssey.2026.1080p.TELESYNC.HEVC.AAC2.0-SPLiCE",
+      "expected": {
+        "parsed": true,
+        "title": "The Odyssey",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "telesync",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SPLiCE",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "TELESYNC",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0127",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Toy Story 5 (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Toy Story 5",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0128",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Udta Teer (2026) 1080p WEBRip 5.1 10Bit x265 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Udta Teer",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0129",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Udta Teer (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Udta Teer",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0130",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Udta Teer (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Udta Teer",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0131",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "When the world stands still (2026) 1080p WEBRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "When the world stands still",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0132",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "When the world stands still (2026) 720p WEBRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "When the world stands still",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0133",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Wicker.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "Wicker",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0134",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Wildwood (2026) [1080p] [WEBRip] [5.1]",
+      "expected": {
+        "parsed": true,
+        "title": "Wildwood",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0135",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Wildwood 2026 2160p iT WEB-DL DDP5.1 Atmos DV HDR H265-BYNDR",
+      "expected": {
+        "parsed": true,
+        "title": "Wildwood",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "BYNDR",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0136",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Wind Breaker (2025) 1080p BRRip 5.1 x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Wind Breaker",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0137",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "Wind Breaker (2025) 720p BRRip x264 -YTS",
+      "expected": {
+        "parsed": true,
+        "title": "Wind Breaker",
+        "year": 2025,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0138",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "You.Can.See.Everything.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "expected": {
+        "parsed": true,
+        "title": "You Can See Everything",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NeoNoir",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0139",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "You.Can.See.Everything.2026.2160p.AMZN.WEB-DL.DV.HDR10+.DDP5.1.Atmos.H265.MP4-BTM",
+      "expected": {
+        "parsed": true,
+        "title": "You Can See Everything",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "BTM",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0140",
+      "media_kind": "movie",
+      "origin": "live_feed",
+      "tags": [
+        "live_feed",
+        "movie"
+      ],
+      "raw_title": "You.Can.See.Everything.2026.REPACK2.1080p.AMZN.WEB-DL.DDP5.1.Atmos.H.264-CHORTLE",
+      "expected": {
+        "parsed": true,
+        "title": "You Can See Everything",
+        "year": 2026,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "CHORTLE",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0141",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "numeric_title",
+        "year_in_title"
+      ],
+      "raw_title": "1917.2019.1080p.BluRay.x264.DTS-HD.MA.7.1-FGT",
+      "expected": {
+        "parsed": true,
+        "title": "1917",
+        "year": 2019,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FGT",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0142",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "year_in_title",
+        "uhd_bluray"
+      ],
+      "raw_title": "2001.A.Space.Odyssey.1968.2160p.UHD.BluRay.x265.HDR-TERMINAL",
+      "expected": {
+        "parsed": true,
+        "title": "2001 A Space Odyssey",
+        "year": 1968,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "TERMINAL",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0143",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "numeric_title",
+        "bluray_1080p"
+      ],
+      "raw_title": "300.2006.1080p.BluRay.x264-DON",
+      "expected": {
+        "parsed": true,
+        "title": "300",
+        "year": 2006,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DON",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0144",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_dual"
+      ],
+      "raw_title": "Akira.1988.1080p.BluRay.DUAL.AUDIO.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Akira",
+        "year": 1988,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0145",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_theatrical"
+      ],
+      "raw_title": "Alien.1979.Theatrical.Cut.2160p.UHD.BluRay.x265-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Alien",
+        "year": 1979,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": "Theatrical Cut",
+        "oracle_quality_name": "Bluray-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0146",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_french",
+        "cf_language"
+      ],
+      "raw_title": "Amelie.2001.FRENCH.1080p.BluRay.x264-LOST",
+      "expected": {
+        "parsed": true,
+        "title": "Amelie",
+        "year": 2001,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "LOST",
+        "languages": [
+          "French"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0147",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "cf_vostfr"
+      ],
+      "raw_title": "Anatomy.of.a.Fall.2023.VOSTFR.1080p.WEB-DL.DDP5.1.H.264-FW",
+      "expected": {
+        "parsed": true,
+        "title": "Anatomy of a Fall",
+        "year": 2023,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FW",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0148",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_danish"
+      ],
+      "raw_title": "Another.Round.2020.DANISH.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Another Round",
+        "year": 2020,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Danish"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0149",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_final_cut",
+        "remux",
+        "hdr_dv"
+      ],
+      "raw_title": "Apocalypse.Now.1979.Final.Cut.2160p.UHD.BluRay.REMUX.HDR.DV.TrueHD.7.1.Atmos-EPSiLON",
+      "expected": {
+        "parsed": true,
+        "title": "Apocalypse Now",
+        "year": 1979,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EPSiLON",
+        "languages": [],
+        "edition": "Final Cut",
+        "oracle_quality_name": "Remux-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0150",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_repack2"
+      ],
+      "raw_title": "Arrival.2016.1080p.WEB-DL.REPACK2.DDP5.1.H.264-FLUX",
+      "expected": {
+        "parsed": true,
+        "title": "Arrival",
+        "year": 2016,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0151",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_extended"
+      ],
+      "raw_title": "Avatar.2009.Collectors.Extended.Edition.1080p.BluRay.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Avatar",
+        "year": 2009,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": "Collectors Extended",
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0152",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_thai"
+      ],
+      "raw_title": "Bad.Genius.2017.THAI.1080p.WEB-DL.DD5.1.H.264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Bad Genius",
+        "year": 2017,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Thai"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0153",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_directors_cut",
+        "bluray_1080p"
+      ],
+      "raw_title": "Blade.Runner.1982.Directors.Cut.1080p.BluRay.x264-SPARKS",
+      "expected": {
+        "parsed": true,
+        "title": "Blade Runner",
+        "year": 1982,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SPARKS",
+        "languages": [],
+        "edition": "Directors Cut",
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0154",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "year_in_title",
+        "remux"
+      ],
+      "raw_title": "Blade.Runner.2049.2017.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT",
+      "expected": {
+        "parsed": true,
+        "title": "Blade Runner 2049",
+        "year": 2017,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FGT",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Remux-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0155",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_italian"
+      ],
+      "raw_title": "Cinema.Paradiso.1988.ITALIAN.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Cinema Paradiso",
+        "year": 1988,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Italian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0156",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_unrated"
+      ],
+      "raw_title": "Deadpool.2.2018.Super.Duper.Cut.UNRATED.1080p.BluRay.x264-SPARKS",
+      "expected": {
+        "parsed": true,
+        "title": "Deadpool 2",
+        "year": 2018,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SPARKS",
+        "languages": [],
+        "edition": "UNRATED",
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0157",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "abbreviation_title",
+        "edition_criterion"
+      ],
+      "raw_title": "Dr.Strangelove.1964.Criterion.1080p.BluRay.x264-DON",
+      "expected": {
+        "parsed": true,
+        "title": "Dr. Strangelove",
+        "year": 1964,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DON",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0158",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_multi"
+      ],
+      "raw_title": "Drive.My.Car.2021.MULTI.1080p.BluRay.x264-FHD",
+      "expected": {
+        "parsed": true,
+        "title": "Drive My Car",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FHD",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0159",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "remux",
+        "hdr_dv",
+        "edition_imax",
+        "audio_atmos"
+      ],
+      "raw_title": "Dune.Part.Two.2024.IMAX.2160p.UHD.BluRay.Remux.HDR.DV.TrueHD.7.1.Atmos-FraMeSToR",
+      "expected": {
+        "parsed": true,
+        "title": "Dune Part Two",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FraMeSToR",
+        "languages": [],
+        "edition": "IMAX",
+        "oracle_quality_name": "Remux-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0160",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "webrip"
+      ],
+      "raw_title": "Everything.Everywhere.All.at.Once.2022.1080p.AMZN.WEBRip.DDP5.1.x264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Everything Everywhere All at Once",
+        "year": 2022,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0161",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "file_extension"
+      ],
+      "raw_title": "Everything.Good.2024.1080p.NF.WEB-DL.DDP5.1.H.264-NTb.mkv",
+      "expected": {
+        "parsed": true,
+        "title": "Everything Good",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0162",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_repack"
+      ],
+      "raw_title": "Inception.2010.1080p.WEB-DL.REPACK.DDP5.1.H.264-CMRG",
+      "expected": {
+        "parsed": true,
+        "title": "Inception",
+        "year": 2010,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": true,
+          "real": 0
+        },
+        "release_group": "CMRG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0163",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_open_matte",
+        "webdl"
+      ],
+      "raw_title": "Interstellar.2014.Open.Matte.1080p.WEB-DL.DD5.1.H.264-NTb",
+      "expected": {
+        "parsed": true,
+        "title": "Interstellar",
+        "year": 2014,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "NTb",
+        "languages": [],
+        "edition": "Open Matte",
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0164",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_french",
+        "cf_language"
+      ],
+      "raw_title": "Intouchables.2011.TRUEFRENCH.1080p.BluRay.x264-FW",
+      "expected": {
+        "parsed": true,
+        "title": "Intouchables",
+        "year": 2011,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FW",
+        "languages": [
+          "French"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0165",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_directors_cut",
+        "edition_remastered"
+      ],
+      "raw_title": "Kingdom.of.Heaven.2005.Directors.Cut.REMASTERED.1080p.BluRay.x264-AMIABLE",
+      "expected": {
+        "parsed": true,
+        "title": "Kingdom of Heaven",
+        "year": 2005,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "AMIABLE",
+        "languages": [],
+        "edition": "Directors Cut REMASTERED",
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0166",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "br_disk"
+      ],
+      "raw_title": "Mad.Max.Fury.Road.2015.1080p.BluRay.AVC.TrueHD.7.1.BDMV-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Mad Max Fury Road",
+        "year": 2015,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "br_disk",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "BR-DISK",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0167",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "long_title",
+        "hdr_dv"
+      ],
+      "raw_title": "Mission.Impossible.Dead.Reckoning.Part.One.2023.2160p.WEB-DL.DDP5.1.Atmos.DV.H.265-CMRG",
+      "expected": {
+        "parsed": true,
+        "title": "Mission Impossible Dead Reckoning Part One",
+        "year": 2023,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CMRG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0168",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "standard"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Film.2024.1080p.BluRay.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0169",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "cam"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Film.2024.CAM.XviD-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "cam",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "CAM",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0170",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "cf_vostfr"
+      ],
+      "raw_title": "Nonexistent.Synthetic.Film.2024.VOSTFR.1080p.WEB-DL.H264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Nonexistent Synthetic Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0171",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "standard"
+      ],
+      "raw_title": "Oceans.Eleven.2001.1080p.BluRay.x264-CLASSiC",
+      "expected": {
+        "parsed": true,
+        "title": "Oceans Eleven",
+        "year": 2001,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CLASSiC",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0172",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_korean",
+        "remux"
+      ],
+      "raw_title": "Oldboy.2003.KOREAN.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-EPSiLON",
+      "expected": {
+        "parsed": true,
+        "title": "Oldboy",
+        "year": 2003,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EPSiLON",
+        "languages": [
+          "Korean"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Remux-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0173",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "br_disk"
+      ],
+      "raw_title": "Oppenheimer.2023.2160p.UHD.BluRay.BR-DISK-BDP",
+      "expected": {
+        "parsed": true,
+        "title": "Oppenheimer",
+        "year": 2023,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "br_disk",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DISK-BDP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "BR-DISK",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0174",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_spanish"
+      ],
+      "raw_title": "Pan.Labyrinth.2006.SPANISH.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Pan Labyrinth",
+        "year": 2006,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Spanish"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0175",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_criterion",
+        "audio_flac"
+      ],
+      "raw_title": "Parasite.2019.Criterion.Collection.1080p.BluRay.FLAC.5.1.x264-DON",
+      "expected": {
+        "parsed": true,
+        "title": "Parasite",
+        "year": 2019,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DON",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0176",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "webrip",
+        "group_dotted"
+      ],
+      "raw_title": "Poor.Things.2023.720p.WEBRip.x264.AAC-YTS.MX",
+      "expected": {
+        "parsed": true,
+        "title": "Poor Things",
+        "year": 2023,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_rip",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS.MX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBRip-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0177",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "cf_subfrench"
+      ],
+      "raw_title": "Portrait.of.a.Lady.on.Fire.2019.SUBFRENCH.720p.BluRay.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Portrait of a Lady on Fire",
+        "year": 2019,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0178",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_hindi"
+      ],
+      "raw_title": "RRR.2022.HINDI.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "RRR",
+        "year": 2022,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Hindi"
+        ],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0179",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "alphanumeric_title",
+        "edition_remastered"
+      ],
+      "raw_title": "Se7en.1995.REMASTERED.1080p.BluRay.x264-DON",
+      "expected": {
+        "parsed": true,
+        "title": "Se7en",
+        "year": 1995,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DON",
+        "languages": [],
+        "edition": "REMASTERED",
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0180",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "hyphenated_title",
+        "webdl",
+        "hdr_dv"
+      ],
+      "raw_title": "Spider-Man.No.Way.Home.2021.2160p.MA.WEB-DL.DDP5.1.Atmos.DV.HDR10.H.265-CMRG",
+      "expected": {
+        "parsed": true,
+        "title": "Spider-Man No Way Home",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "CMRG",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0181",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "parenthesized_year",
+        "group_bracketed"
+      ],
+      "raw_title": "Spirited Away (2001) [1080p] [BluRay] [5.1] [YTS.MX]",
+      "expected": {
+        "parsed": true,
+        "title": "Spirited Away",
+        "year": 2001,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "YTS.MX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0182",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_russian"
+      ],
+      "raw_title": "Stalker.1979.RUSSIAN.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "Stalker",
+        "year": 1979,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Russian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0183",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "no_release_group"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.1080p.BluRay.x264",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": null,
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0184",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "hdtv_1080p"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.1080p.HDTV.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0185",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "hdr_dv",
+        "webdl"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.2160p.DSNP.WEB-DL.DDP5.1.Atmos.DoVi.HDR10+.H.265-FLUX",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "FLUX",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0186",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "res_480p"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.480p.WEB-DL.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-480p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0187",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "res_4k",
+        "codec_av1"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.4K.WEB-DL.AV1.10bit.DDP5.1-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "web_dl",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WEBDL-480p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0188",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "res_576p"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.576p.BluRay.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "sd576",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-576p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0189",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "hdtv_720p"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.720p.HDTV.x264-DIMENSION",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "hd720",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "DIMENSION",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "HDTV-720p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0190",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "dvd"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.DVDRip.XviD-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "dvd",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "DVD",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0191",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "dvdscr"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.DVDSCR.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "dvd",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "DVDSCR",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0192",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "cam"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.HDCAM.720p.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "cam",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "CAM",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0193",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "source_only_hdtv"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.HDTV.x264-LOL",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "tv",
+          "resolution": "sd480",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "LOL",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "SDTV",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0194",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "telecine"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.TELECINE.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "telecine",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "TELECINE",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0195",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "telesync"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.TELESYNC.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "telesync",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "TELESYNC",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0196",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "workprint"
+      ],
+      "raw_title": "Synthetic.Test.Film.2024.WORKPRINT.x264-GROUP",
+      "expected": {
+        "parsed": true,
+        "title": "Synthetic Test Film",
+        "year": 2024,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "workprint",
+          "resolution": "unknown",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GROUP",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "WORKPRINT",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0197",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_real_proper"
+      ],
+      "raw_title": "Tenet.2020.1080p.BluRay.REAL.PROPER.x264-GECKOS",
+      "expected": {
+        "parsed": true,
+        "title": "Tenet",
+        "year": 2020,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": true,
+          "repack": false,
+          "real": 1
+        },
+        "release_group": "GECKOS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0198",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "group_dashed"
+      ],
+      "raw_title": "The.Batman.2022.1080p.BluRay.x264-D-Z0N3",
+      "expected": {
+        "parsed": true,
+        "title": "The Batman",
+        "year": 2022,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "D-Z0N3",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0199",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "roman_numeral",
+        "remux"
+      ],
+      "raw_title": "The.Godfather.Part.II.1974.1080p.BluRay.REMUX.AVC.TrueHD.5.1-EPSiLON",
+      "expected": {
+        "parsed": true,
+        "title": "The Godfather Part II",
+        "year": 1974,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray_raw",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "EPSiLON",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Remux-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0200",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_german"
+      ],
+      "raw_title": "The.Lives.of.Others.2006.GERMAN.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "The Lives of Others",
+        "year": 2006,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "German"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0201",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "edition_extended",
+        "uhd_bluray",
+        "x265_hdr"
+      ],
+      "raw_title": "The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.Extended.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.7.1-SWTYBLZ",
+      "expected": {
+        "parsed": true,
+        "title": "The Lord of the Rings The Fellowship of the Ring",
+        "year": 2001,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SWTYBLZ",
+        "languages": [],
+        "edition": "Extended",
+        "oracle_quality_name": "Bluray-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0202",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "revision_proper"
+      ],
+      "raw_title": "The.Matrix.1999.1080p.BluRay.PROPER.x264-SPARKS",
+      "expected": {
+        "parsed": true,
+        "title": "The Matrix",
+        "year": 1999,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": true,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SPARKS",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0203",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "language_norwegian"
+      ],
+      "raw_title": "The.Worst.Person.in.the.World.2021.NORWEGIAN.1080p.BluRay.x264-GRP",
+      "expected": {
+        "parsed": true,
+        "title": "The Worst Person in the World",
+        "year": 2021,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "GRP",
+        "languages": [
+          "Norwegian"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0204",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "hyphenated_title",
+        "uhd_bluray"
+      ],
+      "raw_title": "WALL-E.2008.2160p.UHD.BluRay.x265.10bit.HDR.TrueHD.7.1.Atmos-SWTYBLZ",
+      "expected": {
+        "parsed": true,
+        "title": "WALL-E",
+        "year": 2008,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "uhd2160",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "SWTYBLZ",
+        "languages": [],
+        "edition": null,
+        "oracle_quality_name": "Bluray-2160p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    },
+    {
+      "id": "radarr-0205",
+      "media_kind": "movie",
+      "origin": "synthetic_edge_case",
+      "tags": [
+        "synthetic",
+        "parenthesized_year",
+        "language_japanese",
+        "group_bracketed"
+      ],
+      "raw_title": "Your Name (2016) (1080p BluRay x265 HEVC 10bit AAC 5.1 Japanese) [QxR]",
+      "expected": {
+        "parsed": true,
+        "title": "Your Name",
+        "year": 2016,
+        "season": null,
+        "episodes": [],
+        "absolute_episodes": [],
+        "release_type": "movie",
+        "quality": {
+          "source": "bluray",
+          "resolution": "fhd1080",
+          "proper": false,
+          "repack": false,
+          "real": 0
+        },
+        "release_group": "QxR",
+        "languages": [
+          "Japanese"
+        ],
+        "edition": null,
+        "oracle_quality_name": "Bluray-1080p",
+        "is_daily": false,
+        "is_absolute_numbering": false
+      }
+    }
+  ]
+}

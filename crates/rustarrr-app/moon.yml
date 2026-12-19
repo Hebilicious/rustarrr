@@ -8,3 +8,24 @@ dependsOn:
   - "rustarrr-download"
   - "rustarrr-import"
   - "rustarrr-subtitles"
+
+tasks:
+  check:
+    inputs:
+      - "@globs(sources)"
+      - "/Cargo.toml"
+      - "/skills/rustarrr/**/*"
+  test:
+    inputs:
+      - "@globs(sources)"
+      - "@globs(tests)"
+      - "/Cargo.toml"
+      - "/catalog/rustarrr.acidcat.json"
+      - "/skills/rustarrr/**/*"
+  lint:
+    inputs:
+      - "@globs(sources)"
+      - "@globs(tests)"
+      - "/Cargo.toml"
+      - "/catalog/rustarrr.acidcat.json"
+      - "/skills/rustarrr/**/*"
