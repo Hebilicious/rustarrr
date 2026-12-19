@@ -7,8 +7,8 @@ A session whose context was summarised picks itself up the same way: before its
 next step, it runs this playbook on its own trail and loads again the skill that
 owns the state it is in. Its trail is the summary, the transcript the summary
 names, and whichever records of step 1 exist. The state the trail shows decides
-the next step: a session summarised in `Awaiting-QA` goes back to waiting, not to
-its playbook.
+the next step: pick up at the state the trail shows rather than restarting
+from scratch.
 
 1. Find the trail: the branch, its `.tmp/resume.md`, its `$show-me-your-work` log, the pull request, and the previous transcript when you have its path. Read a long transcript through a subagent and keep only the timeline.
 2. Rebuild the state: branch and worktree, what landed (`git log`, `git diff` against `origin/main`), open todos, and decisions made.

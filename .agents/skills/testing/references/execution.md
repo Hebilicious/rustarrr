@@ -49,8 +49,8 @@ Moon tags and inputs select tasks; a runner's own filter selects a proof. Reserv
   merge gate while private; once public, GitHub Actions CI is also required).
   Once Moon owns evidence, only what the change reaches runs.
 - **Documentation:** documentation and agent-instruction changes take no
-  verification. They take `$doc-review` and human QA, then integrate with
-  `$integrate`, which skips its Verify step for them.
+  verification. They take cross-provider `$doc-review`, then integrate directly
+  with `$integrate`, which skips its Verify step for them.
 - **Release Verification:** after an Implementation merge, complete
   verification and the Publication-only gates of the published commit, with
   normal caching. The repository has no release yet; once it has, `$integrate`'s Release

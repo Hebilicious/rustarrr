@@ -28,8 +28,8 @@ Engineering and workflow rules for `rustarrr`. Product requirements and architec
 
 - **Never work directly on `main`.** Keep the main checkout (`/home/heb/GitHub/rustarrr`) clean; every task runs in its own worktree under `.worktrees/<branch>` from an up-to-date `main`.
 - **One Quadratique issue = one branch and one GitHub PR against `main`** (`$implement`, `$pr`, `$integrate`). Dependent layered work shares one worktree in a `gh stack` chain where each layer targets the branch below it (`$gh-stack`). Never open a PR to `main` carrying commits of another open PR.
-- **Commits & PRs:** End commits and PR bodies with `Refs: RARR-<n>`. Squash-merge through `$integrate` only after owner acceptance (or explicit instruction to merge without review).
-- **Review:** Run read-only `$code-review` (or `$doc-review` for docs-only PRs) with a cross-provider reviewer per global `~/.agents/AGENTS.md` (`implementation provider != review provider`; never fall back to the implementation provider).
+- **Commits, PRs & autonomous delivery:** End commits and PR bodies with `Refs: RARR-<n>`. Delivery and outcomes are owned end-to-end by the orchestrator with no human PR review or `Awaiting-QA` gate: once cross-provider `$code-review` (or `$doc-review`), `$razor`, and local verification are green, reconcile and squash-merge through `$integrate` autonomously.
+- **Review:** Run read-only `$code-review` (or `$doc-review` for docs-only PRs) with a cross-provider reviewer per global `~/.agents/AGENTS.md` (`implementation provider != review provider`; never fall back to the implementation provider). The orchestrator judges every finding, fixes real issues, verifies outcomes on real surfaces, and owns the merge.
 
 ## Skills
 
