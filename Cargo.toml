@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rustarrr-domain",
+    "crates/rustarrr-parse",
+    "crates/rustarrr-policy",
+    "crates/rustarrr-store",
+    "crates/rustarrr-indexers",
+    "crates/rustarrr-meta",
+    "crates/rustarrr-download",
+    "crates/rustarrr-import",
+    "crates/rustarrr-subtitles",
+    "crates/rustarrr-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Hebilicious/rustarrr"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+async-trait = "0.1.92"
+chrono = { version = "0.4.46", default-features = false, features = ["alloc", "serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+rustarrr-domain = { path = "crates/rustarrr-domain" }
+rustarrr-parse = { path = "crates/rustarrr-parse" }
+rustarrr-policy = { path = "crates/rustarrr-policy" }
+rustarrr-store = { path = "crates/rustarrr-store" }
+rustarrr-indexers = { path = "crates/rustarrr-indexers" }
+rustarrr-meta = { path = "crates/rustarrr-meta" }
+rustarrr-download = { path = "crates/rustarrr-download" }
+rustarrr-import = { path = "crates/rustarrr-import" }
+rustarrr-subtitles = { path = "crates/rustarrr-subtitles" }

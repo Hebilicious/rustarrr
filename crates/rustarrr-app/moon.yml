@@ -1,0 +1,10 @@
+dependsOn:
+  - "rustarrr-domain"
+  - "rustarrr-parse"
+  - "rustarrr-policy"
+  - "rustarrr-store"
+  - "rustarrr-indexers"
+  - "rustarrr-meta"
+  - "rustarrr-download"
+  - "rustarrr-import"
+  - "rustarrr-subtitles"

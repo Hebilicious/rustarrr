@@ -1,0 +1,6 @@
+projects:
+  - "crates/*"
+
+vcs:
+  defaultBranch: "main"
+  provider: "github"
