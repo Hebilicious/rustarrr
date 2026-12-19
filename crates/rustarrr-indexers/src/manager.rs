@@ -259,6 +259,14 @@ impl IndexerManager {
     }
 
     pub async fn sync_feed(&self) -> FeedSyncReport {
+        self.sync_feed_inner(false).await
+    }
+
+    pub async fn force_sync_feed(&self) -> FeedSyncReport {
+        self.sync_feed_inner(true).await
+    }
+
+    async fn sync_feed_inner(&self, force: bool) -> FeedSyncReport {
         loop {
             let action = {
                 let now = self.clock.now();
@@ -267,7 +275,9 @@ impl IndexerManager {
                     FeedSyncState::Fresh {
                         synced_at,
                         releases,
-                    } if now.signed_duration_since(*synced_at) < self.feed_sync_interval => {
+                    } if !force
+                        && now.signed_duration_since(*synced_at) < self.feed_sync_interval =>
+                    {
                         FeedSyncAction::ReturnCached(FeedSyncReport {
                             releases: releases.clone(),
                             outcomes: Vec::new(),
@@ -299,16 +309,6 @@ impl IndexerManager {
                 }
             }
         }
-    }
-
-    pub async fn force_sync_feed(&self) -> FeedSyncReport {
-        let tx = {
-            let mut guard = self.feed_state.lock().expect("feed_state lock poisoned");
-            let (tx, rx) = watch::channel(None);
-            *guard = FeedSyncState::InFlight { rx };
-            tx
-        };
-        self.execute_feed_leader(tx).await
     }
 
     pub async fn run_feed_sync_loop(

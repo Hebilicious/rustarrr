@@ -189,7 +189,7 @@ impl HttpClient {
 
 pub fn redact_url(raw: &str) -> String {
     let Ok(mut parsed) = Url::parse(raw) else {
-        return raw.split(['?', '#']).next().unwrap_or(raw).to_owned();
+        return "<invalid-url>".to_owned();
     };
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);

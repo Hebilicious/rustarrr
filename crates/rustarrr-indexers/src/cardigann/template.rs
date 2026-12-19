@@ -79,7 +79,7 @@ pub fn render_template(template: &str, ctx: &TemplateContext) -> String {
     }
     let tokens = tokenize_template(template);
     let mut pos = 0;
-    let nodes = parse_nodes(&tokens, &mut pos, &[]);
+    let nodes = parse_nodes(&tokens, &mut pos, &[], 0);
     let mut out = String::new();
     eval_nodes(&nodes, ctx, &mut out);
     out
@@ -150,7 +150,16 @@ fn tokenize_template(input: &str) -> Vec<TemplateToken> {
     tokens
 }
 
-fn parse_nodes(tokens: &[TemplateToken], pos: &mut usize, stop_words: &[&str]) -> Vec<Node> {
+fn parse_nodes(
+    tokens: &[TemplateToken],
+    pos: &mut usize,
+    stop_words: &[&str],
+    depth: usize,
+) -> Vec<Node> {
+    if depth >= MAX_GROUP_DEPTH {
+        *pos = tokens.len();
+        return Vec::new();
+    }
     let mut nodes = Vec::new();
     while *pos < tokens.len() {
         match &tokens[*pos] {
@@ -166,7 +175,7 @@ fn parse_nodes(tokens: &[TemplateToken], pos: &mut usize, stop_words: &[&str]) -
                 if let Some(cond) = tag.strip_prefix("if ") {
                     *pos += 1;
                     let mut branches = Vec::new();
-                    let first_body = parse_nodes(tokens, pos, &["else", "end"]);
+                    let first_body = parse_nodes(tokens, pos, &["else", "end"], depth + 1);
                     branches.push((cond.trim().to_owned(), first_body));
                     let mut else_branch = Vec::new();
 
@@ -179,11 +188,11 @@ fn parse_nodes(tokens: &[TemplateToken], pos: &mut usize, stop_words: &[&str]) -
                             break;
                         } else if let Some(elif_cond) = next_tag.strip_prefix("else if ") {
                             *pos += 1;
-                            let body = parse_nodes(tokens, pos, &["else", "end"]);
+                            let body = parse_nodes(tokens, pos, &["else", "end"], depth + 1);
                             branches.push((elif_cond.trim().to_owned(), body));
                         } else if next_tag == "else" {
                             *pos += 1;
-                            else_branch = parse_nodes(tokens, pos, &["end"]);
+                            else_branch = parse_nodes(tokens, pos, &["end"], depth + 1);
                             if matches!(tokens.get(*pos), Some(TemplateToken::Tag(t)) if t == "end")
                             {
                                 *pos += 1;
@@ -201,7 +210,7 @@ fn parse_nodes(tokens: &[TemplateToken], pos: &mut usize, stop_words: &[&str]) -
                     });
                 } else if let Some(expr) = tag.strip_prefix("range ") {
                     *pos += 1;
-                    let body = parse_nodes(tokens, pos, &["end"]);
+                    let body = parse_nodes(tokens, pos, &["end"], depth + 1);
                     if matches!(tokens.get(*pos), Some(TemplateToken::Tag(t)) if t == "end") {
                         *pos += 1;
                     }

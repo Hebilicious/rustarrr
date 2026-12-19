@@ -55,6 +55,8 @@ struct FlareSolverrRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "postData")]
     post_data: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cookies: Option<Vec<FlareSolverrCookie>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,7 +76,7 @@ struct FlareSolverrSolution {
     user_agent: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct FlareSolverrCookie {
     name: String,
     value: String,
@@ -146,7 +148,9 @@ impl FlareSolverrClient {
         }
 
         self.transition(&host, ClearanceEvent::Refused);
-        let (solved, session) = self.solve(method, url, body.as_deref()).await?;
+        let (solved, session) = self
+            .solve(method, url, body.as_deref(), extra_headers)
+            .await?;
         self.transition(&host, ClearanceEvent::Solved(session));
         Ok(solved)
     }
@@ -180,7 +184,9 @@ impl FlareSolverrClient {
 
         self.transition(&host, ClearanceEvent::Refused);
         let encoded = crate::http::encode_form_pairs(form);
-        let (solved, session) = self.solve(Method::POST, url, Some(&encoded)).await?;
+        let (solved, session) = self
+            .solve(Method::POST, url, Some(&encoded), extra_headers)
+            .await?;
         self.transition(&host, ClearanceEvent::Solved(session));
         Ok(solved)
     }
@@ -190,6 +196,7 @@ impl FlareSolverrClient {
         method: Method,
         url: &str,
         body: Option<&str>,
+        extra_headers: Option<&HeaderMap>,
     ) -> Result<(HttpResponse, ClearanceSession), ExtensionError> {
         let endpoint = if self.solver_url.ends_with("/v1") {
             self.solver_url.clone()
@@ -203,11 +210,13 @@ impl FlareSolverrClient {
             ("request.get", None)
         };
 
+        let cookies = extract_request_cookies(extra_headers);
         let payload = FlareSolverrRequest {
             cmd,
             url,
             max_timeout: self.max_timeout_ms,
             post_data,
+            cookies,
         };
         let encoded = serde_json::to_string(&payload).map_err(|e| ExtensionError::Internal {
             message: format!("solver request serialize failed: {e}"),
@@ -308,4 +317,27 @@ fn host_key(url: &str) -> String {
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
         .unwrap_or_else(|| url.to_owned())
+}
+
+fn extract_request_cookies(headers: Option<&HeaderMap>) -> Option<Vec<FlareSolverrCookie>> {
+    let header_val = headers?.get(reqwest::header::COOKIE)?.to_str().ok()?;
+    let cookies: Vec<FlareSolverrCookie> = header_val
+        .split(';')
+        .filter_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(FlareSolverrCookie {
+                name: name.to_owned(),
+                value: value.trim().to_owned(),
+            })
+        })
+        .collect();
+    if cookies.is_empty() {
+        None
+    } else {
+        Some(cookies)
+    }
 }
