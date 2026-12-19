@@ -1,4 +1,5 @@
-DEFINE SEQUENCE IF NOT EXISTS event_seq BATCH 1 START 1;
+DEFINE TABLE IF NOT EXISTS event_counter SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS seq ON TABLE event_counter TYPE int DEFAULT 0;
 
 DEFINE TABLE IF NOT EXISTS title SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS kind ON TABLE title TYPE string;
@@ -142,6 +143,9 @@ DEFINE TABLE IF NOT EXISTS grabbed_as TYPE RELATION IN release OUT download SCHE
 DEFINE FIELD IF NOT EXISTS grabbed_at ON TABLE grabbed_as TYPE datetime DEFAULT time::now();
 DEFINE INDEX IF NOT EXISTS idx_grabbed_as_edge ON TABLE grabbed_as FIELDS in, out UNIQUE;
 
+DEFINE TABLE IF NOT EXISTS grabbed_for TYPE RELATION IN download OUT title | episode SCHEMAFULL;
+DEFINE INDEX IF NOT EXISTS idx_grabbed_for_edge ON TABLE grabbed_for FIELDS in, out UNIQUE;
+
 DEFINE TABLE IF NOT EXISTS imported_as TYPE RELATION IN download OUT media_file SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS imported_at ON TABLE imported_as TYPE datetime DEFAULT time::now();
 DEFINE INDEX IF NOT EXISTS idx_imported_as_edge ON TABLE imported_as FIELDS in, out UNIQUE;
@@ -171,8 +175,9 @@ DEFINE EVENT OVERWRITE subtitle_readiness ON TABLE subtitle_file
                     RETURN AFTER
                 );
                 IF array::len($claimed) > 0 {
+                    LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER);
                     CREATE event_log SET
-                        seq = sequence::nextval('event_seq'),
+                        seq = $counter.seq,
                         event_type = 'library.ready',
                         entity_id = $after.media_file_id,
                         payload = {

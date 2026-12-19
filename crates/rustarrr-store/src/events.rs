@@ -89,10 +89,15 @@ impl EventSubscription {
                                 }
                             }
                         }
-                        if let Some((next_seq, event)) = pending.pop_first() {
+                        if pending
+                            .first_key_value()
+                            .is_some_and(|(&next_seq, _)| next_seq == self.last_seq + 1)
+                        {
+                            let (next_seq, event) = pending.pop_first().unwrap();
                             self.last_seq = next_seq;
                             return Ok(Some(event));
                         }
+                        break;
                     }
 
                     match live.next().await {

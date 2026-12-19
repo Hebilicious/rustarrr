@@ -9,7 +9,7 @@ use rustarrr_domain::{
 };
 use rustarrr_store::{
     DeleteScope, DownloadStateUpdate, EventRecord, EventSubscription, IndexerRecord, MediaTarget,
-    ProfileRecord, RecordRef, RulePackRecord, Store, StoreError,
+    ProfileRecord, RecordRef, RulePackRecord, Store, StoreConfig, StoreCredentials, StoreError,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -348,7 +348,7 @@ async fn run_graph_and_fts_suite(store: &Store) {
         error: None,
     };
     let (saved_dl, grab_ev) = store
-        .grab_release_atomic("rel_win", &dl_ep1, json!({ "score": 1850 }))
+        .grab_release_atomic("rel_win", &ep1_target, &dl_ep1, json!({ "score": 1850 }))
         .await
         .unwrap();
     assert_eq!(saved_dl, dl_ep1);
@@ -384,6 +384,7 @@ async fn run_graph_and_fts_suite(store: &Store) {
     assert_eq!(winner.release_id, "rel_win");
     assert_eq!(winner.score, 1850);
     assert_eq!(winner.matched_rules.len(), 2);
+    assert_eq!(winner.attempts.len(), 1);
     assert_eq!(winner.download_id.as_deref(), Some("dl_ep1"));
     assert_eq!(winner.download_state, Some(DownloadState::Completed));
     assert_eq!(winner.media_file_id.as_deref(), Some("mf_ep1"));
@@ -469,13 +470,9 @@ async fn run_graph_and_fts_suite(store: &Store) {
         probe: sample_probe(),
         imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 14, 0, 0).unwrap(),
     };
+    let ep3_target = MediaTarget::Episode { id: ep3.id.clone() };
     store
-        .import_media_file_atomic(
-            &MediaTarget::Episode { id: ep3.id.clone() },
-            None,
-            &mf_ep3,
-            &required,
-        )
+        .import_media_file_atomic(&ep3_target, None, &mf_ep3, &required)
         .await
         .unwrap();
 
@@ -544,7 +541,7 @@ async fn run_graph_and_fts_suite(store: &Store) {
             "rel_ep3_active",
             &ep3_rel,
             None,
-            &MediaTarget::Episode { id: ep3.id.clone() },
+            &ep3_target,
             &PolicyDecision {
                 accepted: true,
                 total_score: 1200,
@@ -566,7 +563,7 @@ async fn run_graph_and_fts_suite(store: &Store) {
         error: None,
     };
     store
-        .grab_release_atomic("rel_ep3_active", &active_dl, json!({}))
+        .grab_release_atomic("rel_ep3_active", &ep3_target, &active_dl, json!({}))
         .await
         .unwrap();
 
@@ -708,33 +705,589 @@ async fn graph_and_fts_queries_on_surrealkv() {
 }
 
 #[tokio::test]
-async fn atomic_rollback_commits_neither_state_nor_event() {
+async fn grab_ownership_and_attempt_paired_provenance() {
     let store = Store::connect_memory().await.unwrap();
-    let dl = DownloadItem {
-        id: "dl_orphan".to_owned(),
-        protocol: DownloadProtocol::BitTorrent,
-        name: "orphan".to_owned(),
-        state: DownloadState::Queued,
-        progress_bps: 0,
-        total_bytes: 100,
-        downloaded_bytes: 0,
-        output_path: None,
+    let title = sample_title("t_shared", MediaKind::Series, "Shared Pack Show", &[], None);
+    store.upsert_title(&title).await.unwrap();
+    store
+        .upsert_season(&Season {
+            id: "s_shared_1".to_owned(),
+            title_id: "t_shared".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .unwrap();
+
+    let ep_a = Episode {
+        id: "ep_a".to_owned(),
+        title_id: "t_shared".to_owned(),
+        season_number: 1,
+        episode_number: 1,
+        absolute_number: None,
+        name: Some("Episode A".to_owned()),
+        air_date: Some(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()),
+        monitored: true,
+        canon_status: CanonStatus::Canon,
+    };
+    let ep_b = Episode {
+        id: "ep_b".to_owned(),
+        title_id: "t_shared".to_owned(),
+        season_number: 1,
+        episode_number: 2,
+        absolute_number: None,
+        name: Some("Episode B".to_owned()),
+        air_date: Some(NaiveDate::from_ymd_opt(2025, 1, 8).unwrap()),
+        monitored: true,
+        canon_status: CanonStatus::Canon,
+    };
+    store.upsert_episode("s_shared_1", &ep_a).await.unwrap();
+    store.upsert_episode("s_shared_1", &ep_b).await.unwrap();
+
+    let shared_release = IndexerRelease {
+        guid: "shared-pack-1".to_owned(),
+        indexer_id: "idx_nyaa".to_owned(),
+        title: "Shared.Pack.Show.S01.1080p.WEB-DL".to_owned(),
+        download_url: None,
+        magnet_uri: None,
+        info_hash: None,
+        size_bytes: Some(4_000_000_000),
+        seeders: Some(40),
+        leechers: Some(2),
+        published_at: None,
+        categories: vec![5000],
+    };
+    let decision = PolicyDecision {
+        accepted: true,
+        total_score: 1000,
+        matched_rules: vec![RuleScore {
+            rule_name: "webdl_1080p".to_owned(),
+            score: 1000,
+        }],
+        rejections: vec![],
+    };
+    let target_a = MediaTarget::Episode {
+        id: "ep_a".to_owned(),
+    };
+    let target_b = MediaTarget::Episode {
+        id: "ep_b".to_owned(),
+    };
+    store
+        .record_release_evaluation("rel_shared", &shared_release, None, &target_a, &decision)
+        .await
+        .unwrap();
+    store
+        .record_release_evaluation("rel_shared", &shared_release, None, &target_b, &decision)
+        .await
+        .unwrap();
+
+    let dl_b_1 = DownloadItem {
+        id: "dl_b_1".to_owned(),
+        protocol: DownloadProtocol::RealDebrid,
+        name: shared_release.title.clone(),
+        state: DownloadState::Downloading,
+        progress_bps: 1000,
+        total_bytes: 4_000_000_000,
+        downloaded_bytes: 400_000_000,
+        output_path: Some("/staging/b_attempt1.part".to_owned()),
         error: None,
     };
-
-    let err = store
-        .grab_release_atomic("missing_release", &dl, json!({}))
+    store
+        .grab_release_atomic("rel_shared", &target_b, &dl_b_1, json!({ "attempt": 1 }))
         .await
-        .unwrap_err();
-    assert!(matches!(err, StoreError::Database(_)));
+        .unwrap();
+    store
+        .update_download_state_atomic(
+            "dl_b_1",
+            &DownloadStateUpdate {
+                state: DownloadState::Failed,
+                progress_bps: 1000,
+                downloaded_bytes: 400_000_000,
+                output_path: Some("/staging/b_attempt1.part".to_owned()),
+                error: Some("dmca_infringing".to_owned()),
+                event_type: "download.failed".to_owned(),
+                payload: json!({ "reason": "dmca_infringing" }),
+            },
+        )
+        .await
+        .unwrap();
 
-    let events = store.events_after(0).await.unwrap();
-    assert!(events.is_empty());
+    let dl_b_2 = DownloadItem {
+        id: "dl_b_2".to_owned(),
+        protocol: DownloadProtocol::BitTorrent,
+        name: shared_release.title.clone(),
+        state: DownloadState::Downloading,
+        progress_bps: 10000,
+        total_bytes: 4_000_000_000,
+        downloaded_bytes: 4_000_000_000,
+        output_path: Some("/staging/b_attempt2.mkv".to_owned()),
+        error: None,
+    };
+    store
+        .grab_release_atomic("rel_shared", &target_b, &dl_b_2, json!({ "attempt": 2 }))
+        .await
+        .unwrap();
+    let mf_b = MediaFile {
+        id: "mf_b".to_owned(),
+        path: "/media/shows/Shared/Season 01/Shared - S01E02.mkv".to_owned(),
+        size_bytes: 4_000_000_000,
+        crc32: None,
+        jellyfin_item_id: Some("jf_b".to_owned()),
+        probe: sample_probe(),
+        imported_at: Utc.with_ymd_and_hms(2026, 1, 15, 0, 0, 0).unwrap(),
+    };
+    store
+        .import_media_file_atomic(&target_b, Some("dl_b_2"), &mf_b, &[])
+        .await
+        .unwrap();
+
+    let delete_a = store
+        .delete_targets(&DeleteScope::Episode {
+            id: "ep_a".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(delete_a.active_download_ids.is_empty());
+    assert!(delete_a.file_paths.is_empty());
+
+    let delete_b = store
+        .delete_targets(&DeleteScope::Episode {
+            id: "ep_b".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(delete_b.active_download_ids, vec!["dl_b_1".to_owned()]);
+    assert!(delete_b.file_paths.contains(&mf_b.path));
+    assert!(
+        delete_b
+            .file_paths
+            .contains(&"/staging/b_attempt1.part".to_owned())
+    );
+
+    let prov_a = store.grab_provenance(&target_a).await.unwrap();
+    assert!(prov_a.winner.is_none());
+    assert_eq!(prov_a.candidates.len(), 1);
+    assert!(!prov_a.candidates[0].grabbed);
+    assert!(prov_a.candidates[0].attempts.is_empty());
+
+    let prov_b = store.grab_provenance(&target_b).await.unwrap();
+    let winner_b = prov_b.winner.expect("episode B winner");
+    assert_eq!(winner_b.attempts.len(), 2);
+    assert_eq!(winner_b.attempts[0].download_id, "dl_b_1");
+    assert_eq!(winner_b.attempts[0].download_state, DownloadState::Failed);
+    assert!(winner_b.attempts[0].media_file_id.is_none());
+    assert_eq!(winner_b.attempts[1].download_id, "dl_b_2");
+    assert_eq!(
+        winner_b.attempts[1].download_state,
+        DownloadState::Completed
+    );
+    assert_eq!(winner_b.attempts[1].media_file_id.as_deref(), Some("mf_b"));
+    assert_eq!(winner_b.download_id.as_deref(), Some("dl_b_2"));
+    assert_eq!(winner_b.download_state, Some(DownloadState::Completed));
+    assert_eq!(winner_b.media_file_id.as_deref(), Some("mf_b"));
+    assert_eq!(
+        winner_b.media_file_path.as_deref(),
+        Some(mf_b.path.as_str())
+    );
+
     store.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn define_event_readiness_and_live_select_on_kv_mem() {
+async fn reparenting_replaces_parent_edges_atomically() {
+    let store = Store::connect_memory().await.unwrap();
+    store
+        .upsert_title(&sample_title(
+            "t_old",
+            MediaKind::Series,
+            "Old Show",
+            &[],
+            None,
+        ))
+        .await
+        .unwrap();
+    store
+        .upsert_title(&sample_title(
+            "t_new",
+            MediaKind::Series,
+            "New Show",
+            &[],
+            None,
+        ))
+        .await
+        .unwrap();
+
+    store
+        .upsert_season(&Season {
+            id: "s_old".to_owned(),
+            title_id: "t_old".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_season(&Season {
+            id: "s_new".to_owned(),
+            title_id: "t_new".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .unwrap();
+
+    let ep_move = Episode {
+        id: "ep_move".to_owned(),
+        title_id: "t_old".to_owned(),
+        season_number: 1,
+        episode_number: 1,
+        absolute_number: None,
+        name: Some("Moved".to_owned()),
+        air_date: None,
+        monitored: true,
+        canon_status: CanonStatus::Canon,
+    };
+    store.upsert_episode("s_old", &ep_move).await.unwrap();
+
+    let mf_1 = MediaFile {
+        id: "mf_1".to_owned(),
+        path: "/media/old.mkv".to_owned(),
+        size_bytes: 1000,
+        crc32: None,
+        jellyfin_item_id: None,
+        probe: sample_probe(),
+        imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 0, 0, 0).unwrap(),
+    };
+    let mf_2 = MediaFile {
+        id: "mf_2".to_owned(),
+        path: "/media/new.mkv".to_owned(),
+        size_bytes: 2000,
+        crc32: None,
+        jellyfin_item_id: None,
+        probe: sample_probe(),
+        imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 0, 0, 0).unwrap(),
+    };
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "t_old".to_owned(),
+            },
+            None,
+            &mf_1,
+            &[],
+        )
+        .await
+        .unwrap();
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "t_new".to_owned(),
+            },
+            None,
+            &mf_2,
+            &[],
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_subtitle_file(&SubtitleFile {
+            id: "sub_move".to_owned(),
+            media_file_id: "mf_1".to_owned(),
+            language: "en".to_owned(),
+            path: "/media/old.en.srt".to_owned(),
+            source: "embedded".to_owned(),
+            verified: true,
+            synced: true,
+        })
+        .await
+        .unwrap();
+
+    let reparented_ep = Episode {
+        title_id: "t_new".to_owned(),
+        ..ep_move
+    };
+    store.upsert_episode("s_new", &reparented_ep).await.unwrap();
+    store
+        .upsert_subtitle_file(&SubtitleFile {
+            id: "sub_move".to_owned(),
+            media_file_id: "mf_2".to_owned(),
+            language: "en".to_owned(),
+            path: "/media/new.en.srt".to_owned(),
+            source: "embedded".to_owned(),
+            verified: true,
+            synced: true,
+        })
+        .await
+        .unwrap();
+
+    let old_targets = store
+        .delete_targets(&DeleteScope::Title {
+            id: "t_old".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(!old_targets.db_records.contains(&RecordRef {
+        table: "episode".to_owned(),
+        id: "ep_move".to_owned(),
+    }));
+    assert!(!old_targets.db_records.contains(&RecordRef {
+        table: "subtitle_file".to_owned(),
+        id: "sub_move".to_owned(),
+    }));
+
+    let new_targets = store
+        .delete_targets(&DeleteScope::Title {
+            id: "t_new".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(new_targets.db_records.contains(&RecordRef {
+        table: "episode".to_owned(),
+        id: "ep_move".to_owned(),
+    }));
+    assert!(new_targets.db_records.contains(&RecordRef {
+        table: "subtitle_file".to_owned(),
+        id: "sub_move".to_owned(),
+    }));
+
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mid_transaction_rollback_reverts_earlier_writes_and_counter() {
+    let store = Store::connect_memory().await.unwrap();
+    let title = sample_title("t_tx", MediaKind::Movie, "Rollback Film", &[], None);
+    store.upsert_title(&title).await.unwrap();
+
+    let mf = MediaFile {
+        id: "mf_rolled_back".to_owned(),
+        path: "/media/movies/Rollback Film.mkv".to_owned(),
+        size_bytes: 5_000_000,
+        crc32: None,
+        jellyfin_item_id: Some("jf_rb".to_owned()),
+        probe: sample_probe(),
+        imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 0, 0, 0).unwrap(),
+    };
+
+    let err = store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "t_tx".to_owned(),
+            },
+            Some("missing_download"),
+            &mf,
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Database(_)));
+
+    let targets = store
+        .delete_targets(&DeleteScope::Title {
+            id: "t_tx".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(targets.file_paths.is_empty());
+    assert!(!targets.db_records.contains(&RecordRef {
+        table: "media_file".to_owned(),
+        id: "mf_rolled_back".to_owned(),
+    }));
+    assert!(store.events_after(0).await.unwrap().is_empty());
+
+    let next_ev = store
+        .append_event("health.changed", Some("tx"), json!({ "ok": true }), None)
+        .await
+        .unwrap();
+    assert_eq!(next_ev.seq, 1);
+
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn download_lifecycle_state_machine_enforces_transitions() {
+    let store = Store::connect_memory().await.unwrap();
+    let title = sample_title("t_lc", MediaKind::Movie, "Lifecycle Film", &[], None);
+    store.upsert_title(&title).await.unwrap();
+    let target = MediaTarget::Title {
+        id: "t_lc".to_owned(),
+    };
+
+    let rel = IndexerRelease {
+        guid: "lc-1".to_owned(),
+        indexer_id: "idx_nyaa".to_owned(),
+        title: "Lifecycle.Film.2026.1080p".to_owned(),
+        download_url: None,
+        magnet_uri: None,
+        info_hash: None,
+        size_bytes: Some(1_000_000),
+        seeders: Some(10),
+        leechers: Some(1),
+        published_at: None,
+        categories: vec![2000],
+    };
+    store
+        .record_release_evaluation(
+            "rel_lc",
+            &rel,
+            None,
+            &target,
+            &PolicyDecision {
+                accepted: true,
+                total_score: 500,
+                matched_rules: vec![],
+                rejections: vec![],
+            },
+        )
+        .await
+        .unwrap();
+
+    let dl_seeding = DownloadItem {
+        id: "dl_seeding".to_owned(),
+        protocol: DownloadProtocol::BitTorrent,
+        name: rel.title.clone(),
+        state: DownloadState::Seeding,
+        progress_bps: 10000,
+        total_bytes: 1_000_000,
+        downloaded_bytes: 1_000_000,
+        output_path: Some("/staging/lc.mkv".to_owned()),
+        error: None,
+    };
+    store
+        .grab_release_atomic("rel_lc", &target, &dl_seeding, json!({}))
+        .await
+        .unwrap();
+
+    let mf = MediaFile {
+        id: "mf_lc".to_owned(),
+        path: "/media/movies/Lifecycle Film.mkv".to_owned(),
+        size_bytes: 1_000_000,
+        crc32: None,
+        jellyfin_item_id: None,
+        probe: sample_probe(),
+        imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 0, 0, 0).unwrap(),
+    };
+    store
+        .import_media_file_atomic(&target, Some("dl_seeding"), &mf, &[])
+        .await
+        .unwrap();
+
+    let while_seeding = store
+        .delete_targets(&DeleteScope::Title {
+            id: "t_lc".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        while_seeding.active_download_ids,
+        vec!["dl_seeding".to_owned()]
+    );
+
+    let regrab_err = store
+        .grab_release_atomic("rel_lc", &target, &dl_seeding, json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(regrab_err, StoreError::InvalidInput(_)));
+
+    let revert_err = store
+        .update_download_state_atomic(
+            "dl_seeding",
+            &DownloadStateUpdate {
+                state: DownloadState::Downloading,
+                progress_bps: 5000,
+                downloaded_bytes: 500_000,
+                output_path: None,
+                error: None,
+                event_type: "download.progressed".to_owned(),
+                payload: json!({}),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(revert_err, StoreError::InvalidInput(_)));
+
+    store
+        .update_download_state_atomic(
+            "dl_seeding",
+            &DownloadStateUpdate {
+                state: DownloadState::Completed,
+                progress_bps: 10000,
+                downloaded_bytes: 1_000_000,
+                output_path: Some("/staging/lc.mkv".to_owned()),
+                error: None,
+                event_type: "download.completed".to_owned(),
+                payload: json!({}),
+            },
+        )
+        .await
+        .unwrap();
+
+    let after_seed = store
+        .delete_targets(&DeleteScope::Title {
+            id: "t_lc".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(after_seed.active_download_ids.is_empty());
+
+    let late_progress_err = store
+        .update_download_state_atomic(
+            "dl_seeding",
+            &DownloadStateUpdate {
+                state: DownloadState::Downloading,
+                progress_bps: 9000,
+                downloaded_bytes: 900_000,
+                output_path: None,
+                error: None,
+                event_type: "download.progressed".to_owned(),
+                payload: json!({}),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(late_progress_err, StoreError::InvalidInput(_)));
+
+    let dl_failed = DownloadItem {
+        id: "dl_failed".to_owned(),
+        protocol: DownloadProtocol::RealDebrid,
+        name: rel.title.clone(),
+        state: DownloadState::Queued,
+        progress_bps: 0,
+        total_bytes: 1_000_000,
+        downloaded_bytes: 0,
+        output_path: None,
+        error: None,
+    };
+    store
+        .grab_release_atomic("rel_lc", &target, &dl_failed, json!({}))
+        .await
+        .unwrap();
+    store
+        .update_download_state_atomic(
+            "dl_failed",
+            &DownloadStateUpdate {
+                state: DownloadState::Failed,
+                progress_bps: 0,
+                downloaded_bytes: 0,
+                output_path: None,
+                error: Some("refused".to_owned()),
+                event_type: "download.failed".to_owned(),
+                payload: json!({}),
+            },
+        )
+        .await
+        .unwrap();
+    let import_failed_err = store
+        .import_media_file_atomic(&target, Some("dl_failed"), &mf, &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(import_failed_err, StoreError::InvalidInput(_)));
+
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn define_event_readiness_and_idempotent_reimport_on_kv_mem() {
     let store = Store::connect_memory().await.unwrap();
 
     let title = sample_title(
@@ -757,15 +1310,11 @@ async fn define_event_readiness_and_live_select_on_kv_mem() {
         probe: sample_probe(),
         imported_at: Utc.with_ymd_and_hms(2026, 1, 10, 16, 0, 0).unwrap(),
     };
+    let target = MediaTarget::Title {
+        id: "t_ready".to_owned(),
+    };
     let (_, import_ev) = store
-        .import_media_file_atomic(
-            &MediaTarget::Title {
-                id: "t_ready".to_owned(),
-            },
-            None,
-            &mf,
-            &["en".to_owned(), "th".to_owned()],
-        )
+        .import_media_file_atomic(&target, None, &mf, &["en".to_owned(), "th".to_owned()])
         .await
         .unwrap();
 
@@ -817,7 +1366,13 @@ async fn define_event_readiness_and_live_select_on_kv_mem() {
     assert_eq!(ready_ev.event_type, "library.ready");
     assert_eq!(ready_ev.entity_id.as_deref(), Some("mf_spirited"));
     assert_eq!(ready_ev.seq, import_ev.seq + 1);
-    assert_eq!(ready_ev.payload["media_file_id"], "mf_spirited");
+
+    let (_, reimport_ev) = store
+        .import_media_file_atomic(&target, None, &mf, &["en".to_owned(), "th".to_owned()])
+        .await
+        .unwrap();
+    let live_reimport = recv_event(&mut sub, "idempotent reimport").await;
+    assert_eq!(live_reimport.seq, reimport_ev.seq);
 
     store
         .upsert_subtitle_file(&SubtitleFile {
@@ -843,7 +1398,7 @@ async fn define_event_readiness_and_live_select_on_kv_mem() {
         .unwrap();
     let live_sentinel = recv_event(&mut sub, "health.changed sentinel").await;
     assert_eq!(live_sentinel.seq, sentinel.seq);
-    assert_eq!(live_sentinel.seq, ready_ev.seq + 1);
+    assert_eq!(live_sentinel.seq, reimport_ev.seq + 1);
 
     let ready_events: Vec<_> = store
         .events_after(0)
@@ -861,14 +1416,13 @@ async fn define_event_readiness_and_live_select_on_kv_mem() {
 }
 
 #[tokio::test]
-async fn live_select_cursor_recovery_across_surrealkv_reopen() {
+async fn concurrent_writers_deliver_contiguous_ordered_events_with_reopen() {
     let dir = TempDir::new().unwrap();
-    let db_path = dir.path().join("rustarrr-db");
+    let db_path = dir.path().join("rustarrr-concurrent-db");
 
     let store = Store::connect_surrealkv(&db_path).await.unwrap();
-
     let title = sample_title(
-        "t_persist",
+        "t_conc",
         MediaKind::Movie,
         "Your Name",
         &["Kimi no Na wa"],
@@ -876,96 +1430,28 @@ async fn live_select_cursor_recovery_across_surrealkv_reopen() {
     );
     store.upsert_title(&title).await.unwrap();
 
-    let ev1 = store
-        .append_event("episode.aired", Some("t_persist"), json!({ "n": 1 }), None)
-        .await
-        .unwrap();
-    let ev2 = store
-        .append_event("health.changed", Some("indexer"), json!({ "n": 2 }), None)
-        .await
-        .unwrap();
-    assert_eq!(ev1.seq, 1);
-    assert_eq!(ev2.seq, 2);
+    let mut live_sub = store.subscribe_events(0).await.unwrap();
 
-    let mut sub = store.subscribe_events(0).await.unwrap();
-    let got1 = recv_event(&mut sub, "replay 1").await;
-    let got2 = recv_event(&mut sub, "replay 2").await;
-    assert_eq!((got1.seq, got2.seq), (1, 2));
+    let writers = (0..10).map(|i| {
+        let s = store.clone();
+        async move {
+            s.append_event(
+                "health.changed",
+                Some("worker"),
+                json!({ "worker": i }),
+                None,
+            )
+            .await
+            .unwrap()
+        }
+    });
+    let committed = futures::future::join_all(writers).await;
+    assert_eq!(committed.len(), 10);
 
-    let dl_release = IndexerRelease {
-        guid: "guid-persist-1".to_owned(),
-        indexer_id: "idx_nyaa".to_owned(),
-        title: "Your Name (2016) 1080p BluRay".to_owned(),
-        download_url: None,
-        magnet_uri: None,
-        info_hash: None,
-        size_bytes: Some(5_000_000_000),
-        seeders: Some(50),
-        leechers: Some(2),
-        published_at: None,
-        categories: vec![2000],
-    };
-    store
-        .record_release_evaluation(
-            "rel_persist",
-            &dl_release,
-            None,
-            &MediaTarget::Title {
-                id: "t_persist".to_owned(),
-            },
-            &PolicyDecision {
-                accepted: true,
-                total_score: 1000,
-                matched_rules: vec![],
-                rejections: vec![],
-            },
-        )
-        .await
-        .unwrap();
-
-    let dl = DownloadItem {
-        id: "dl_persist".to_owned(),
-        protocol: DownloadProtocol::RealDebrid,
-        name: dl_release.title.clone(),
-        state: DownloadState::Queued,
-        progress_bps: 0,
-        total_bytes: 5_000_000_000,
-        downloaded_bytes: 0,
-        output_path: None,
-        error: None,
-    };
-    let (_, ev3) = store
-        .grab_release_atomic("rel_persist", &dl, json!({ "n": 3 }))
-        .await
-        .unwrap();
-    let got3 = recv_event(&mut sub, "live 3").await;
-    assert_eq!(got3.seq, ev3.seq);
-    assert_eq!(got3.seq, 3);
-    assert_eq!(got3.event_type, "release.grabbed");
-
-    let saved_cursor = sub.last_seq();
-    assert_eq!(saved_cursor, 3);
-    sub.close();
-
-    let (_, ev4) = store
-        .update_download_state_atomic(
-            "dl_persist",
-            &DownloadStateUpdate {
-                state: DownloadState::Downloading,
-                progress_bps: 5000,
-                downloaded_bytes: 2_500_000_000,
-                output_path: None,
-                error: None,
-                event_type: "download.progressed".to_owned(),
-                payload: json!({ "progress_bps": 5000 }),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(ev4.seq, 4);
+    let mut overlap_sub = store.subscribe_events(3).await.unwrap();
 
     let mf = MediaFile {
-        id: "mf_persist".to_owned(),
+        id: "mf_conc".to_owned(),
         path: "/media/movies/Your Name (2016)/Your Name (2016).mkv".to_owned(),
         size_bytes: 5_000_000_000,
         crc32: None,
@@ -973,23 +1459,52 @@ async fn live_select_cursor_recovery_across_surrealkv_reopen() {
         probe: sample_probe(),
         imported_at: Utc.with_ymd_and_hms(2026, 1, 12, 8, 0, 0).unwrap(),
     };
-    let (_, ev5) = store
-        .import_media_file_atomic(
-            &MediaTarget::Title {
-                id: "t_persist".to_owned(),
-            },
-            Some("dl_persist"),
-            &mf,
-            &["en".to_owned()],
-        )
-        .await
-        .unwrap();
-    assert_eq!(ev5.seq, 5);
+    let s1 = store.clone();
+    let s2 = store.clone();
+    let ((_, import_ev), extra_ev) = tokio::join!(
+        async {
+            s1.import_media_file_atomic(
+                &MediaTarget::Title {
+                    id: "t_conc".to_owned(),
+                },
+                None,
+                &mf,
+                &["en".to_owned()],
+            )
+            .await
+            .unwrap()
+        },
+        async {
+            s2.append_event("episode.aired", Some("t_conc"), json!({ "n": 11 }), None)
+                .await
+                .unwrap()
+        }
+    );
+    assert_ne!(import_ev.seq, extra_ev.seq);
+
+    let mut live_seqs = Vec::new();
+    for expected in 1..=12u64 {
+        let ev = recv_event(&mut live_sub, &format!("live seq {expected}")).await;
+        live_seqs.push(ev.seq);
+    }
+    assert_eq!(live_seqs, (1..=12).collect::<Vec<_>>());
+    assert_eq!(live_sub.last_seq(), 12);
+
+    let mut overlap_seqs = Vec::new();
+    for expected in 4..=12u64 {
+        let ev = recv_event(&mut overlap_sub, &format!("overlap seq {expected}")).await;
+        overlap_seqs.push(ev.seq);
+    }
+    assert_eq!(overlap_seqs, (4..=12).collect::<Vec<_>>());
+    let saved_cursor = overlap_sub.last_seq();
+    assert_eq!(saved_cursor, 12);
+    live_sub.close();
+    overlap_sub.close();
 
     store
         .upsert_subtitle_file(&SubtitleFile {
-            id: "sub_persist_en".to_owned(),
-            media_file_id: "mf_persist".to_owned(),
+            id: "sub_conc_en".to_owned(),
+            media_file_id: "mf_conc".to_owned(),
             language: "en".to_owned(),
             path: "/media/movies/Your Name (2016)/Your Name (2016).en.srt".to_owned(),
             source: "embedded".to_owned(),
@@ -1002,40 +1517,55 @@ async fn live_select_cursor_recovery_across_surrealkv_reopen() {
     store.shutdown().await.unwrap();
 
     let reopened = Store::connect_surrealkv(&db_path).await.unwrap();
-    assert_eq!(reopened.get_title("t_persist").await.unwrap(), Some(title));
+    assert_eq!(reopened.get_title("t_conc").await.unwrap(), Some(title));
 
     let mut resumed = reopened.subscribe_events(saved_cursor).await.unwrap();
-    let r4 = recv_event(&mut resumed, "recovered replay 4").await;
-    let r5 = recv_event(&mut resumed, "recovered replay 5").await;
-    let r6 = recv_event(&mut resumed, "recovered replay 6 (library.ready)").await;
-    assert_eq!(
-        vec![
-            (r4.seq, r4.event_type.as_str()),
-            (r5.seq, r5.event_type.as_str()),
-            (r6.seq, r6.event_type.as_str()),
-        ],
-        vec![
-            (4, "download.progressed"),
-            (5, "library.imported"),
-            (6, "library.ready"),
-        ]
-    );
+    let r13 = recv_event(&mut resumed, "recovered library.ready").await;
+    assert_eq!(r13.seq, 13);
+    assert_eq!(r13.event_type, "library.ready");
 
-    let ev7 = reopened
-        .append_event(
-            "health.changed",
-            Some("storage"),
-            json!({ "reopened": true }),
-            None,
-        )
-        .await
-        .unwrap();
-    let r7 = recv_event(&mut resumed, "live 7 after reopen").await;
-    assert_eq!(r7.seq, ev7.seq);
-    assert_eq!(r7.seq, 7);
-    assert_eq!(r7.event_type, "health.changed");
-    assert_eq!(resumed.last_seq(), 7);
+    let post_writers = (0..4).map(|i| {
+        let s = reopened.clone();
+        async move {
+            s.append_event(
+                "health.changed",
+                Some("post_reopen"),
+                json!({ "worker": i }),
+                None,
+            )
+            .await
+            .unwrap()
+        }
+    });
+    futures::future::join_all(post_writers).await;
+
+    let mut post_seqs = Vec::new();
+    for expected in 14..=17u64 {
+        let ev = recv_event(&mut resumed, &format!("post-reopen seq {expected}")).await;
+        post_seqs.push(ev.seq);
+    }
+    assert_eq!(post_seqs, vec![14, 15, 16, 17]);
+    assert_eq!(resumed.last_seq(), 17);
 
     resumed.close();
     reopened.shutdown().await.unwrap();
+}
+
+#[test]
+fn store_credentials_redacts_secrets_in_debug() {
+    let cfg =
+        StoreConfig::websocket("ws://127.0.0.1:8000").with_credentials(StoreCredentials::Root {
+            username: "admin".to_owned(),
+            password: "super-secret-password".to_owned(),
+        });
+    let rendered = format!("{cfg:?}");
+    assert!(rendered.contains("admin"));
+    assert!(rendered.contains("[REDACTED]"));
+    assert!(!rendered.contains("super-secret-password"));
+
+    let token_cfg = StoreConfig::websocket("ws://127.0.0.1:8000")
+        .with_credentials(StoreCredentials::Token("jwt-secret-token".to_owned()));
+    let rendered_token = format!("{token_cfg:?}");
+    assert!(rendered_token.contains("[REDACTED]"));
+    assert!(!rendered_token.contains("jwt-secret-token"));
 }

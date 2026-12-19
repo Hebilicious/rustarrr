@@ -1,10 +1,12 @@
 mod codec;
+mod download_lifecycle;
 mod error;
 mod events;
 mod queries;
 mod types;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rustarrr_domain::{
@@ -13,20 +15,26 @@ use rustarrr_domain::{
 };
 use serde_json::{Value as JsonValue, json};
 use surrealdb::engine::any::{self, Any};
-use surrealdb::types::{Datetime, RecordId};
+use surrealdb::opt::auth;
+use surrealdb::types::{Datetime, RecordId, SurrealValue};
 use surrealdb::{IndexedResults, Surreal};
+use tokio::sync::Mutex;
 
 use crate::codec::{
     DownloadRow, EpisodeRow, EventLogRow, IndexerRow, MediaFileRow, ProfileRow, RulePackRow,
     RuleScoreRow, SeasonRow, SubtitleFileRow, TitleRow, canon_status_to_str,
-    download_protocol_to_str, download_state_to_str, media_kind_to_str,
+    download_protocol_to_str, download_state_from_str, download_state_to_str, media_kind_to_str,
+};
+use crate::download_lifecycle::{
+    DownloadLifecycle, transition_grab, transition_import, transition_progress,
 };
 pub use crate::error::{StoreError, StoreResult};
 pub use crate::events::EventSubscription;
 pub use crate::types::{
-    DeleteScope, DeleteTargets, DownloadStateUpdate, EventRecord, GrabProvenance, IndexerRecord,
-    MediaTarget, MissingSubtitleTarget, ProfileRecord, RecordRef, ReleaseEvaluationSummary,
-    RulePackRecord, StoreConfig, StoreEndpoint, TitleSearchHit,
+    DeleteScope, DeleteTargets, DownloadStateUpdate, EventRecord, GrabAttempt, GrabProvenance,
+    IndexerRecord, MediaTarget, MissingSubtitleTarget, ProfileRecord, RecordRef,
+    ReleaseEvaluationSummary, RulePackRecord, StoreConfig, StoreCredentials, StoreEndpoint,
+    TitleSearchHit,
 };
 pub use rustarrr_domain;
 
@@ -38,19 +46,70 @@ fn txn_return_index(response: &IndexedResults) -> usize {
     response.num_statements().saturating_sub(2)
 }
 
+#[derive(Debug, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+struct DownloadLifecycleRow {
+    state: String,
+    imported: bool,
+}
+
 #[derive(Clone)]
 pub struct Store {
     db: Surreal<Any>,
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl Store {
     pub async fn open(config: &StoreConfig) -> StoreResult<Self> {
         let db = any::connect(config.endpoint.to_connect_uri()).await?;
+        if let Some(credentials) = &config.credentials {
+            match credentials {
+                StoreCredentials::Root { username, password } => {
+                    db.signin(auth::Root {
+                        username: username.clone(),
+                        password: password.clone(),
+                    })
+                    .await?;
+                }
+                StoreCredentials::Namespace {
+                    namespace,
+                    username,
+                    password,
+                } => {
+                    db.signin(auth::Namespace {
+                        namespace: namespace.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                    })
+                    .await?;
+                }
+                StoreCredentials::Database {
+                    namespace,
+                    database,
+                    username,
+                    password,
+                } => {
+                    db.signin(auth::Database {
+                        namespace: namespace.clone(),
+                        database: database.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                    })
+                    .await?;
+                }
+                StoreCredentials::Token(token) => {
+                    db.authenticate(token.as_str()).await?;
+                }
+            }
+        }
         db.use_ns(&config.namespace)
             .use_db(&config.database)
             .await?;
         db.query(SCHEMA_0001_INIT).await?.check()?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            write_lock: Arc::new(Mutex::new(())),
+        })
     }
 
     pub async fn connect_memory() -> StoreResult<Self> {
@@ -64,6 +123,24 @@ impl Store {
     pub async fn shutdown(self) -> StoreResult<()> {
         self.db.shutdown().await?;
         Ok(())
+    }
+
+    async fn load_download_lifecycle(
+        &self,
+        download_id: &str,
+    ) -> StoreResult<Option<DownloadLifecycle>> {
+        let mut response = self
+            .db
+            .query("SELECT state, imported FROM ONLY type::record('download', $id)")
+            .bind(("id", download_id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<DownloadLifecycleRow> = response.take(0)?;
+        row.map(|r| {
+            let state = download_state_from_str(&r.state)?;
+            Ok(DownloadLifecycle::from_persisted(state, r.imported))
+        })
+        .transpose()
     }
 
     pub async fn upsert_title(&self, title: &Title) -> StoreResult<Title> {
@@ -128,12 +205,16 @@ impl Store {
             .query(
                 "BEGIN TRANSACTION; \
                  LET $t = type::record('title', $title_id); \
+                 IF (SELECT VALUE id FROM ONLY $t) = NONE { \
+                    THROW 'title not found'; \
+                 }; \
                  LET $s = type::record('season', $id); \
                  LET $row = (UPSERT ONLY $s SET \
                     title_id = $title_id, \
                     season_number = $season_number, \
                     monitored = $monitored \
                  RETURN AFTER); \
+                 DELETE has_season WHERE out = $s AND in != $t; \
                  IF array::len(SELECT VALUE id FROM has_season WHERE in = $t AND out = $s) = 0 { \
                     RELATE $t->has_season->$s; \
                  }; \
@@ -162,6 +243,9 @@ impl Store {
             .query(
                 "BEGIN TRANSACTION; \
                  LET $s = type::record('season', $season_id); \
+                 IF (SELECT VALUE id FROM ONLY $s) = NONE { \
+                    THROW 'season not found'; \
+                 }; \
                  LET $e = type::record('episode', $id); \
                  LET $row = (UPSERT ONLY $e SET \
                     title_id = $title_id, \
@@ -173,6 +257,7 @@ impl Store {
                     monitored = $monitored, \
                     canon_status = $canon_status \
                  RETURN AFTER); \
+                 DELETE has_episode WHERE out = $e AND in != $s; \
                  IF array::len(SELECT VALUE id FROM has_episode WHERE in = $s AND out = $e) = 0 { \
                     RELATE $s->has_episode->$e; \
                  }; \
@@ -376,9 +461,14 @@ impl Store {
     pub async fn grab_release_atomic(
         &self,
         release_id: &str,
+        target: &MediaTarget,
         download: &DownloadItem,
         payload: JsonValue,
     ) -> StoreResult<(DownloadItem, EventRecord)> {
+        let _guard = self.write_lock.lock().await;
+        let current = self.load_download_lifecycle(&download.id).await?;
+        let next = transition_grab(current, download.state)?;
+
         let total_bytes = i64::try_from(download.total_bytes).map_err(|_| {
             StoreError::InvalidInput(format!("total_bytes overflow: {}", download.total_bytes))
         })?;
@@ -388,6 +478,7 @@ impl Store {
                 download.downloaded_bytes
             ))
         })?;
+        let target_rec = RecordId::new(target.table(), target.id().to_owned());
 
         let mut response = self
             .db
@@ -396,6 +487,9 @@ impl Store {
                  LET $rel = type::record('release', $release_id); \
                  IF (SELECT VALUE id FROM ONLY $rel) = NONE { \
                     THROW 'release not found'; \
+                 }; \
+                 IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'grab target not found'; \
                  }; \
                  LET $dl = type::record('download', $download_id); \
                  LET $dl_row = (UPSERT ONLY $dl SET \
@@ -407,14 +501,19 @@ impl Store {
                     downloaded_bytes = $downloaded_bytes, \
                     output_path = $output_path, \
                     error = $error, \
-                    imported = false, \
+                    imported = $imported, \
                     updated_at = time::now() \
                  RETURN AFTER); \
                  IF array::len(SELECT VALUE id FROM grabbed_as WHERE in = $rel AND out = $dl) = 0 { \
                     RELATE $rel->grabbed_as->$dl SET grabbed_at = time::now(); \
                  }; \
+                 DELETE grabbed_for WHERE in = $dl AND out != $target; \
+                 IF array::len(SELECT VALUE id FROM grabbed_for WHERE in = $dl AND out = $target) = 0 { \
+                    RELATE $dl->grabbed_for->$target; \
+                 }; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
                  LET $ev = (CREATE ONLY event_log SET \
-                    seq = sequence::nextval('event_seq'), \
+                    seq = $counter.seq, \
                     event_type = 'release.grabbed', \
                     entity_id = $download_id, \
                     payload = $payload, \
@@ -424,10 +523,12 @@ impl Store {
                  COMMIT TRANSACTION;",
             )
             .bind(("release_id", release_id.to_owned()))
+            .bind(("target", target_rec))
             .bind(("download_id", download.id.clone()))
             .bind(("protocol", download_protocol_to_str(download.protocol).to_owned()))
             .bind(("name", download.name.clone()))
-            .bind(("state", download_state_to_str(download.state).to_owned()))
+            .bind(("state", download_state_to_str(next.state).to_owned()))
+            .bind(("imported", next.imported))
             .bind(("progress_bps", i64::from(download.progress_bps)))
             .bind(("total_bytes", total_bytes))
             .bind(("downloaded_bytes", downloaded_bytes))
@@ -457,6 +558,16 @@ impl Store {
         download_id: &str,
         update: &DownloadStateUpdate,
     ) -> StoreResult<(DownloadItem, EventRecord)> {
+        let _guard = self.write_lock.lock().await;
+        let current = self
+            .load_download_lifecycle(download_id)
+            .await?
+            .ok_or_else(|| StoreError::NotFound {
+                table: "download",
+                id: download_id.to_owned(),
+            })?;
+        let next = transition_progress(current, update.state)?;
+
         let downloaded_i64 = i64::try_from(update.downloaded_bytes).map_err(|_| {
             StoreError::InvalidInput(format!(
                 "downloaded_bytes overflow: {}",
@@ -474,14 +585,16 @@ impl Store {
                  }; \
                  LET $dl_row = (UPDATE ONLY $dl SET \
                     state = $state, \
+                    imported = $imported, \
                     progress_bps = $progress_bps, \
                     downloaded_bytes = $downloaded_bytes, \
                     output_path = $output_path, \
                     error = $error, \
                     updated_at = time::now() \
                  RETURN AFTER); \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
                  LET $ev = (CREATE ONLY event_log SET \
-                    seq = sequence::nextval('event_seq'), \
+                    seq = $counter.seq, \
                     event_type = $event_type, \
                     entity_id = $download_id, \
                     payload = $payload, \
@@ -491,7 +604,8 @@ impl Store {
                  COMMIT TRANSACTION;",
             )
             .bind(("download_id", download_id.to_owned()))
-            .bind(("state", download_state_to_str(update.state).to_owned()))
+            .bind(("state", download_state_to_str(next.state).to_owned()))
+            .bind(("imported", next.imported))
             .bind(("progress_bps", i64::from(update.progress_bps)))
             .bind(("downloaded_bytes", downloaded_i64))
             .bind(("output_path", update.output_path.clone()))
@@ -523,6 +637,16 @@ impl Store {
         media_file: &MediaFile,
         required_subtitle_languages: &[String],
     ) -> StoreResult<(MediaFile, EventRecord)> {
+        let _guard = self.write_lock.lock().await;
+        let dl_transition = match download_id {
+            Some(dl_id) => match self.load_download_lifecycle(dl_id).await? {
+                Some(current) => Some(transition_import(current)?),
+                None => None,
+            },
+            None => None,
+        };
+        let dl_state_str = dl_transition.map(|t| download_state_to_str(t.state).to_owned());
+
         let size_bytes = i64::try_from(media_file.size_bytes).map_err(|_| {
             StoreError::InvalidInput(format!("size_bytes overflow: {}", media_file.size_bytes))
         })?;
@@ -545,6 +669,17 @@ impl Store {
                     THROW 'import target not found'; \
                  }; \
                  LET $mf = type::record('media_file', $media_file_id); \
+                 LET $existing = (SELECT ready_emitted, required_subtitle_languages FROM ONLY $mf); \
+                 LET $added_required = IF $existing != NONE { \
+                    array::complement($required_subtitle_languages, $existing.required_subtitle_languages ?? []) \
+                 } ELSE { \
+                    [] \
+                 }; \
+                 LET $next_ready_emitted = IF $existing != NONE AND array::len($added_required) = 0 { \
+                    $existing.ready_emitted ?? false \
+                 } ELSE { \
+                    false \
+                 }; \
                  LET $mf_row = (UPSERT ONLY $mf SET \
                     path = $path, \
                     size_bytes = $size_bytes, \
@@ -552,7 +687,7 @@ impl Store {
                     jellyfin_item_id = $jellyfin_item_id, \
                     probe = $probe, \
                     required_subtitle_languages = $required_subtitle_languages, \
-                    ready_emitted = false, \
+                    ready_emitted = $next_ready_emitted, \
                     imported_at = $imported_at \
                  RETURN AFTER); \
                  IF array::len(SELECT VALUE id FROM backed_by WHERE in = $target AND out = $mf) = 0 { \
@@ -563,13 +698,14 @@ impl Store {
                     IF (SELECT VALUE id FROM ONLY $dl) = NONE { \
                         THROW 'download not found'; \
                     }; \
-                    UPDATE $dl SET imported = true, state = 'completed', updated_at = time::now(); \
+                    UPDATE $dl SET imported = true, state = $dl_state, updated_at = time::now(); \
                     IF array::len(SELECT VALUE id FROM imported_as WHERE in = $dl AND out = $mf) = 0 { \
                         RELATE $dl->imported_as->$mf SET imported_at = time::now(); \
                     }; \
                  }; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
                  LET $ev = (CREATE ONLY event_log SET \
-                    seq = sequence::nextval('event_seq'), \
+                    seq = $counter.seq, \
                     event_type = 'library.imported', \
                     entity_id = $media_file_id, \
                     payload = $payload, \
@@ -580,6 +716,7 @@ impl Store {
             )
             .bind(("target", target_rec))
             .bind(("download_id", download_id.map(str::to_owned)))
+            .bind(("dl_state", dl_state_str))
             .bind(("media_file_id", media_file.id.clone()))
             .bind(("path", media_file.path.clone()))
             .bind(("size_bytes", size_bytes))
@@ -611,6 +748,7 @@ impl Store {
     }
 
     pub async fn upsert_subtitle_file(&self, subtitle: &SubtitleFile) -> StoreResult<SubtitleFile> {
+        let _guard = self.write_lock.lock().await;
         let mut response = self
             .db
             .query(
@@ -628,6 +766,7 @@ impl Store {
                     verified = $verified, \
                     synced = $synced \
                  RETURN AFTER); \
+                 DELETE has_subtitle WHERE out = $sub AND in != $mf; \
                  IF array::len(SELECT VALUE id FROM has_subtitle WHERE in = $mf AND out = $sub) = 0 { \
                     RELATE $mf->has_subtitle->$sub; \
                  }; \
@@ -660,16 +799,21 @@ impl Store {
         payload: JsonValue,
         occurred_at: Option<DateTime<Utc>>,
     ) -> StoreResult<EventRecord> {
+        let _guard = self.write_lock.lock().await;
         let mut response = self
             .db
             .query(
-                "CREATE event_log SET \
-                    seq = sequence::nextval('event_seq'), \
+                "BEGIN TRANSACTION; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+                 LET $ev = (CREATE ONLY event_log SET \
+                    seq = $counter.seq, \
                     event_type = $event_type, \
                     entity_id = $entity_id, \
                     payload = $payload, \
                     occurred_at = $occurred_at \
-                 RETURN AFTER",
+                 RETURN AFTER); \
+                 RETURN $ev; \
+                 COMMIT TRANSACTION;",
             )
             .bind(("event_type", event_type.to_owned()))
             .bind(("entity_id", entity_id.map(str::to_owned)))
@@ -681,7 +825,7 @@ impl Store {
             .await?
             .check()?;
 
-        let row: Option<EventLogRow> = response.take(0)?;
+        let row: Option<EventLogRow> = response.take(txn_return_index(&response))?;
         row.ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
             .into_record()
     }

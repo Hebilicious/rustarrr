@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
-use rustarrr_domain::DownloadState;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 use surrealdb::types::{Datetime, RecordId, SurrealValue};
@@ -9,11 +8,29 @@ use surrealdb::types::{Datetime, RecordId, SurrealValue};
 use crate::codec::{
     RuleScoreRow, TitleRow, download_state_from_str, record_id_key_string, record_ref,
 };
+use crate::download_lifecycle::DownloadLifecycle;
 use crate::error::{StoreError, StoreResult};
 use crate::types::{
-    DeleteScope, DeleteTargets, GrabProvenance, MediaTarget, MissingSubtitleTarget, RecordRef,
-    ReleaseEvaluationSummary, TitleSearchHit,
+    DeleteScope, DeleteTargets, GrabAttempt, GrabProvenance, MediaTarget, MissingSubtitleTarget,
+    RecordRef, ReleaseEvaluationSummary, TitleSearchHit,
 };
+
+#[derive(Debug, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+struct AttemptMediaFileProjection {
+    id: RecordId,
+    path: String,
+}
+
+#[derive(Debug, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+struct AttemptProjection {
+    id: RecordId,
+    state: String,
+    imported: bool,
+    targets: Vec<RecordId>,
+    media_files: Vec<AttemptMediaFileProjection>,
+}
 
 #[derive(Debug, SurrealValue)]
 #[surreal(crate = "surrealdb::types")]
@@ -25,10 +42,7 @@ struct ProvenanceRow {
     score: i64,
     matched_rules: Vec<RuleScoreRow>,
     rejections: Vec<String>,
-    download_ids: Vec<RecordId>,
-    download_states: Vec<String>,
-    media_file_ids: Vec<RecordId>,
-    media_file_paths: Vec<String>,
+    attempts: Vec<AttemptProjection>,
 }
 
 #[derive(Debug, SurrealValue)]
@@ -139,29 +153,47 @@ pub(crate) async fn grab_provenance(
                 score, \
                 matched_rules, \
                 rejections, \
-                in->grabbed_as->download.id AS download_ids, \
-                in->grabbed_as->download.state AS download_states, \
-                in->grabbed_as->download->imported_as->media_file.id AS media_file_ids, \
-                in->grabbed_as->download->imported_as->media_file.path AS media_file_paths \
+                in->grabbed_as->download.{ \
+                    id, \
+                    state, \
+                    imported, \
+                    targets: ->grabbed_for.out, \
+                    media_files: ->imported_as->media_file.{ id, path } \
+                } AS attempts \
              FROM evaluated_for \
              WHERE out = $target \
              ORDER BY score DESC",
         )
-        .bind(("target", target_id))
+        .bind(("target", target_id.clone()))
         .await?
         .check()?;
 
     let rows: Vec<ProvenanceRow> = response.take(0)?;
     let mut candidates = Vec::with_capacity(rows.len());
     for row in rows {
-        let download_id = row.download_ids.first().map(record_id_key_string);
-        let download_state = row
-            .download_states
-            .first()
-            .map(|s| download_state_from_str(s))
-            .transpose()?;
-        let media_file_id = row.media_file_ids.first().map(record_id_key_string);
-        let media_file_path = row.media_file_paths.first().cloned();
+        let mut attempts = Vec::new();
+        for attempt in row.attempts {
+            if !attempt.targets.contains(&target_id) {
+                continue;
+            }
+            let download_state = download_state_from_str(&attempt.state)?;
+            let mf = attempt.media_files.first();
+            attempts.push(GrabAttempt {
+                download_id: record_id_key_string(&attempt.id),
+                download_state,
+                imported: attempt.imported,
+                media_file_id: mf.map(|m| record_id_key_string(&m.id)),
+                media_file_path: mf.map(|m| m.path.clone()),
+            });
+        }
+        attempts.sort_by(|a, b| a.download_id.cmp(&b.download_id));
+
+        let primary = attempts
+            .iter()
+            .find(|a| a.media_file_id.is_some())
+            .or_else(|| attempts.iter().find(|a| a.imported))
+            .or_else(|| attempts.last());
+
         let matched_rules = row
             .matched_rules
             .into_iter()
@@ -178,11 +210,12 @@ pub(crate) async fn grab_provenance(
             score,
             matched_rules,
             rejections: row.rejections,
-            grabbed: download_id.is_some(),
-            download_id,
-            download_state,
-            media_file_id,
-            media_file_path,
+            grabbed: !attempts.is_empty(),
+            download_id: primary.map(|a| a.download_id.clone()),
+            download_state: primary.map(|a| a.download_state),
+            media_file_id: primary.and_then(|a| a.media_file_id.clone()),
+            media_file_path: primary.and_then(|a| a.media_file_path.clone()),
+            attempts,
         });
     }
 
@@ -297,19 +330,8 @@ pub(crate) async fn missing_subtitles_for_aired_episodes(
 }
 
 fn is_active_or_unimported(download: &DownloadDeleteProjection) -> StoreResult<bool> {
-    if !download.imported {
-        return Ok(true);
-    }
     let state = download_state_from_str(&download.state)?;
-    Ok(matches!(
-        state,
-        DownloadState::Queued
-            | DownloadState::Resolving
-            | DownloadState::Downloading
-            | DownloadState::Seeding
-            | DownloadState::Paused
-            | DownloadState::ReroutedToBitTorrent
-    ))
+    Ok(DownloadLifecycle::from_persisted(state, download.imported).is_delete_candidate())
 }
 
 fn collect_media_file_targets(
@@ -368,7 +390,7 @@ pub(crate) async fn delete_targets(
                 .query(
                     "SELECT \
                         id, \
-                        external_ids.jellyfin AS jellyfin_item_id, \
+                        external_ids.jellyfin ?? NONE AS jellyfin_item_id, \
                         ->has_season->season.id AS season_ids, \
                         ->has_season->season->has_episode->episode.id AS episode_ids, \
                         ->backed_by->media_file.{ \
@@ -385,8 +407,8 @@ pub(crate) async fn delete_targets(
                             subtitles: ->has_subtitle->subtitle_file.{ id, path }, \
                             downloads: <-imported_as<-download.{ id, state, imported, output_path } \
                         } AS episode_files, \
-                        <-evaluated_for<-release->grabbed_as->download.{ id, state, imported, output_path } AS direct_downloads, \
-                        ->has_season->season->has_episode->episode<-evaluated_for<-release->grabbed_as->download.{ id, state, imported, output_path } AS episode_downloads \
+                        <-grabbed_for<-download.{ id, state, imported, output_path } AS direct_downloads, \
+                        ->has_season->season->has_episode->episode<-grabbed_for<-download.{ id, state, imported, output_path } AS episode_downloads \
                      FROM ONLY $target",
                 )
                 .bind(("target", title_rec))
@@ -446,7 +468,7 @@ pub(crate) async fn delete_targets(
                             subtitles: ->has_subtitle->subtitle_file.{ id, path }, \
                             downloads: <-imported_as<-download.{ id, state, imported, output_path } \
                         } AS media_files, \
-                        <-evaluated_for<-release->grabbed_as->download.{ id, state, imported, output_path } AS downloads \
+                        <-grabbed_for<-download.{ id, state, imported, output_path } AS downloads \
                      FROM ONLY $target",
                 )
                 .bind(("target", ep_rec))

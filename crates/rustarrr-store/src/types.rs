@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::PathBuf;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -23,11 +24,67 @@ impl StoreEndpoint {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum StoreCredentials {
+    Root {
+        username: String,
+        password: String,
+    },
+    Namespace {
+        namespace: String,
+        username: String,
+        password: String,
+    },
+    Database {
+        namespace: String,
+        database: String,
+        username: String,
+        password: String,
+    },
+    Token(String),
+}
+
+impl fmt::Debug for StoreCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root { username, .. } => f
+                .debug_struct("Root")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::Namespace {
+                namespace,
+                username,
+                ..
+            } => f
+                .debug_struct("Namespace")
+                .field("namespace", namespace)
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::Database {
+                namespace,
+                database,
+                username,
+                ..
+            } => f
+                .debug_struct("Database")
+                .field("namespace", namespace)
+                .field("database", database)
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::Token(_) => f.debug_tuple("Token").field(&"[REDACTED]").finish(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreConfig {
     pub endpoint: StoreEndpoint,
     pub namespace: String,
     pub database: String,
+    pub credentials: Option<StoreCredentials>,
 }
 
 impl StoreConfig {
@@ -36,6 +93,7 @@ impl StoreConfig {
             endpoint: StoreEndpoint::Memory,
             namespace: "rustarrr".to_owned(),
             database: "main".to_owned(),
+            credentials: None,
         }
     }
 
@@ -44,6 +102,7 @@ impl StoreConfig {
             endpoint: StoreEndpoint::SurrealKv(path.into()),
             namespace: "rustarrr".to_owned(),
             database: "main".to_owned(),
+            credentials: None,
         }
     }
 
@@ -52,7 +111,13 @@ impl StoreConfig {
             endpoint: StoreEndpoint::WebSocket(url.into()),
             namespace: "rustarrr".to_owned(),
             database: "main".to_owned(),
+            credentials: None,
         }
+    }
+
+    pub fn with_credentials(mut self, credentials: StoreCredentials) -> Self {
+        self.credentials = Some(credentials);
+        self
     }
 }
 
@@ -121,6 +186,15 @@ impl MediaTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrabAttempt {
+    pub download_id: String,
+    pub download_state: DownloadState,
+    pub imported: bool,
+    pub media_file_id: Option<String>,
+    pub media_file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseEvaluationSummary {
     pub release_id: String,
     pub release_title: String,
@@ -130,6 +204,7 @@ pub struct ReleaseEvaluationSummary {
     pub matched_rules: Vec<RuleScore>,
     pub rejections: Vec<String>,
     pub grabbed: bool,
+    pub attempts: Vec<GrabAttempt>,
     pub download_id: Option<String>,
     pub download_state: Option<DownloadState>,
     pub media_file_id: Option<String>,
