@@ -468,6 +468,9 @@ impl Store {
         let _guard = self.write_lock.lock().await;
         let current = self.load_download_lifecycle(&download.id).await?;
         let next = transition_grab(current, download.state)?;
+        let expected_state =
+            current.map(|c| download_state_to_str(c.to_persisted().state).to_owned());
+        let expected_imported = current.map(|c| c.to_persisted().imported);
 
         let total_bytes = i64::try_from(download.total_bytes).map_err(|_| {
             StoreError::InvalidInput(format!("total_bytes overflow: {}", download.total_bytes))
@@ -492,6 +495,13 @@ impl Store {
                     THROW 'grab target not found'; \
                  }; \
                  LET $dl = type::record('download', $download_id); \
+                 LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+                 IF $expected_state IS NONE AND $existing_dl != NONE { \
+                    THROW 'concurrent download lifecycle conflict'; \
+                 }; \
+                 IF $expected_state IS NOT NONE AND ($existing_dl = NONE OR $existing_dl.state != $expected_state OR $existing_dl.imported != $expected_imported) { \
+                    THROW 'concurrent download lifecycle conflict'; \
+                 }; \
                  LET $dl_row = (UPSERT ONLY $dl SET \
                     protocol = $protocol, \
                     name = $name, \
@@ -504,6 +514,7 @@ impl Store {
                     imported = $imported, \
                     updated_at = time::now() \
                  RETURN AFTER); \
+                 DELETE grabbed_as WHERE out = $dl AND in != $rel; \
                  IF array::len(SELECT VALUE id FROM grabbed_as WHERE in = $rel AND out = $dl) = 0 { \
                     RELATE $rel->grabbed_as->$dl SET grabbed_at = time::now(); \
                  }; \
@@ -525,6 +536,8 @@ impl Store {
             .bind(("release_id", release_id.to_owned()))
             .bind(("target", target_rec))
             .bind(("download_id", download.id.clone()))
+            .bind(("expected_state", expected_state))
+            .bind(("expected_imported", expected_imported))
             .bind(("protocol", download_protocol_to_str(download.protocol).to_owned()))
             .bind(("name", download.name.clone()))
             .bind(("state", download_state_to_str(next.state).to_owned()))
@@ -580,8 +593,12 @@ impl Store {
             .query(
                 "BEGIN TRANSACTION; \
                  LET $dl = type::record('download', $download_id); \
-                 IF (SELECT VALUE id FROM ONLY $dl) = NONE { \
+                 LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+                 IF $existing_dl = NONE { \
                     THROW 'download not found'; \
+                 }; \
+                 IF $existing_dl.state != $expected_state OR $existing_dl.imported != $expected_imported { \
+                    THROW 'concurrent download lifecycle conflict'; \
                  }; \
                  LET $dl_row = (UPDATE ONLY $dl SET \
                     state = $state, \
@@ -604,6 +621,11 @@ impl Store {
                  COMMIT TRANSACTION;",
             )
             .bind(("download_id", download_id.to_owned()))
+            .bind((
+                "expected_state",
+                download_state_to_str(current.to_persisted().state).to_owned(),
+            ))
+            .bind(("expected_imported", current.to_persisted().imported))
             .bind(("state", download_state_to_str(next.state).to_owned()))
             .bind(("imported", next.imported))
             .bind(("progress_bps", i64::from(update.progress_bps)))
@@ -638,12 +660,16 @@ impl Store {
         required_subtitle_languages: &[String],
     ) -> StoreResult<(MediaFile, EventRecord)> {
         let _guard = self.write_lock.lock().await;
-        let dl_transition = match download_id {
+        let (dl_transition, expected_dl_state, expected_dl_imported) = match download_id {
             Some(dl_id) => match self.load_download_lifecycle(dl_id).await? {
-                Some(current) => Some(transition_import(current)?),
-                None => None,
+                Some(current) => (
+                    Some(transition_import(current)?),
+                    Some(download_state_to_str(current.to_persisted().state).to_owned()),
+                    Some(current.to_persisted().imported),
+                ),
+                None => (None, None, None),
             },
-            None => None,
+            None => (None, None, None),
         };
         let dl_state_str = dl_transition.map(|t| download_state_to_str(t.state).to_owned());
 
@@ -693,17 +719,24 @@ impl Store {
                  IF array::len(SELECT VALUE id FROM backed_by WHERE in = $target AND out = $mf) = 0 { \
                     RELATE $target->backed_by->$mf; \
                  }; \
+                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
                  IF $download_id IS NOT NONE { \
                     LET $dl = type::record('download', $download_id); \
-                    IF (SELECT VALUE id FROM ONLY $dl) = NONE { \
+                    LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+                    IF $existing_dl = NONE { \
                         THROW 'download not found'; \
+                    }; \
+                    IF $existing_dl.state != $expected_dl_state OR $existing_dl.imported != $expected_dl_imported { \
+                        THROW 'concurrent download lifecycle conflict'; \
+                    }; \
+                    IF array::len(SELECT VALUE id FROM grabbed_for WHERE in = $dl AND out = $target) = 0 { \
+                        THROW 'download not grabbed for import target'; \
                     }; \
                     UPDATE $dl SET imported = true, state = $dl_state, updated_at = time::now(); \
                     IF array::len(SELECT VALUE id FROM imported_as WHERE in = $dl AND out = $mf) = 0 { \
                         RELATE $dl->imported_as->$mf SET imported_at = time::now(); \
                     }; \
                  }; \
-                 LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
                  LET $ev = (CREATE ONLY event_log SET \
                     seq = $counter.seq, \
                     event_type = 'library.imported', \
@@ -716,6 +749,8 @@ impl Store {
             )
             .bind(("target", target_rec))
             .bind(("download_id", download_id.map(str::to_owned)))
+            .bind(("expected_dl_state", expected_dl_state))
+            .bind(("expected_dl_imported", expected_dl_imported))
             .bind(("dl_state", dl_state_str))
             .bind(("media_file_id", media_file.id.clone()))
             .bind(("path", media_file.path.clone()))

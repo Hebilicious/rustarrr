@@ -41,6 +41,35 @@ impl DownloadLifecycle {
             Self::Imported { seeding } => *seeding,
         }
     }
+
+    pub(crate) fn to_persisted(self) -> PersistedDownloadTransition {
+        match self {
+            Self::Active(state) => PersistedDownloadTransition {
+                state,
+                imported: false,
+            },
+            Self::ReadyToImport { seeding } => PersistedDownloadTransition {
+                state: if seeding {
+                    DownloadState::Seeding
+                } else {
+                    DownloadState::Completed
+                },
+                imported: false,
+            },
+            Self::Failed => PersistedDownloadTransition {
+                state: DownloadState::Failed,
+                imported: false,
+            },
+            Self::Imported { seeding } => PersistedDownloadTransition {
+                state: if seeding {
+                    DownloadState::Seeding
+                } else {
+                    DownloadState::Completed
+                },
+                imported: true,
+            },
+        }
+    }
 }
 
 pub(crate) fn transition_grab(
