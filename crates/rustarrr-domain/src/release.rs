@@ -59,6 +59,8 @@ pub struct ParsedRelease {
     pub title: String,
     pub year: Option<u16>,
     pub season: Option<u32>,
+    #[serde(default)]
+    pub seasons: Vec<u32>,
     pub episodes: Vec<u32>,
     pub absolute_episodes: Vec<u32>,
     pub release_type: ReleaseType,

@@ -15,6 +15,7 @@ fn oracle_to_parsed(answer: &OracleParseAnswer, raw_title: &str) -> ParsedReleas
         title: answer.title.clone(),
         year: answer.year,
         season: answer.season,
+        seasons: Vec::new(),
         episodes: answer.episodes.clone(),
         absolute_episodes: answer.absolute_episodes.clone(),
         release_type: answer.release_type,
