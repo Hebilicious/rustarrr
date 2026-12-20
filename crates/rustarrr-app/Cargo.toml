@@ -17,6 +17,7 @@ acid-cat-core = "0.35.0"
 chrono = { workspace = true, features = ["clock"] }
 futures = "0.3.34"
 http = "1.6.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query", "gzip", "deflate", "brotli"] }
 rustarrr-domain.workspace = true
 rustarrr-download.workspace = true
 rustarrr-import.workspace = true
@@ -29,13 +30,17 @@ rustarrr-subtitles.workspace = true
 schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11.3"
 thiserror.workspace = true
 tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 tokio-util = "0.7.20"
+url = "2.5.9"
 
 [dev-dependencies]
+axum = "0.8.9"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1"] }
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 proptest = "1.12.0"
+tempfile = "3.27.0"

@@ -21,14 +21,15 @@ use crate::schema::{
     LibraryAddOutput, LibraryImportFailure, LibraryImportInput, LibraryImportOutput,
     LibraryImportedPayload, LibraryListFailure, LibraryListInput, LibraryListOutput,
     LibraryReadyPayload, LibraryRemoveFailure, LibraryRemoveInput, LibraryRemoveOutput,
-    LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput, PolicyListFailure,
-    PolicyListOutput, PolicySetFailure, PolicySetInput, PolicySetOutput, ProfileListFailure,
-    ProfileListOutput, ProfileSetFailure, ProfileSetInput, ProfileSetOutput, ReleaseGrabbedPayload,
-    StreamFindFailure, StreamFindInput, StreamFindOutput, SubtitleCheckFailure, SubtitleCheckInput,
-    SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput, SubtitleFindOutput,
-    SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput, SubtitleSyncFailure,
-    SubtitleSyncInput, SubtitleSyncOutput, TitleEventFilter, TitleFindFailure, TitleFindInput,
-    TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput,
+    LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput, MigrateImportFailure,
+    MigrateImportInput, MigrateImportOutput, PolicyListFailure, PolicyListOutput, PolicySetFailure,
+    PolicySetInput, PolicySetOutput, ProfileListFailure, ProfileListOutput, ProfileSetFailure,
+    ProfileSetInput, ProfileSetOutput, ReleaseGrabbedPayload, ShadowDiffFailure, ShadowDiffInput,
+    ShadowDiffOutput, StreamFindFailure, StreamFindInput, StreamFindOutput, SubtitleCheckFailure,
+    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
+    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput,
+    SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncOutput, TitleEventFilter, TitleFindFailure,
+    TitleFindInput, TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput,
 };
 use crate::state::{AppContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE};
 use crate::surfaces::{TARGET_API, TARGET_CLI, TARGET_MCP, run_daemon_serve, run_mcp_stdio};
@@ -166,6 +167,7 @@ fn build_app_with_provider(
     .output::<LibraryRemoveOutput>()
     .failures::<LibraryRemoveFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("library.remove")?;
         match call.context().library_remove(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -184,6 +186,7 @@ fn build_app_with_provider(
     .output::<LibraryImportOutput>()
     .failures::<LibraryImportFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("library.import")?;
         match call.context().library_import(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -231,6 +234,7 @@ fn build_app_with_provider(
     .output::<DownloadGrabOutput>()
     .failures::<DownloadGrabFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("download.grab")?;
         match call.context().download_grab(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -249,6 +253,7 @@ fn build_app_with_provider(
     .output::<DownloadMagnetOutput>()
     .failures::<DownloadMagnetFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("download.magnet")?;
         match call.context().download_magnet(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -267,6 +272,7 @@ fn build_app_with_provider(
     .output::<DownloadCancelOutput>()
     .failures::<DownloadCancelFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("download.cancel")?;
         match call.context().download_cancel(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -383,6 +389,7 @@ fn build_app_with_provider(
     .output::<SubtitleGetOutput>()
     .failures::<SubtitleGetFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("subtitle.get")?;
         match call.context().subtitle_get(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -401,6 +408,7 @@ fn build_app_with_provider(
     .output::<SubtitleSyncOutput>()
     .failures::<SubtitleSyncFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("subtitle.sync")?;
         match call.context().subtitle_sync(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -492,6 +500,36 @@ fn build_app_with_provider(
     .output::<HealthGetOutput>()
     .failures::<HealthGetFailure>()
     .run(|(), call| async move { Ok(call.context().health_get()) });
+
+    let migrate_import = Capability::new(
+        "migrate.import",
+        "Import library state, profiles, Rego-compiled custom formats, indexers, history, and blocklists from Radarr, Sonarr, Prowlarr, and Bazarr with zero-loss count verification.",
+    )
+    .audience(PUBLIC_TARGETS)
+    .access(SCOPE_ADMIN)
+    .destructive(false)
+    .idempotent(true)
+    .input::<MigrateImportInput>()
+    .output::<MigrateImportOutput>()
+    .failures::<MigrateImportFailure>()
+    .run(|input, call| async move { call.context().migrate_import(input).await });
+
+    let shadow_diff = Capability::new(
+        "shadow.diff",
+        "Inspect shadow-mode evaluation runs and recorded decision divergences between rustarrr and legacy apps.",
+    )
+    .audience(PUBLIC_TARGETS)
+    .access(SCOPE_MEDIA_READ)
+    .read_only()
+    .input::<ShadowDiffInput>()
+    .output::<ShadowDiffOutput>()
+    .failures::<ShadowDiffFailure>()
+    .run(|input, call| async move {
+        match call.context().shadow_diff(input).await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let daemon_serve = Capability::new(
         "daemon.serve",
@@ -823,6 +861,8 @@ fn build_app_with_provider(
         .capability(maybe_forward_cap(policy_list, &remote))
         .capability(maybe_forward_cap(policy_set, &remote))
         .capability(maybe_forward_cap(health_get, &remote))
+        .capability(maybe_forward_cap(migrate_import, &remote))
+        .capability(maybe_forward_cap(shadow_diff, &remote))
         .capability(daemon_serve)
         .capability(daemon_mcp)
         .event(maybe_forward_event(release_grabbed, &remote))

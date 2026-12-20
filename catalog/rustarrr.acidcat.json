@@ -400,6 +400,54 @@
       ],
       "type": "object"
     },
+    "ImportCategoryCount": {
+      "properties": {
+        "matched": {
+          "type": "boolean"
+        },
+        "persisted": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source",
+        "persisted",
+        "matched"
+      ],
+      "type": "object"
+    },
+    "ImportCompiledPackSummary": {
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "compiledOk": {
+          "type": "boolean"
+        },
+        "customFormatCount": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        },
+        "packId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "packId",
+        "customFormatCount",
+        "compiledOk"
+      ],
+      "type": "object"
+    },
     "IndexerNotFound": {
       "properties": {
         "_tag": {
@@ -738,6 +786,135 @@
       "required": [
         "seasonNumber",
         "monitored"
+      ],
+      "type": "object"
+    },
+    "ShadowDivergenceSummary": {
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "divergenceId": {
+          "type": "string"
+        },
+        "divergenceKind": {
+          "type": "string"
+        },
+        "legacyAction": {
+          "type": "string"
+        },
+        "matchedRules": {
+          "items": {
+            "$ref": "#/$defs/RuleScore"
+          },
+          "type": "array"
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "rejections": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "releaseTitle": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "rustarrrDecision": {
+          "type": "string"
+        },
+        "score": {
+          "type": "integer"
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "targetKind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "divergenceId",
+        "runId",
+        "app",
+        "targetKind",
+        "releaseTitle",
+        "rustarrrDecision",
+        "legacyAction",
+        "divergenceKind",
+        "score",
+        "matchedRules",
+        "rejections",
+        "recordedAt"
+      ],
+      "type": "object"
+    },
+    "ShadowRunSummary": {
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "candidatesEvaluated": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completedAt": {
+          "type": "string"
+        },
+        "divergences": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "feedCandidatesEvaluated": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "feedErrors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "feedIndexersFailed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "feedIndexersOk": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "historyReplayCandidatesEvaluated": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "matches": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "app",
+        "startedAt",
+        "completedAt",
+        "candidatesEvaluated",
+        "matches",
+        "divergences",
+        "feedIndexersOk",
+        "feedIndexersFailed",
+        "feedErrors",
+        "feedCandidatesEvaluated",
+        "historyReplayCandidatesEvaluated"
       ],
       "type": "object"
     },
@@ -2124,6 +2301,181 @@
       },
       "readOnly": true
     },
+    "migrate.import": {
+      "description": "Import library state, profiles, Rego-compiled custom formats, indexers, history, and blocklists from Radarr, Sonarr, Prowlarr, and Bazarr with zero-loss count verification.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "admin",
+      "input": {
+        "properties": {
+          "bazarrUrl": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "pageSize": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "prowlarrUrl": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "radarrUrl": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sonarrUrl": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "MigrateImportInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "blocklistEntries": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "compiledPacks": {
+            "items": {
+              "$ref": "#/$defs/ImportCompiledPackSummary"
+            },
+            "type": "array"
+          },
+          "customFormats": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "discrepancies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "episodes": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "historyEntries": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "indexers": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "mediaFiles": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "movies": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "profiles": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "rulePacks": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "seasons": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "series": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "subtitles": {
+            "$ref": "#/$defs/ImportCategoryCount"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "zeroLoss": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dryRun",
+          "zeroLoss",
+          "movies",
+          "series",
+          "seasons",
+          "episodes",
+          "mediaFiles",
+          "subtitles",
+          "indexers",
+          "profiles",
+          "customFormats",
+          "rulePacks",
+          "historyEntries",
+          "blocklistEntries",
+          "compiledPacks",
+          "discrepancies",
+          "warnings"
+        ],
+        "title": "MigrateImportOutput",
+        "type": "object"
+      },
+      "failures": {
+        "PolicyCompileFailed": {
+          "properties": {
+            "_tag": {
+              "const": "PolicyCompileFailed",
+              "type": "string"
+            },
+            "app": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "app",
+            "message"
+          ],
+          "type": "object"
+        },
+        "SourceUnavailable": {
+          "properties": {
+            "_tag": {
+              "const": "SourceUnavailable",
+              "type": "string"
+            },
+            "app": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "app",
+            "message"
+          ],
+          "type": "object"
+        },
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
     "policy.list": {
       "description": "List configured Rego scoring and lifecycle policy packs.",
       "audience": [
@@ -2348,6 +2700,135 @@
       },
       "destructive": true,
       "idempotent": true
+    },
+    "shadow.diff": {
+      "description": "Inspect shadow-mode evaluation runs and recorded decision divergences between rustarrr and legacy apps.",
+      "audience": [
+        "cli",
+        "mcp",
+        "api"
+      ],
+      "access": "media.read",
+      "input": {
+        "properties": {
+          "app": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "runId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "ShadowDiffInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "byKind": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "divergences": {
+            "items": {
+              "$ref": "#/$defs/ShadowDivergenceSummary"
+            },
+            "type": "array"
+          },
+          "feedErrors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/$defs/ShadowRunSummary"
+            },
+            "type": "array"
+          },
+          "totalDivergences": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalEvaluated": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalFeedEvaluated": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalFeedIndexersFailed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalFeedIndexersOk": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalHistoryReplayEvaluated": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalMatches": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalRuns": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalRuns",
+          "totalEvaluated",
+          "totalMatches",
+          "totalDivergences",
+          "totalFeedEvaluated",
+          "totalHistoryReplayEvaluated",
+          "totalFeedIndexersOk",
+          "totalFeedIndexersFailed",
+          "feedErrors",
+          "byKind",
+          "runs",
+          "divergences"
+        ],
+        "title": "ShadowDiffOutput",
+        "type": "object"
+      },
+      "failures": {
+        "RunNotFound": {
+          "properties": {
+            "_tag": {
+              "const": "RunNotFound",
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "runId"
+          ],
+          "type": "object"
+        },
+        "StoreUnavailable": {
+          "$ref": "#/$defs/StoreUnavailable"
+        }
+      },
+      "readOnly": true
     },
     "stream.find": {
       "description": "Discover cached debrid stream links for a title or episode with quality, audio, and size metadata.",
