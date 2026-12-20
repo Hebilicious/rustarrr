@@ -194,7 +194,6 @@ pub struct RegoModuleSource {
 #[derive(Debug, Clone)]
 pub struct ScoringEngine {
     compiled: CompiledPolicy,
-    user_modules: Vec<RegoModuleSource>,
 }
 
 impl ScoringEngine {
@@ -257,14 +256,7 @@ impl ScoringEngine {
         )
         .map_err(|err| PolicyError::RegoCompile(err.to_string()))?;
 
-        Ok(Self {
-            compiled,
-            user_modules,
-        })
-    }
-
-    pub fn rego_modules(&self) -> &[RegoModuleSource] {
-        &self.user_modules
+        Ok(Self { compiled })
     }
 
     pub fn evaluate(
@@ -304,10 +296,10 @@ struct WireRelease {
     raw_title: String,
     release_group: Option<String>,
     edition: Option<String>,
-    source: &'static str,
+    source: QualitySource,
     resolution_px: u32,
     quality_modifier: &'static str,
-    release_type: &'static str,
+    release_type: ReleaseType,
     year: Option<u16>,
     size_bytes: Option<u64>,
     proper: bool,
@@ -395,10 +387,10 @@ fn build_wire_input(profile: &QualityProfile, input: &ReleaseEvaluationInput) ->
             raw_title: input.release.raw_title.clone(),
             release_group: input.release.release_group.clone(),
             edition: input.release.edition.clone(),
-            source: source_to_str(q.source),
+            source: q.source,
             resolution_px: input.effective_resolution_px(),
             quality_modifier: modifier.as_str(),
-            release_type: release_type_to_str(input.release.release_type),
+            release_type: input.release.release_type,
             year: input.release.year,
             size_bytes: input.size_bytes,
             proper: q.proper,
@@ -426,31 +418,4 @@ fn build_wire_input(profile: &QualityProfile, input: &ReleaseEvaluationInput) ->
 
 fn compute_revision_rank(proper: bool, repack: bool, real: u8) -> u32 {
     u32::from(real) * 2 + u32::from(proper || repack)
-}
-
-fn source_to_str(source: QualitySource) -> &'static str {
-    match source {
-        QualitySource::Unknown => "unknown",
-        QualitySource::Cam => "cam",
-        QualitySource::Telesync => "telesync",
-        QualitySource::Telecine => "telecine",
-        QualitySource::Workprint => "workprint",
-        QualitySource::Dvd => "dvd",
-        QualitySource::Tv => "tv",
-        QualitySource::WebDl => "web_dl",
-        QualitySource::WebRip => "web_rip",
-        QualitySource::Bluray => "bluray",
-        QualitySource::BlurayRaw => "bluray_raw",
-        QualitySource::BrDisk => "br_disk",
-    }
-}
-
-fn release_type_to_str(release_type: ReleaseType) -> &'static str {
-    match release_type {
-        ReleaseType::Unknown => "unknown",
-        ReleaseType::Movie => "movie",
-        ReleaseType::SingleEpisode => "single_episode",
-        ReleaseType::MultiEpisode => "multi_episode",
-        ReleaseType::SeasonPack => "season_pack",
-    }
 }

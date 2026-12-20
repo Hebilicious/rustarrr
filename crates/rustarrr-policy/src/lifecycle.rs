@@ -53,7 +53,6 @@ const PLAYS_CACHE_ENTRYPOINT: &str = "data.rustarrr.lifecycle.plays_cache.plan";
 #[derive(Debug, Clone)]
 pub struct PlaysCachePolicy {
     compiled: CompiledPolicy,
-    rego_source: String,
 }
 
 impl PlaysCachePolicy {
@@ -62,10 +61,9 @@ impl PlaysCachePolicy {
     }
 
     pub fn from_rego(rego_source: impl Into<String>) -> PolicyResult<Self> {
-        let rego_source = rego_source.into();
         let modules = vec![PolicyModule {
             id: "plays_cache_lifecycle.rego".into(),
-            content: rego_source.clone().into(),
+            content: rego_source.into().into(),
         }];
         let compiled = regorus::compile_policy_with_entrypoint(
             RegoValue::new_object(),
@@ -74,14 +72,7 @@ impl PlaysCachePolicy {
         )
         .map_err(|err| PolicyError::RegoCompile(err.to_string()))?;
 
-        Ok(Self {
-            compiled,
-            rego_source,
-        })
-    }
-
-    pub fn rego_source(&self) -> &str {
-        &self.rego_source
+        Ok(Self { compiled })
     }
 
     pub fn plan_evictions(&self, input: &PlaysCacheInput) -> PolicyResult<EvictionPlan> {
