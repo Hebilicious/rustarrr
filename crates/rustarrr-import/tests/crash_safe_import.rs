@@ -799,7 +799,7 @@ async fn replacement_import_interrupted_before_rename_preserves_new_source_and_o
                 download_id: None,
                 media_file_id: "mf-upgrade".to_owned(),
                 source_path: identical_source,
-                library_root: lib_root,
+                library_root: lib_root.clone(),
                 naming: MediaNaming::Movie {
                     title: "Upgrade Film".to_owned(),
                     year: Some(2024),
@@ -814,6 +814,26 @@ async fn replacement_import_interrupted_before_rename_preserves_new_source_and_o
         assert!(
             innocent_target.exists(),
             "failed exclusive stage creation must not delete symlink target"
+        );
+        let deleter = rustarrr_import::LibraryDeleter::new(
+            store.clone(),
+            ImportRoots::new(vec![lib_root], vec![dl_root]),
+            rustarrr_import::DownloadClientRegistry::new(),
+            None,
+        );
+        let del_report = deleter
+            .remove(
+                &rustarrr_store::DeleteScope::Title {
+                    id: "movie-upgrade".to_owned(),
+                },
+                true,
+            )
+            .await
+            .expect("remove after failed symlink stage must succeed safely");
+        assert!(del_report.db_deleted);
+        assert!(
+            innocent_target.exists(),
+            "library remove after failed stage creation must not delete symlink target"
         );
     }
 }

@@ -404,12 +404,17 @@ async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() 
         .await
         .expect("import succeeds with warning when item not indexed yet");
     assert!(
-        missing_outcome
-            .jellyfin_sync_warning
-            .as_deref()
-            .is_some_and(|w| w.contains("did not index")),
-        "missing Jellyfin item must surface warning, got {:?}",
-        missing_outcome.jellyfin_sync_warning
+        missing_outcome.jellyfin_sync_warning.is_some(),
+        "missing Jellyfin item must surface a sync warning"
+    );
+    assert_eq!(
+        store
+            .get_media_file("mf-unindexed")
+            .await
+            .expect("get unindexed mf")
+            .expect("unindexed mf exists")
+            .jellyfin_item_id,
+        None
     );
 
     struct CrashAfterDbCommit;

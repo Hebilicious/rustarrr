@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{ImportError, ImportResult};
-use crate::importer::{ImportRoots, crc32_file};
+use crate::importer::{ImportRoots, crc32_file, files_share_inode};
 use crate::jellyfin::{JellyfinClient, JellyfinUpdateType};
 use crate::naming::{ensure_contained_within, prune_empty_ancestors};
 
@@ -144,6 +144,7 @@ impl LibraryDeleter {
 
     fn check_journal_dest_orphan(
         &self,
+        stage_path: &str,
         dest_path: &str,
         expected_size: Option<u64>,
         expected_crc: Option<u32>,
@@ -163,6 +164,13 @@ impl LibraryDeleter {
                     "failed inspecting orphaned destination: {err}"
                 ));
             }
+        }
+        if let Some((_, stage_resolved)) =
+            Self::find_containing_root(&self.roots.library_roots, Path::new(stage_path))
+            && std::fs::symlink_metadata(&stage_resolved).is_ok()
+            && !files_share_inode(&stage_resolved, &resolved)
+        {
+            return OrphanDestStatus::AbsentOrOtherFile;
         }
         match (expected_size, expected_crc) {
             (Some(exp_sz), Some(exp_crc)) => match crc32_file(&resolved) {
@@ -219,7 +227,12 @@ impl LibraryDeleter {
                 table: "import_journal".to_owned(),
                 id: journal.id.clone(),
             });
-            all_file_paths.insert(journal.stage_path.clone());
+            if !matches!(
+                journal.state,
+                ImportJournalState::Planned | ImportJournalState::Failed
+            ) {
+                all_file_paths.insert(journal.stage_path.clone());
+            }
             if delete_files
                 && matches!(
                     journal.state,
@@ -228,6 +241,7 @@ impl LibraryDeleter {
                 && !all_file_paths.contains(&journal.dest_path)
             {
                 match self.check_journal_dest_orphan(
+                    &journal.stage_path,
                     &journal.dest_path,
                     journal.source_size_bytes,
                     journal.source_crc32,
@@ -296,6 +310,17 @@ impl LibraryDeleter {
 
             for raw_path in &all_file_paths {
                 let path = Path::new(raw_path);
+                if is_stage_file(path)
+                    && let Ok(meta) = std::fs::symlink_metadata(path)
+                    && meta.file_type().is_symlink()
+                {
+                    report.failures.push(DeleteFailure {
+                        place: DeletePlace::Filesystem,
+                        target: raw_path.clone(),
+                        message: "refusing to delete symlink at stage path".to_owned(),
+                    });
+                    continue;
+                }
                 let contained_library = Self::find_containing_root(&self.roots.library_roots, path);
                 let contained_any = contained_library
                     .clone()

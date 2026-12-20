@@ -346,8 +346,8 @@ impl ImportMachine {
                         ),
                     };
                     Ok(vec![
-                        ImportEffect::CleanupStageFile,
                         ImportEffect::PersistJournal,
+                        ImportEffect::CleanupStageFile,
                     ])
                 }
             }
@@ -380,8 +380,8 @@ impl ImportMachine {
                 self.state = ImportState::Failed { reason };
                 self.updated_at = now;
                 Ok(vec![
-                    ImportEffect::CleanupStageFile,
                     ImportEffect::PersistJournal,
+                    ImportEffect::CleanupStageFile,
                 ])
             }
             (
@@ -392,11 +392,10 @@ impl ImportMachine {
                     reason: format!("rolled back interrupted import from {state_label}"),
                 };
                 self.updated_at = now;
-                let mut effects = Vec::new();
+                let mut effects = vec![ImportEffect::PersistJournal];
                 if obs.stage_exists {
                     effects.push(ImportEffect::CleanupStageFile);
                 }
-                effects.push(ImportEffect::PersistJournal);
                 Ok(effects)
             }
             (
@@ -426,11 +425,10 @@ impl ImportMachine {
                         reason: "committed record disagrees with destination file during recovery"
                             .to_owned(),
                     };
-                    let mut effects = Vec::new();
+                    let mut effects = vec![ImportEffect::PersistJournal];
                     if obs.stage_exists {
                         effects.push(ImportEffect::CleanupStageFile);
                     }
-                    effects.push(ImportEffect::PersistJournal);
                     Ok(effects)
                 } else if obs.dest_exists && obs.dest_verified_this_job {
                     let mut effects = Vec::new();
@@ -444,21 +442,19 @@ impl ImportMachine {
                         reason: "destination file does not match this import job during recovery"
                             .to_owned(),
                     };
-                    let mut effects = Vec::new();
+                    let mut effects = vec![ImportEffect::PersistJournal];
                     if obs.stage_exists {
                         effects.push(ImportEffect::CleanupStageFile);
                     }
-                    effects.push(ImportEffect::PersistJournal);
                     Ok(effects)
                 } else {
                     self.state = ImportState::RolledBack {
                         reason: "rolled back interrupted commit before atomic rename".to_owned(),
                     };
-                    let mut effects = Vec::new();
+                    let mut effects = vec![ImportEffect::PersistJournal];
                     if obs.stage_exists {
                         effects.push(ImportEffect::CleanupStageFile);
                     }
-                    effects.push(ImportEffect::PersistJournal);
                     Ok(effects)
                 }
             }

@@ -169,7 +169,7 @@ fn is_cross_device(err: &std::io::Error) -> bool {
 }
 
 #[cfg(unix)]
-fn files_share_inode(a: &Path, b: &Path) -> bool {
+pub(crate) fn files_share_inode(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
         (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
@@ -178,7 +178,7 @@ fn files_share_inode(a: &Path, b: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn files_share_inode(_a: &Path, _b: &Path) -> bool {
+pub(crate) fn files_share_inode(_a: &Path, _b: &Path) -> bool {
     false
 }
 
@@ -701,10 +701,10 @@ impl ImportRunner {
         )?;
 
         if verify_effects.contains(&ImportEffect::CleanupStageFile) {
-            self.cleanup_stage_and_empty_dirs(&stage_path)?;
             self.store
                 .upsert_import_journal(&machine.to_journal())
                 .await?;
+            self.cleanup_stage_and_empty_dirs(&stage_path)?;
             return Err(ImportError::ChecksumMismatch {
                 expected: source_crc32,
                 actual: staged_crc32,
@@ -735,7 +735,6 @@ impl ImportRunner {
         .await
         .map_err(|err| ImportError::Io(std::io::Error::other(err.to_string())))?
         {
-            let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
             let _ = machine.transition(
                 ImportEvent::StepFailed {
                     reason: err.to_string(),
@@ -746,6 +745,7 @@ impl ImportRunner {
                 .store
                 .upsert_import_journal(&machine.to_journal())
                 .await;
+            let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
             return Err(err);
         }
 
