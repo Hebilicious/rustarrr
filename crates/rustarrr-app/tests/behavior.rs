@@ -1,6 +1,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use acid_cat_core::{Outcome, Session, SubscribeOptions};
@@ -9,19 +10,25 @@ use futures::StreamExt;
 use proptest::prelude::*;
 use rustarrr_app::bus::subscribe_filtered;
 use rustarrr_app::schema::{
-    DownloadCancelFailure, DownloadCancelInput, DownloadEventFilter, DownloadGrabInput,
+    DownloadCancelFailure, DownloadCancelInput, DownloadGrabInput, DownloadMagnetInput,
     DownloadProtocol, DownloadState, EpisodeAiredPayload, LibraryAddInput, LibraryImportInput,
     LibraryStatusInput, MediaKind, ProfileSetInput, SubtitleGetInput,
 };
 use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI};
-use rustarrr_app::{AppContext, DomainEvent, DownloadEvent, StoreEventBus, build_app};
+use rustarrr_app::{
+    AppContext, DomainEvent, DownloadEvent, StoreEventBus, build_app, transition_download,
+};
+use rustarrr_domain::{
+    DownloadItem as DomainDownloadItem, DownloadProtocol as DomainProtocol,
+    DownloadRequest as DomainDownloadRequest, DownloadState as DomainDownloadState,
+};
 use rustarrr_import::ImportRoots;
-use rustarrr_store::Store;
+use rustarrr_store::{DownloadCheckpoint, Store};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use support::{MockSubtitleProvider, build_test_mkv, seed_fixture_store};
+use support::{MockSubtitleProvider, attach_mock_downloads, build_test_mkv, seed_fixture_store};
 
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
@@ -288,9 +295,49 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
     assert_eq!(second.data.episode_number, 5);
     assert!(!second.truncated, "truncated must clear after delivery");
 
+    let full_prune_store = Arc::new(Store::connect_memory().await.expect("full prune store"));
+    let full_prune_bus = StoreEventBus::start(Arc::clone(&full_prune_store))
+        .await
+        .expect("full prune bus");
+    let fp1 = full_prune_bus
+        .publish(make_episode("title-full-prune", 1))
+        .await
+        .expect("fp1");
+    let fp2 = full_prune_bus
+        .publish(make_episode("title-full-prune", 2))
+        .await
+        .expect("fp2");
+    full_prune_store
+        .prune_events_before(fp2.sequence + 1)
+        .await
+        .expect("prune entire log");
+    let mut full_prune_stream = subscribe_filtered(
+        &full_prune_bus,
+        Some(&fp1.sequence.to_string()),
+        None,
+        |event| match event {
+            DomainEvent::EpisodeAired(payload) => Some(payload.clone()),
+            _ => None,
+        },
+    );
+    full_prune_bus
+        .publish(make_episode("title-full-prune", 3))
+        .await
+        .expect("fp3");
+    let fp_item = tokio::time::timeout(HANG_GUARD, full_prune_stream.next())
+        .await
+        .expect("full prune timeout")
+        .expect("full prune item")
+        .expect("full prune emitted");
+    assert_eq!(fp_item.data.episode_number, 3);
+    assert!(
+        fp_item.truncated,
+        "pruning the entire event_log ahead of a cursor must still mark the next event truncated"
+    );
+
     let age_store = Arc::new(Store::connect_memory().await.expect("age store"));
     let age_bus = StoreEventBus::start(age_store).await.expect("age bus");
-    let old_time = Utc::now() - chrono::Duration::seconds(60);
+    let old_time = Utc::now() - chrono::Duration::hours(1);
     age_bus
         .publish_at(make_episode("title-age", 1), old_time)
         .await
@@ -300,7 +347,7 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         .await
         .expect("fresh event");
     let mut age_stream =
-        subscribe_filtered(&age_bus, Some("0"), Some(5_000), |event| match event {
+        subscribe_filtered(&age_bus, Some("0"), Some(60_000), |event| match event {
             DomainEvent::EpisodeAired(payload) => Some(payload.clone()),
             _ => None,
         });
@@ -331,10 +378,13 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
             .await
             .expect("lag filler");
     }
-    lag_bus
+    let last_env = lag_bus
         .publish(make_episode("title-lag-target", 6))
         .await
         .expect("lag target");
+    tokio::time::timeout(HANG_GUARD, lag_bus.wait_for_pump_seq(last_env.sequence))
+        .await
+        .expect("wait for lag pump");
     let lagged = tokio::time::timeout(HANG_GUARD, lag_stream.next())
         .await
         .expect("lag timeout")
@@ -600,6 +650,156 @@ async fn shadow_mode_forbids_grabs_and_media_writes_while_allowing_reads() {
     session.close();
 }
 
+#[tokio::test]
+async fn shadow_mode_blocks_startup_download_resume_and_polling_with_zero_backend_hits() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&dl_root).expect("dl root");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+
+    let req = DomainDownloadRequest {
+        release_guid: "queued-guid-1".to_owned(),
+        title: "Pending.Shadow.Film.2025.1080p.WEB-DL-GRP".to_owned(),
+        magnet_uri: Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned()),
+        torrent_url: None,
+        info_hash: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+        save_dir: Some(dl_root.to_string_lossy().into_owned()),
+        sequential: false,
+    };
+    store
+        .upsert_download_checkpoint_atomic(
+            &DownloadCheckpoint {
+                item: DomainDownloadItem {
+                    id: "dl-pending-shadow".to_owned(),
+                    protocol: DomainProtocol::RealDebrid,
+                    name: req.title.clone(),
+                    state: DomainDownloadState::Queued,
+                    progress_bps: 0,
+                    total_bytes: 0,
+                    downloaded_bytes: 0,
+                    output_path: None,
+                    error: None,
+                },
+                imported: false,
+                external_id: None,
+                orchestrator_state: Some("queued".to_owned()),
+                failure_cause: None,
+                request: Some(json!({
+                    "request": req,
+                    "torrent_bytes_b64": serde_json::Value::Null,
+                    "seeding_policy": rustarrr_download::SeedingPolicy::default(),
+                    "magnet_conversion_polls": 0
+                })),
+                rerouted_from: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("persist queued checkpoint");
+
+    let base_ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx")
+        .with_shadow_mode(true);
+    let (shadow_ctx, backend) = attach_mock_downloads(base_ctx, dl_root, false).await;
+
+    shadow_ctx.resume_downloads_if_allowed().await;
+    shadow_ctx.poll_downloads_once().await;
+    assert_eq!(
+        backend.rd_submits.load(Ordering::Acquire),
+        0,
+        "shadow mode must never submit persisted queued downloads at startup"
+    );
+    assert_eq!(
+        shadow_ctx.download_state("dl-pending-shadow").await,
+        Some(DownloadState::Queued)
+    );
+
+    let live_ctx = shadow_ctx.with_shadow_mode(false);
+    live_ctx.resume_downloads_if_allowed().await;
+    assert_eq!(
+        backend.rd_submits.load(Ordering::Acquire),
+        1,
+        "disabling shadow mode must allow resume_downloads_if_allowed to submit pending downloads"
+    );
+}
+
+#[tokio::test]
+async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_terminal_cancel() {
+    let tmp = TempDir::new().expect("tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    seed_fixture_store(&store, &lib_root, &dl_root).await;
+
+    let base_ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx")
+        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]));
+    let (ctx, backend) = attach_mock_downloads(base_ctx, dl_root, true).await;
+
+    let mag = ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            title_id: Some("title-1".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start qbittorrent magnet");
+    ctx.poll_downloads_once().await;
+    assert_eq!(
+        ctx.download_state(&mag.download_id).await,
+        Some(DownloadState::Downloading)
+    );
+
+    backend.qb_completed.store(true, Ordering::Release);
+    ctx.poll_downloads_once().await;
+    assert_eq!(
+        ctx.download_state(&mag.download_id).await,
+        Some(DownloadState::Completed)
+    );
+
+    let grabbed = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "title-1".to_owned(),
+            release_guid: "rel-1".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: None,
+        })
+        .await
+        .expect("grab release via orchestrator");
+    let cancelled = ctx
+        .download_cancel(DownloadCancelInput {
+            download_id: grabbed.download_id.clone(),
+            delete_data: Some(true),
+        })
+        .await
+        .expect("cancel active orchestrated download");
+    assert!(cancelled.cancelled);
+    assert!(backend.rd_cancels.load(Ordering::Acquire) >= 1);
+    assert_eq!(
+        ctx.download_state(&grabbed.download_id).await,
+        Some(DownloadState::Failed)
+    );
+    let second_cancel = ctx
+        .download_cancel(DownloadCancelInput {
+            download_id: grabbed.download_id,
+            delete_data: Some(false),
+        })
+        .await;
+    assert!(
+        matches!(
+            second_cancel,
+            Err(DownloadCancelFailure::InvalidState { .. })
+        ),
+        "cancelling an already-cancelled download must fail with InvalidState, got {second_cancel:?}"
+    );
+}
+
 fn arb_download_event() -> impl Strategy<Value = DownloadEvent> {
     prop_oneof![
         Just(DownloadEvent::BeginResolve),
@@ -700,145 +900,49 @@ proptest! {
     fn download_lifecycle_matches_state_machine_and_forbids_terminal_mutations(
         events in prop::collection::vec(arb_download_event(), 1..=25)
     ) {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("rt");
-        let check: Result<(), TestCaseError> = rt.block_on(async {
-            let tmp = TempDir::new().expect("tempdir");
-            let lib_root = tmp.path().join("library");
-            let dl_root = tmp.path().join("downloads");
-            std::fs::create_dir_all(&lib_root).expect("lib");
-            std::fs::create_dir_all(&dl_root).expect("dl");
-            let store = Arc::new(Store::connect_memory().await.expect("store"));
-            seed_fixture_store(&store, &lib_root, &dl_root).await;
-            let context = AppContext::from_store(store, false).await.expect("ctx");
+        let mut model_state = DownloadState::Queued;
+        let mut model_protocol = DownloadProtocol::RealDebrid;
 
-            let grabbed = context
-                .download_grab(DownloadGrabInput {
-                    title_id: "title-1".to_owned(),
-                    release_guid: "rel-1".to_owned(),
-                    protocol: Some(DownloadProtocol::RealDebrid),
-                    force: None,
-                })
-                .await
-                .expect("grab release");
-            let download_id = grabbed.download_id;
-            let mut model_state = DownloadState::Queued;
-            let mut model_protocol = DownloadProtocol::RealDebrid;
-            let mut completed_count = 0usize;
-            let mut failed_count = 0usize;
+        for event in events {
+            let expected = independent_download_model(model_state, model_protocol, &event);
+            let actual = transition_download(model_state, model_protocol, &event).map_err(|e| e.from);
 
-            for event in events {
-                let expected = independent_download_model(model_state, model_protocol, &event);
-                let actual = match &event {
-                    DownloadEvent::Cancel => {
-                        let res = context
-                            .download_cancel(DownloadCancelInput {
-                                download_id: download_id.clone(),
-                                delete_data: Some(false),
-                            })
-                            .await;
-                        match res {
-                            Ok(_) => Ok(DownloadState::Failed),
-                            Err(DownloadCancelFailure::InvalidState { state, .. }) => Err(state),
-                            Err(other) => panic!("unexpected cancel error: {other:?}"),
-                        }
-                    }
-                    _ => context
-                        .apply_download_event(&download_id, event.clone())
-                        .await
-                        .map_err(|err| err.from),
-                };
-
-                match (expected, actual) {
-                    (Some((exp_next, exp_proto)), Ok(act_next)) => {
-                        prop_assert_eq!(act_next, exp_next);
-                        model_state = exp_next;
-                        model_protocol = exp_proto;
-                        match event {
-                            DownloadEvent::Complete { .. } => completed_count += 1,
-                            DownloadEvent::Fail { .. }
-                            | DownloadEvent::Cancel
-                            | DownloadEvent::RerouteToBitTorrent { .. } => failed_count += 1,
-                            _ => {}
-                        }
-                    }
-                    (None, Err(act_from)) => {
-                        prop_assert_eq!(act_from, model_state);
-                    }
-                    (exp, act) => {
-                        prop_assert!(
-                            false,
-                            "mismatch for event {:?} in state {:?}/{:?}: expected {:?}, got {:?}",
-                            event,
-                            model_state,
-                            model_protocol,
-                            exp,
-                            act
-                        );
-                    }
+            match (expected, actual) {
+                (Some((exp_next, exp_proto)), Ok(act_next)) => {
+                    prop_assert_eq!(act_next, exp_next);
+                    model_state = exp_next;
+                    model_protocol = exp_proto;
                 }
-
-                prop_assert_eq!(context.download_state(&download_id).await, Some(model_state));
-            }
-
-            if matches!(model_state, DownloadState::Completed | DownloadState::Seeding) {
-                prop_assert!(
-                    context
-                        .complete_download(&download_id, "/dup.mkv".to_owned())
-                        .await
-                        .is_err()
-                );
-                let cancel_rejected = matches!(
-                    context
-                        .download_cancel(DownloadCancelInput {
-                            download_id: download_id.clone(),
-                            delete_data: Some(false),
-                        })
-                        .await,
-                    Err(DownloadCancelFailure::InvalidState { .. })
-                );
-                prop_assert!(
-                    cancel_rejected,
-                    "cancelling a completed/seeding download must fail with InvalidState"
-                );
-            }
-
-            let filter = DownloadEventFilter {
-                download_id: Some(download_id.clone()),
-                title_id: None,
-            };
-            let persisted = context
-                .store()
-                .events_after(0)
-                .await
-                .expect("read persisted events");
-            let mut c = 0usize;
-            let mut f = 0usize;
-            for rec in persisted {
-                if let Some(env) =
-                    rustarrr_app::bus::hydrate_event_record(context.store(), rec).await
-                {
-                    match env.event {
-                        DomainEvent::DownloadCompleted(p)
-                            if filter.download_id.as_deref() == Some(p.download_id.as_str()) =>
-                        {
-                            c += 1;
-                        }
-                        DomainEvent::DownloadFailed(p)
-                            if filter.download_id.as_deref() == Some(p.download_id.as_str()) =>
-                        {
-                            f += 1;
-                        }
-                        _ => {}
-                    }
+                (None, Err(act_from)) => {
+                    prop_assert_eq!(act_from, model_state);
+                }
+                (exp, act) => {
+                    prop_assert!(
+                        false,
+                        "mismatch for event {:?} in state {:?}/{:?}: expected {:?}, got {:?}",
+                        event,
+                        model_state,
+                        model_protocol,
+                        exp,
+                        act
+                    );
                 }
             }
-            prop_assert_eq!(c, completed_count);
-            prop_assert_eq!(f, failed_count);
-            Ok(())
-        });
-        check?;
+        }
+
+        if matches!(model_state, DownloadState::Completed | DownloadState::Seeding) {
+            let dup_complete_err = transition_download(
+                model_state,
+                model_protocol,
+                &DownloadEvent::Complete {
+                    output_path: "/dup.mkv".to_owned(),
+                },
+            )
+            .is_err();
+            prop_assert!(dup_complete_err);
+            let cancel_err =
+                transition_download(model_state, model_protocol, &DownloadEvent::Cancel).is_err();
+            prop_assert!(cancel_err);
+        }
     }
 }

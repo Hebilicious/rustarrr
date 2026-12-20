@@ -12,15 +12,17 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use rustarrr_app::schema::{
-    DownloadGrabInput, DownloadListInput, DownloadProtocol, DownloadReleasesInput,
-    IndexerSearchInput, LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind,
-    PolicyKind, PolicySetInput, ProfileSetInput, SubtitleGetInput, TitleFindInput,
+    DownloadGrabFailure, DownloadGrabInput, DownloadListInput, DownloadMagnetInput,
+    DownloadProtocol, DownloadReleasesInput, IndexerSearchInput, LibraryAddInput,
+    LibraryImportInput, LibraryRemoveInput, MediaKind, PolicyKind, PolicySetInput, ProfileSetInput,
+    SubtitleGetInput, TitleFindInput,
 };
 use rustarrr_app::surfaces::TARGET_API;
 use rustarrr_app::{AppContext, build_app};
 use rustarrr_domain::{
-    DownloadClient, DownloadProtocol as DomainProtocol, ExternalIds, IndexerRelease,
-    MediaKind as DomainMediaKind, MetadataMatch, PolicyDecision,
+    CanonStatus as DomainCanonStatus, DownloadClient, DownloadProtocol as DomainProtocol, Episode,
+    ExternalIds, IndexerRelease, MediaKind as DomainMediaKind, MetadataMatch, PolicyDecision,
+    Season,
 };
 use rustarrr_download::{
     DownloadOrchestrator, QBittorrentClient, QBittorrentConfig, RealDebridClient, RealDebridConfig,
@@ -34,7 +36,9 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use support::{MockIndexer, MockMetadataSource, MockSubtitleProvider, build_test_mkv};
+use support::{
+    MockIndexer, MockMetadataSource, MockSubtitleProvider, attach_mock_downloads, build_test_mkv,
+};
 
 const HANG_GUARD: Duration = Duration::from_secs(15);
 
@@ -168,7 +172,7 @@ async fn surrealkv_restart_persists_state_and_replays_missed_define_event_librar
         AppContext::from_store(Arc::clone(&reopened), true)
             .await
             .expect("ctx #2")
-            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]))
             .with_subtitle_cache_dir(cache_dir),
     );
     let session2 = Session::open(&app, TARGET_API, ctx2.clone());
@@ -225,7 +229,13 @@ async fn surrealkv_restart_persists_state_and_replays_missed_define_event_librar
 
 #[tokio::test]
 async fn regorus_policy_scoring_persists_all_candidates_on_grab_and_health_reflects_backoff() {
-    let ctx = Arc::new(AppContext::in_memory().await.expect("mem ctx"));
+    let tmp = TempDir::new().expect("policy tmp");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&dl_root).expect("dl root");
+    let unbacked_ctx = AppContext::in_memory().await.expect("mem ctx");
+    let (wired_ctx, _dl_backend) =
+        attach_mock_downloads(unbacked_ctx.clone(), dl_root, false).await;
+    let ctx = Arc::new(wired_ctx);
 
     ctx.profile_set(ProfileSetInput {
         profile_id: "strict-1080p".to_owned(),
@@ -355,6 +365,43 @@ custom_rejections contains "blocked_group_bad" if {
             .contains(&"blocked_group_bad".to_owned())
     );
 
+    let unbacked_grab = unbacked_ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "film-policy".to_owned(),
+            release_guid: "guid-good".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: None,
+        })
+        .await;
+    assert!(
+        matches!(
+            unbacked_grab,
+            Err(DownloadGrabFailure::ClientUnavailable { .. })
+        ),
+        "grabbing without a configured download client must fail with ClientUnavailable, got {unbacked_grab:?}"
+    );
+
+    ctx.policy_set(PolicySetInput {
+        policy_id: "reject-cam-rule".to_owned(),
+        name: "Reject Bad Group v2".to_owned(),
+        kind: PolicyKind::Scoring,
+        rego_source: r#"package rustarrr.rules
+import rego.v1
+
+rule_scores contains {"rule_name": "preferred_ntb", "score": 220} if {
+    input.release.release_group == "NTb"
+}
+
+custom_rejections contains "blocked_group_bad_v2" if {
+    input.release.release_group == "BADGRP"
+}
+"#
+        .to_owned(),
+        enabled: true,
+    })
+    .await
+    .expect("update policy between list and grab");
+
     let rejected_grab = ctx
         .download_grab(DownloadGrabInput {
             title_id: "film-policy".to_owned(),
@@ -374,7 +421,7 @@ custom_rejections contains "blocked_group_bad" if {
         })
         .await
         .expect("grab accepted release");
-    assert_eq!(grabbed.decision.total_score, 150);
+    assert_eq!(grabbed.decision.total_score, 220);
 
     let provenance = ctx
         .store()
@@ -389,7 +436,10 @@ custom_rejections contains "blocked_group_bad" if {
         "PRD R2: every candidate evaluation and rejection must persist in SurrealDB on grab"
     );
     let winner = provenance.winner.expect("grabbed winner");
-    assert_eq!(winner.score, 150);
+    assert_eq!(
+        winner.score, 220,
+        "grab must re-evaluate and persist the updated policy score at grab time"
+    );
     assert_eq!(
         winner.download_id.as_deref(),
         Some(grabbed.download_id.as_str())
@@ -402,7 +452,9 @@ custom_rejections contains "blocked_group_bad" if {
     assert!(
         rejected_persisted
             .rejections
-            .contains(&"blocked_group_bad".to_owned())
+            .contains(&"blocked_group_bad_v2".to_owned()),
+        "PRD R2: grab must persist updated grab-time rejections for non-selected candidates, got {:?}",
+        rejected_persisted.rejections
     );
 
     fail_flag.store(true, Ordering::Release);
@@ -538,7 +590,7 @@ async fn library_remove_cleans_db_files_jellyfin_and_downloads_and_title_find_me
         AppContext::from_store(Arc::clone(&store), false)
             .await
             .expect("ctx")
-            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]))
             .with_media_server(jf_client)
             .with_metadata_router(meta_router)
             .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
@@ -632,6 +684,111 @@ async fn library_remove_cleans_db_files_jellyfin_and_downloads_and_title_find_me
     );
     assert_eq!(deleted_jf_ids.lock().await.as_slice(), &["jf-item-42"]);
 
+    store
+        .upsert_title(&rustarrr_domain::Title {
+            id: "sonarr:series:55".to_owned(),
+            kind: DomainMediaKind::Series,
+            name: "Migrated Show".to_owned(),
+            sort_name: "migrated show".to_owned(),
+            year: Some(2024),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: Some(1),
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed migrated show");
+    store
+        .upsert_season(&Season {
+            id: "sonarr:season:55:1".to_owned(),
+            title_id: "sonarr:series:55".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("seed migrated season");
+    store
+        .upsert_episode(
+            "sonarr:season:55:1",
+            &Episode {
+                id: "sonarr:episode:999".to_owned(),
+                title_id: "sonarr:series:55".to_owned(),
+                season_number: 1,
+                episode_number: 3,
+                absolute_number: None,
+                name: Some("Migrated Ep".to_owned()),
+                air_date: None,
+                monitored: true,
+                canon_status: DomainCanonStatus::Unknown,
+            },
+        )
+        .await
+        .expect("seed migrated episode");
+    let ep_src = dl_root.join("migrated-ep.mkv");
+    std::fs::write(&ep_src, build_test_mkv()).expect("write ep mkv");
+    let ep_imp = ctx
+        .library_import(LibraryImportInput {
+            title_id: "sonarr:series:55".to_owned(),
+            source_path: ep_src.to_string_lossy().into_owned(),
+            season: Some(1),
+            episode: Some(3),
+            hardlink: None,
+        })
+        .await
+        .expect("import into migrated episode");
+    let imported_rec = store
+        .get_media_file_record(&ep_imp.media_file_id)
+        .await
+        .expect("load imported file")
+        .expect("imported file exists");
+    assert_eq!(
+        imported_rec.episode_id.as_deref(),
+        Some("sonarr:episode:999"),
+        "library.import must link onto existing migrated episode ID"
+    );
+
+    let (dl_ctx, dl_backend) = attach_mock_downloads((*ctx).clone(), dl_root.clone(), false).await;
+    dl_ctx
+        .library_add(LibraryAddInput {
+            title_id: "keep-dl-film".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Keep Download Film".to_owned(),
+            year: Some(2025),
+            profile_id: None,
+            seasons: None,
+            monitored: Some(true),
+            search_now: Some(false),
+        })
+        .await
+        .expect("add keep-dl title");
+    dl_ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            title_id: Some("keep-dl-film".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start download for keep-dl-film");
+    let removed_no_cancel = dl_ctx
+        .library_remove(LibraryRemoveInput {
+            title_id: "keep-dl-film".to_owned(),
+            delete_files: Some(true),
+            cancel_downloads: Some(false),
+        })
+        .await
+        .expect("remove with cancel_downloads=false");
+    assert!(removed_no_cancel.removed_from_db);
+    assert_eq!(removed_no_cancel.cancelled_downloads, 0);
+    assert_eq!(
+        dl_backend.qb_cancels.load(Ordering::Acquire),
+        0,
+        "library.remove with cancelDownloads=false must not cancel remote downloads"
+    );
+
     jf_handle.abort();
 }
 
@@ -657,6 +814,10 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
     });
 
     let qbit_added = Arc::new(AtomicBool::new(false));
+    let qbit_completed = Arc::new(AtomicBool::new(false));
+    let qb_done_file = dl_root.join("dmca-rerouted.mkv");
+    std::fs::write(&qb_done_file, build_test_mkv()).expect("write qb done mkv");
+    let qb_done_path = qb_done_file.to_string_lossy().into_owned();
     let qbit_router = Router::new()
         .route(
             "/api/v2/auth/login",
@@ -671,6 +832,44 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
                     async move {
                         added.store(true, Ordering::Release);
                         (StatusCode::OK, "Ok.")
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v2/torrents/stop",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
+            "/api/v2/torrents/delete",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
+            "/api/v2/torrents/info",
+            get({
+                let done = Arc::clone(&qbit_completed);
+                let path = qb_done_path.clone();
+                move || {
+                    let done = Arc::clone(&done);
+                    let path = path.clone();
+                    async move {
+                        let is_done = done.load(Ordering::Acquire);
+                        (
+                            StatusCode::OK,
+                            Json(json!([{
+                                "hash": "cccccccccccccccccccccccccccccccccccccccc",
+                                "name": "Dmca.Proof.2025.1080p.WEB-DL.H265-GRP",
+                                "state": if is_done { "uploading" } else { "downloading" },
+                                "progress": if is_done { 1.0 } else { 0.4 },
+                                "size": 2_500_000_000u64,
+                                "total_size": 2_500_000_000u64,
+                                "downloaded": if is_done { 2_500_000_000u64 } else { 1_000_000_000u64 },
+                                "completed": if is_done { 2_500_000_000u64 } else { 1_000_000_000u64 },
+                                "amount_left": if is_done { 0u64 } else { 1_500_000_000u64 },
+                                "content_path": path,
+                                "save_path": path
+                            }])),
+                        )
                     }
                 }
             }),
@@ -804,6 +1003,50 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
     assert_eq!(listed.items.len(), 1);
     assert_eq!(listed.items[0].protocol, DownloadProtocol::QBittorrent);
 
+    let mut completed_sub = session
+        .subscribe(
+            "download.completed",
+            json!({ "downloadId": grabbed.download_id }),
+            SubscribeOptions::default(),
+        )
+        .expect("subscribe download.completed");
+
+    ctx.poll_downloads_once().await;
+    qbit_completed.store(true, Ordering::Release);
+    ctx.poll_downloads_once().await;
+
+    let completed_occ = tokio::time::timeout(HANG_GUARD, completed_sub.next())
+        .await
+        .expect("download.completed timeout")
+        .expect("download.completed item")
+        .expect("download.completed occ");
+    assert_eq!(completed_occ.data["downloadId"], json!(grabbed.download_id));
+    assert_eq!(completed_occ.data["protocol"], json!("q_bittorrent"));
+    assert_eq!(completed_occ.data["outputPath"], json!(qb_done_path));
+
+    let mut replay_prog = session
+        .subscribe(
+            "download.progressed",
+            json!({ "downloadId": grabbed.download_id }),
+            SubscribeOptions {
+                cursor: Some("0".to_owned()),
+                ..SubscribeOptions::default()
+            },
+        )
+        .expect("replay download.progressed");
+    let first_hist = tokio::time::timeout(HANG_GUARD, replay_prog.next())
+        .await
+        .expect("hist replay timeout")
+        .expect("hist replay item")
+        .expect("hist replay occ");
+    assert_ne!(
+        first_hist.data["state"],
+        json!("completed"),
+        "historical download.progressed replay must preserve original state, not overwrite with final Completed state"
+    );
+
+    replay_prog.cancel();
+    completed_sub.cancel();
     failed_sub.cancel();
     session.close();
     rd_handle.abort();

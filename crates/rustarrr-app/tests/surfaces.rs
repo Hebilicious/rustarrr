@@ -48,7 +48,10 @@ use tokio::net::TcpListener;
 use tokio::process::Command as AsyncCommand;
 use tokio_util::sync::CancellationToken;
 
-use support::{MockIndexer, MockMetadataSource, MockSubtitleProvider, seed_fixture_store};
+use support::{
+    MockDownloadBackend, MockIndexer, MockMetadataSource, MockSubtitleProvider,
+    attach_mock_downloads, seed_fixture_store,
+};
 
 const HANG_GUARD: Duration = Duration::from_secs(15);
 const SUBPROCESS_GUARD: Duration = Duration::from_secs(30);
@@ -71,6 +74,7 @@ struct EventCase {
 
 struct LiveFixtureGuard {
     handle: tokio::task::JoinHandle<()>,
+    _downloads: MockDownloadBackend,
     _tmp: TempDir,
     import_src: String,
 }
@@ -264,23 +268,23 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<StoreEventBus>, L
         Arc::new(SurrealMetadataCache::new((*store).clone())),
     ));
 
-    let ctx = Arc::new(
-        AppContext::from_store(Arc::clone(&store), true)
-            .await
-            .expect("surface app context")
-            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
-            .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
-            .with_subtitle_cache_dir(cache_dir)
-            .with_metadata_router(meta_router)
-            .with_import_sources(ImportConfig {
-                radarr: Some(AppEndpointConfig::new(
-                    format!("http://{addr}"),
-                    "surface-key",
-                )),
-                dry_run: true,
-                ..ImportConfig::default()
-            }),
-    );
+    let base_ctx = AppContext::from_store(Arc::clone(&store), true)
+        .await
+        .expect("surface app context")
+        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]))
+        .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
+        .with_subtitle_cache_dir(cache_dir)
+        .with_metadata_router(meta_router)
+        .with_import_sources(ImportConfig {
+            radarr: Some(AppEndpointConfig::new(
+                format!("http://{addr}"),
+                "surface-key",
+            )),
+            dry_run: true,
+            ..ImportConfig::default()
+        });
+    let (wired_ctx, downloads_guard) = attach_mock_downloads(base_ctx, dl_root, true).await;
+    let ctx = Arc::new(wired_ctx);
     ctx.register_indexer(Arc::new(MockIndexer {
         id: "idx-nyaa".to_owned(),
         releases: vec![IndexerRelease {
@@ -318,6 +322,7 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<StoreEventBus>, L
         bus,
         LiveFixtureGuard {
             handle,
+            _downloads: downloads_guard,
             _tmp: tmp,
             import_src,
         },

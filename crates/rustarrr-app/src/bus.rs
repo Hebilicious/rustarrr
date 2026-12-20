@@ -132,12 +132,26 @@ impl Drop for PumpShutdownGuard {
     }
 }
 
+struct PumpExitGuard {
+    pump_alive: Arc<AtomicBool>,
+    pump_closed: CancellationToken,
+}
+
+impl Drop for PumpExitGuard {
+    fn drop(&mut self) {
+        self.pump_alive.store(false, Ordering::Release);
+        self.pump_closed.cancel();
+    }
+}
+
 pub struct StoreEventBus {
     store: Arc<Store>,
     sender: broadcast::Sender<EventEnvelope>,
     subscribers: Arc<watch::Sender<usize>>,
     latest_seq: Arc<AtomicU64>,
+    pumped_seq: Arc<watch::Sender<u64>>,
     pump_alive: Arc<AtomicBool>,
+    pump_closed: CancellationToken,
     pump_handle: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     shutdown: PumpShutdownGuard,
 }
@@ -156,17 +170,26 @@ impl StoreEventBus {
 
         let (sender, _) = broadcast::channel(channel_capacity.max(1));
         let (subscribers, _) = watch::channel(0);
+        let (pumped_seq, _) = watch::channel(bounds.latest_seq);
+        let pumped_seq = Arc::new(pumped_seq);
         let latest_seq = Arc::new(AtomicU64::new(bounds.latest_seq));
         let pump_alive = Arc::new(AtomicBool::new(true));
         let cancel = CancellationToken::new();
+        let pump_closed = CancellationToken::new();
 
         let pump_store = Arc::clone(&store);
         let pump_sender = sender.clone();
         let pump_latest = Arc::clone(&latest_seq);
+        let pump_pumped = Arc::clone(&pumped_seq);
         let pump_flag = Arc::clone(&pump_alive);
         let pump_cancel = cancel.clone();
+        let pump_closed_signal = pump_closed.clone();
 
         let handle = tokio::spawn(async move {
+            let _exit_guard = PumpExitGuard {
+                pump_alive: pump_flag,
+                pump_closed: pump_closed_signal,
+            };
             loop {
                 let next = tokio::select! {
                     biased;
@@ -178,13 +201,18 @@ impl StoreEventBus {
                 };
                 match next {
                     Ok(Some(record)) => {
-                        pump_latest.fetch_max(record.seq, Ordering::AcqRel);
+                        let seq = record.seq;
+                        pump_latest.fetch_max(seq, Ordering::AcqRel);
                         if let Some(envelope) = hydrate_event_record(&pump_store, record).await {
                             let _ = pump_sender.send(envelope);
                         }
+                        pump_pumped.send_modify(|cur| {
+                            if seq > *cur {
+                                *cur = seq;
+                            }
+                        });
                     }
                     Ok(None) | Err(_) => {
-                        pump_flag.store(false, Ordering::Release);
                         return;
                     }
                 }
@@ -196,7 +224,9 @@ impl StoreEventBus {
             sender,
             subscribers: Arc::new(subscribers),
             latest_seq,
+            pumped_seq,
             pump_alive,
+            pump_closed,
             pump_handle: tokio::sync::Mutex::new(Some(handle)),
             shutdown: PumpShutdownGuard { cancel },
         })
@@ -216,6 +246,11 @@ impl StoreEventBus {
 
     pub fn observe_committed_seq(&self, seq: u64) {
         self.latest_seq.fetch_max(seq, Ordering::AcqRel);
+    }
+
+    pub async fn wait_for_pump_seq(&self, target_seq: u64) {
+        let mut rx = self.pumped_seq.subscribe();
+        let _ = rx.wait_for(|seq| *seq >= target_seq).await;
     }
 
     pub async fn publish(&self, event: DomainEvent) -> StoreResult<EventEnvelope> {
@@ -261,6 +296,7 @@ enum StoreStreamState {
         cutoff: Option<DateTime<Utc>>,
         min_live_seq: u64,
         live_rx: BroadcastStream<EventEnvelope>,
+        pump_closed: CancellationToken,
         guard: SubscriberGuard,
     },
     Replaying {
@@ -269,6 +305,7 @@ enum StoreStreamState {
         pending_truncated: bool,
         cutoff: Option<DateTime<Utc>>,
         live_rx: BroadcastStream<EventEnvelope>,
+        pump_closed: CancellationToken,
         guard: SubscriberGuard,
     },
     Live {
@@ -276,6 +313,7 @@ enum StoreStreamState {
         pending_truncated: bool,
         cutoff: Option<DateTime<Utc>>,
         live_rx: BroadcastStream<EventEnvelope>,
+        pump_closed: CancellationToken,
         guard: SubscriberGuard,
     },
     Closed,
@@ -294,6 +332,7 @@ impl EventBus for StoreEventBus {
             cutoff,
             min_live_seq,
             live_rx,
+            pump_closed: self.pump_closed.clone(),
             guard,
         };
 
@@ -307,6 +346,7 @@ impl EventBus for StoreEventBus {
                         cutoff,
                         min_live_seq,
                         live_rx,
+                        pump_closed,
                         guard,
                     } => match cursor {
                         None => {
@@ -315,6 +355,7 @@ impl EventBus for StoreEventBus {
                                 pending_truncated: false,
                                 cutoff,
                                 live_rx,
+                                pump_closed,
                                 guard,
                             };
                         }
@@ -332,8 +373,10 @@ impl EventBus for StoreEventBus {
                             };
                             match raw_cursor.parse::<u64>() {
                                 Ok(parsed) if parsed <= bounds.latest_seq => {
-                                    let pending_truncated =
-                                        bounds.oldest_seq.is_some_and(|oldest| parsed + 1 < oldest);
+                                    let mut pending_truncated = match bounds.oldest_seq {
+                                        Some(oldest) => parsed + 1 < oldest,
+                                        None => parsed < bounds.latest_seq,
+                                    };
                                     let records = match store.events_after(parsed).await {
                                         Ok(r) => r,
                                         Err(err) => {
@@ -347,8 +390,12 @@ impl EventBus for StoreEventBus {
                                     };
                                     let mut replay = VecDeque::with_capacity(records.len());
                                     for rec in records {
+                                        let is_known_acidcat =
+                                            is_acidcat_event_type(&rec.event_type);
                                         if let Some(env) = hydrate_event_record(&store, rec).await {
                                             replay.push_back(env);
+                                        } else if is_known_acidcat {
+                                            pending_truncated = true;
                                         }
                                     }
                                     state = StoreStreamState::Replaying {
@@ -357,6 +404,7 @@ impl EventBus for StoreEventBus {
                                         pending_truncated,
                                         cutoff,
                                         live_rx,
+                                        pump_closed,
                                         guard,
                                     };
                                 }
@@ -366,6 +414,7 @@ impl EventBus for StoreEventBus {
                                         pending_truncated: true,
                                         cutoff,
                                         live_rx,
+                                        pump_closed,
                                         guard,
                                     };
                                 }
@@ -378,6 +427,7 @@ impl EventBus for StoreEventBus {
                         mut pending_truncated,
                         cutoff,
                         live_rx,
+                        pump_closed,
                         guard,
                     } => {
                         if let Some(envelope) = replay.pop_front() {
@@ -388,6 +438,7 @@ impl EventBus for StoreEventBus {
                                     pending_truncated,
                                     cutoff,
                                     live_rx,
+                                    pump_closed,
                                     guard,
                                 };
                                 continue;
@@ -401,6 +452,7 @@ impl EventBus for StoreEventBus {
                                     pending_truncated,
                                     cutoff,
                                     live_rx,
+                                    pump_closed,
                                     guard,
                                 };
                                 continue;
@@ -412,6 +464,7 @@ impl EventBus for StoreEventBus {
                                 pending_truncated,
                                 cutoff,
                                 live_rx,
+                                pump_closed,
                                 guard,
                             };
                             return Some((
@@ -427,6 +480,7 @@ impl EventBus for StoreEventBus {
                             pending_truncated,
                             cutoff,
                             live_rx,
+                            pump_closed,
                             guard,
                         };
                     }
@@ -435,59 +489,72 @@ impl EventBus for StoreEventBus {
                         mut pending_truncated,
                         cutoff,
                         mut live_rx,
+                        pump_closed,
                         guard,
-                    } => match live_rx.next().await {
-                        Some(Ok(envelope)) => {
-                            if envelope.sequence <= last_seq {
-                                state = StoreStreamState::Live {
+                    } => {
+                        let next_item = tokio::select! {
+                            biased;
+                            item = live_rx.next() => Some(item),
+                            _ = pump_closed.cancelled() => None,
+                        };
+                        match next_item {
+                            None => return None,
+                            Some(Some(Ok(envelope))) => {
+                                if envelope.sequence <= last_seq {
+                                    state = StoreStreamState::Live {
+                                        last_seq,
+                                        pending_truncated,
+                                        cutoff,
+                                        live_rx,
+                                        pump_closed,
+                                        guard,
+                                    };
+                                    continue;
+                                }
+                                last_seq = envelope.sequence;
+                                if cutoff.is_some_and(|limit| envelope.timestamp < limit) {
+                                    pending_truncated = true;
+                                    state = StoreStreamState::Live {
+                                        last_seq,
+                                        pending_truncated,
+                                        cutoff,
+                                        live_rx,
+                                        pump_closed,
+                                        guard,
+                                    };
+                                    continue;
+                                }
+                                let truncated = std::mem::take(&mut pending_truncated);
+                                let next_state = StoreStreamState::Live {
                                     last_seq,
                                     pending_truncated,
                                     cutoff,
                                     live_rx,
+                                    pump_closed,
                                     guard,
                                 };
-                                continue;
+                                return Some((
+                                    Ok(BusRecord {
+                                        envelope,
+                                        truncated,
+                                    }),
+                                    next_state,
+                                ));
                             }
-                            last_seq = envelope.sequence;
-                            if cutoff.is_some_and(|limit| envelope.timestamp < limit) {
+                            Some(Some(Err(BroadcastStreamRecvError::Lagged(_)))) => {
                                 pending_truncated = true;
                                 state = StoreStreamState::Live {
                                     last_seq,
                                     pending_truncated,
                                     cutoff,
                                     live_rx,
+                                    pump_closed,
                                     guard,
                                 };
-                                continue;
                             }
-                            let truncated = std::mem::take(&mut pending_truncated);
-                            let next_state = StoreStreamState::Live {
-                                last_seq,
-                                pending_truncated,
-                                cutoff,
-                                live_rx,
-                                guard,
-                            };
-                            return Some((
-                                Ok(BusRecord {
-                                    envelope,
-                                    truncated,
-                                }),
-                                next_state,
-                            ));
+                            Some(None) => return None,
                         }
-                        Some(Err(BroadcastStreamRecvError::Lagged(_))) => {
-                            pending_truncated = true;
-                            state = StoreStreamState::Live {
-                                last_seq,
-                                pending_truncated,
-                                cutoff,
-                                live_rx,
-                                guard,
-                            };
-                        }
-                        None => return None,
-                    },
+                    }
                 }
             }
         });
@@ -528,6 +595,20 @@ where
             std::future::ready(mapped)
         })
         .boxed()
+}
+
+fn is_acidcat_event_type(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "release.grabbed"
+            | "download.progressed"
+            | "download.completed"
+            | "download.failed"
+            | "library.imported"
+            | "library.ready"
+            | "episode.aired"
+            | "health.changed"
+    )
 }
 
 pub async fn hydrate_event_record(store: &Store, record: EventRecord) -> Option<EventEnvelope> {
@@ -653,6 +734,24 @@ async fn hydrate_release_grabbed(store: &Store, record: &EventRecord) -> Option<
     }))
 }
 
+fn parse_historical_download_state(value: &Value) -> Option<DownloadState> {
+    if let Ok(state) = serde_json::from_value::<DownloadState>(value.clone()) {
+        return Some(state);
+    }
+    let raw = value.as_str()?;
+    match raw {
+        "queued" | "submitting" => Some(DownloadState::Queued),
+        "waiting_cache" | "resolving" => Some(DownloadState::Resolving),
+        "active" | "downloading" => Some(DownloadState::Downloading),
+        "completed" | "imported" => Some(DownloadState::Completed),
+        "seeding" => Some(DownloadState::Seeding),
+        "paused" => Some(DownloadState::Paused),
+        "failed" | "cancelled" => Some(DownloadState::Failed),
+        "rerouted" | "rerouted_to_bit_torrent" => Some(DownloadState::ReroutedToBitTorrent),
+        _ => None,
+    }
+}
+
 async fn hydrate_download_progressed(store: &Store, record: &EventRecord) -> Option<DomainEvent> {
     if let Ok(payload) = serde_json::from_value::<DownloadProgressedPayload>(record.payload.clone())
     {
@@ -669,15 +768,52 @@ async fn hydrate_download_progressed(store: &Store, record: &EventRecord) -> Opt
         .get_download_with_target(&download_id)
         .await
         .ok()
-        .flatten()?;
+        .flatten();
+    let title_id = record
+        .payload
+        .get("title_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| dl.as_ref().and_then(|d| d.title_id.clone()));
+    let protocol = record
+        .payload
+        .get("protocol")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<DownloadProtocol>(v).ok())
+        .or_else(|| dl.as_ref().map(|d| map_protocol(d.item.protocol)))
+        .unwrap_or(DownloadProtocol::RealDebrid);
+    let state = record
+        .payload
+        .get("state")
+        .and_then(parse_historical_download_state)
+        .or_else(|| dl.as_ref().map(|d| map_state(d.item.state)))
+        .unwrap_or(DownloadState::Downloading);
+    let progress_bps = record
+        .payload
+        .get("progress_bps")
+        .and_then(Value::as_u64)
+        .map(|n| n.min(10_000) as u16)
+        .unwrap_or(0);
+    let downloaded_bytes = record
+        .payload
+        .get("downloaded_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total_bytes = record
+        .payload
+        .get("total_bytes")
+        .and_then(Value::as_u64)
+        .or_else(|| dl.as_ref().map(|d| d.item.total_bytes))
+        .unwrap_or(0);
+
     Some(DomainEvent::DownloadProgressed(DownloadProgressedPayload {
         download_id,
-        title_id: dl.title_id,
-        protocol: map_protocol(dl.item.protocol),
-        state: map_state(dl.item.state),
-        progress_bps: dl.item.progress_bps,
-        downloaded_bytes: dl.item.downloaded_bytes,
-        total_bytes: dl.item.total_bytes,
+        title_id,
+        protocol,
+        state,
+        progress_bps,
+        downloaded_bytes,
+        total_bytes,
     }))
 }
 
@@ -712,7 +848,12 @@ async fn hydrate_download_completed(store: &Store, record: &EventRecord) -> Opti
         .map(str::to_owned)
         .or_else(|| dl.as_ref().and_then(|d| d.item.output_path.clone()))
         .unwrap_or_default();
-    let total_bytes = dl.as_ref().map(|d| d.item.total_bytes).unwrap_or(0);
+    let total_bytes = record
+        .payload
+        .get("total_bytes")
+        .and_then(Value::as_u64)
+        .or_else(|| dl.as_ref().map(|d| d.item.total_bytes))
+        .unwrap_or(0);
     Some(DomainEvent::DownloadCompleted(DownloadCompletedPayload {
         download_id,
         title_id: dl.and_then(|d| d.title_id),

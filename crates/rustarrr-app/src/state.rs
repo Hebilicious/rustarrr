@@ -10,11 +10,11 @@ use rustarrr_domain::{
     CanonStatus as DomainCanonStatus, DownloadClient, DownloadItem,
     DownloadProtocol as DomainProtocol, DownloadRequest, Episode, ExtensionError, Indexer,
     IndexerQuery, IndexerRelease, MediaKind as DomainMediaKind, MetadataQuery, MetadataSource,
-    Season, SubtitleProvider, SubtitleQuery, Title,
+    Season, SubtitleCandidate, SubtitleProvider, SubtitleQuery, Title,
 };
 use rustarrr_download::{
-    DownloadError, DownloadOrchestrator, OrchestratorState, QBittorrentClient, QBittorrentConfig,
-    RealDebridClient, RealDebridConfig, StartDownloadSpec,
+    BitTorrentClient, BitTorrentConfig, DownloadError, DownloadOrchestrator, OrchestratorState,
+    QBittorrentClient, QBittorrentConfig, RealDebridClient, RealDebridConfig, StartDownloadSpec,
 };
 use rustarrr_import::{
     ImportError as MediaImportError, ImportMode, ImportRequest, ImportRoots, ImportRunner,
@@ -26,9 +26,8 @@ use rustarrr_meta::{
     SkyHookProvider, SurrealMetadataCache, TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider,
 };
 use rustarrr_store::{
-    DeleteScope, DownloadCheckpoint, DownloadStateUpdate, HistoryEntryRecord, IndexerRecord,
-    MediaTarget, ProfileRecord, RulePackRecord, Store, StoreConfig, StoreCredentials, StoreError,
-    StoreResult,
+    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, ProfileRecord, RecordRef,
+    RulePackRecord, Store, StoreConfig, StoreCredentials, StoreError, StoreResult,
 };
 use rustarrr_subtitles::{
     GuardConfig, LlmTranslator, LlmTranslatorConfig, OpenSubtitlesConfig, OpenSubtitlesProvider,
@@ -42,8 +41,7 @@ use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::{RwLock as AsyncRwLock, watch};
 
-use crate::bus::{DomainEvent, EventBus, EventEnvelope, StoreEventBus, domain_event_to_json};
-use crate::download_machine::{DownloadEvent, DownloadTransitionError, transition_download};
+use crate::bus::{DomainEvent, EventBus, EventEnvelope, StoreEventBus};
 use crate::engines::{
     IndexerRuntime, build_scoring_engine, default_profile_record, enrich_from_metadata_router,
     evaluate_release_for_title, external_ids_overlap, external_match_title_id,
@@ -51,7 +49,7 @@ use crate::engines::{
     from_domain_external_ids, from_domain_health_issue, from_domain_kind, from_domain_media_file,
     from_domain_protocol, from_domain_subtitle, indexer_record_to_schema,
     parse_external_ids_from_title_id, profile_record_to_policy_profile, profile_record_to_schema,
-    rule_pack_to_schema, to_domain_download_state, to_domain_kind, to_domain_protocol,
+    rule_pack_to_schema, run_indexer_fanout, to_domain_kind, to_domain_protocol,
     validate_policy_source,
 };
 use crate::importer::{
@@ -60,29 +58,28 @@ use crate::importer::{
 };
 use crate::schema::{
     CachedStream, DownloadCancelFailure, DownloadCancelInput, DownloadCancelOutput,
-    DownloadCompletedPayload, DownloadFailedPayload, DownloadGrabFailure, DownloadGrabInput,
-    DownloadGrabOutput, DownloadItemSummary, DownloadListInput, DownloadListOutput,
-    DownloadMagnetFailure, DownloadMagnetInput, DownloadMagnetOutput, DownloadProgressedPayload,
-    DownloadProtocol, DownloadReleasesFailure, DownloadReleasesInput, DownloadReleasesOutput,
-    DownloadState, EvaluatedRelease, FileReadinessStatus, HealthGetFailure, HealthGetOutput,
-    HealthIssue, HealthSeverity, HistoryEntry, ImportCategoryCount, ImportCompiledPackSummary,
-    IndexerAddFailure, IndexerAddInput, IndexerAddOutput, IndexerListFailure, IndexerListInput,
-    IndexerListOutput, IndexerSearchFailure, IndexerSearchInput, IndexerSearchOutput,
-    IndexerTestFailure, IndexerTestInput, IndexerTestOutput, LibraryAddFailure, LibraryAddInput,
-    LibraryAddOutput, LibraryImportFailure, LibraryImportInput, LibraryImportOutput,
-    LibraryItemSummary, LibraryListFailure, LibraryListInput, LibraryListOutput,
-    LibraryRemoveFailure, LibraryRemoveInput, LibraryRemoveOutput, LibraryStatusFailure,
-    LibraryStatusInput, LibraryStatusOutput, MediaKind, MigrateImportFailure, MigrateImportInput,
-    MigrateImportOutput, PolicyListFailure, PolicyListOutput, PolicyPack, PolicySetFailure,
-    PolicySetInput, PolicySetOutput, ProfileListFailure, ProfileListOutput, ProfileSetFailure,
-    ProfileSetInput, ProfileSetOutput, RawIndexerResult, ReleaseGrabbedPayload, RuleScore,
-    SeasonSummary, ShadowDiffFailure, ShadowDiffInput, ShadowDiffOutput, ShadowDivergenceSummary,
-    ShadowRunSummary, StreamFindFailure, StreamFindInput, StreamFindOutput,
-    SubtitleCandidateSummary, SubtitleCheckFailure, SubtitleCheckInput, SubtitleCheckOutput,
-    SubtitleFindFailure, SubtitleFindInput, SubtitleFindOutput, SubtitleGetFailure,
-    SubtitleGetInput, SubtitleGetOutput, SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode,
-    SubtitleSyncOutput, TitleFindFailure, TitleFindInput, TitleFindOutput, TitleGetFailure,
-    TitleGetInput, TitleGetOutput, TitleMatch,
+    DownloadGrabFailure, DownloadGrabInput, DownloadGrabOutput, DownloadItemSummary,
+    DownloadListInput, DownloadListOutput, DownloadMagnetFailure, DownloadMagnetInput,
+    DownloadMagnetOutput, DownloadProtocol, DownloadReleasesFailure, DownloadReleasesInput,
+    DownloadReleasesOutput, DownloadState, EvaluatedRelease, FileReadinessStatus, HealthGetFailure,
+    HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, ImportCategoryCount,
+    ImportCompiledPackSummary, IndexerAddFailure, IndexerAddInput, IndexerAddOutput,
+    IndexerListFailure, IndexerListInput, IndexerListOutput, IndexerSearchFailure,
+    IndexerSearchInput, IndexerSearchOutput, IndexerTestFailure, IndexerTestInput,
+    IndexerTestOutput, LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure,
+    LibraryImportInput, LibraryImportOutput, LibraryItemSummary, LibraryListFailure,
+    LibraryListInput, LibraryListOutput, LibraryRemoveFailure, LibraryRemoveInput,
+    LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput, MediaKind,
+    MigrateImportFailure, MigrateImportInput, MigrateImportOutput, PolicyListFailure,
+    PolicyListOutput, PolicyPack, PolicySetFailure, PolicySetInput, PolicySetOutput,
+    ProfileListFailure, ProfileListOutput, ProfileSetFailure, ProfileSetInput, ProfileSetOutput,
+    RawIndexerResult, RuleScore, SeasonSummary, ShadowDiffFailure, ShadowDiffInput,
+    ShadowDiffOutput, ShadowDivergenceSummary, ShadowRunSummary, StreamFindFailure,
+    StreamFindInput, StreamFindOutput, SubtitleCandidateSummary, SubtitleCheckFailure,
+    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
+    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput,
+    SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode, SubtitleSyncOutput, TitleFindFailure,
+    TitleFindInput, TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
 };
 use crate::shadow::build_shadow_diff_report;
 
@@ -161,11 +158,11 @@ impl TokenRegistry {
     }
 }
 
-struct StoreQueuedDownloadFallback;
+struct AlreadyHandledDownloads;
 
-impl DownloadClient for StoreQueuedDownloadFallback {
+impl DownloadClient for AlreadyHandledDownloads {
     fn id(&self) -> &str {
-        "store-queued-fallback"
+        "already-handled-downloads"
     }
 
     fn submit<'life0, 'life1, 'async_trait>(
@@ -210,6 +207,57 @@ impl DownloadClient for StoreQueuedDownloadFallback {
     }
 }
 
+struct SingleCandidateSubtitleProvider {
+    candidate_id: String,
+    language: String,
+    inner: Arc<dyn SubtitleProvider>,
+}
+
+impl SubtitleProvider for SingleCandidateSubtitleProvider {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+
+    fn search<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _query: &'life1 SubtitleQuery,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Vec<SubtitleCandidate>, ExtensionError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let cand = SubtitleCandidate {
+            id: self.candidate_id.clone(),
+            provider: self.inner.id().to_owned(),
+            language: self.language.clone(),
+            release_name: None,
+            hearing_impaired: false,
+            hash_matched: true,
+            score: 100,
+        };
+        Box::pin(async move { Ok(vec![cand]) })
+    }
+
+    fn download<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        candidate_id: &'life1 str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, ExtensionError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.inner.download(candidate_id)
+    }
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     store: Arc<Store>,
@@ -230,6 +278,7 @@ pub struct AppContext {
     subtitle_providers: Arc<Vec<Arc<dyn SubtitleProvider>>>,
     subtitle_translator: Option<Arc<LlmTranslator>>,
     subtitle_cache_dir: PathBuf,
+    startup_issues: Arc<RwLock<BTreeMap<String, HealthIssue>>>,
     next_id: Arc<AtomicU64>,
 }
 
@@ -260,6 +309,7 @@ impl AppContext {
             subtitle_providers: Arc::new(Vec::new()),
             subtitle_translator: None,
             subtitle_cache_dir: cache_dir,
+            startup_issues: Arc::new(RwLock::new(BTreeMap::new())),
             next_id: Arc::new(AtomicU64::new(100)),
         };
         Ok(ctx)
@@ -305,13 +355,17 @@ impl AppContext {
         if let Some(translator) = load_subtitle_translator_from_env() {
             ctx = ctx.with_subtitle_translator(Arc::new(translator));
         }
-        if let Some(backend) = load_downloads_from_env(&store) {
-            let _ = backend.orchestrator.resume_from_store().await;
+        let (dl_backend, dl_init_issues) = load_downloads_from_env(&store).await;
+        for issue in dl_init_issues {
+            ctx.record_startup_issue(issue);
+        }
+        if let Some(backend) = dl_backend {
             ctx = ctx.with_download_backend(
                 Arc::new(backend.orchestrator),
                 backend.clients,
                 backend.protocols,
             );
+            ctx.resume_downloads_if_allowed().await;
         }
         if let Some(def_dir) = env_non_empty("RUSTARRR_CARDIGANN_CACHE_DIR")
             && let Ok(loader) =
@@ -322,6 +376,60 @@ impl AppContext {
         ctx.sync_indexers_from_store().await;
 
         Ok(ctx)
+    }
+
+    pub async fn resume_downloads_if_allowed(&self) {
+        if self.shadow_mode {
+            return;
+        }
+        let Some(orch) = &self.download_orchestrator else {
+            return;
+        };
+        match orch.resume_from_store().await {
+            Ok(_) => self.clear_startup_issue("download:recovery"),
+            Err(err) => self.record_startup_issue(HealthIssue {
+                component: "download:recovery".to_owned(),
+                severity: HealthSeverity::Error,
+                cause: format!("Failed resuming persisted downloads: {err}"),
+                retry_after: None,
+            }),
+        }
+    }
+
+    pub async fn poll_downloads_once(&self) {
+        if self.shadow_mode {
+            return;
+        }
+        let Some(orch) = &self.download_orchestrator else {
+            return;
+        };
+        let snapshots = orch.list_snapshots().await;
+        for snap in snapshots {
+            if matches!(
+                snap.state,
+                OrchestratorState::Completed
+                    | OrchestratorState::Failed
+                    | OrchestratorState::Cancelled
+                    | OrchestratorState::Imported
+            ) {
+                continue;
+            }
+            let _ = orch.poll_download(&snap.download_id).await;
+        }
+    }
+
+    fn record_startup_issue(&self, issue: HealthIssue) {
+        self.startup_issues
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(issue.component.clone(), issue);
+    }
+
+    fn clear_startup_issue(&self, component: &str) {
+        self.startup_issues
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(component);
     }
 
     pub fn store(&self) -> &Arc<Store> {
@@ -428,17 +536,42 @@ impl AppContext {
     }
 
     pub async fn sync_indexers_from_store(&self) {
-        let Ok(records) = self.store.list_indexers().await else {
-            return;
+        let records = match self.store.list_indexers().await {
+            Ok(records) => records,
+            Err(err) => {
+                self.record_startup_issue(HealthIssue {
+                    component: "indexer:init".to_owned(),
+                    severity: HealthSeverity::Error,
+                    cause: format!("Failed loading indexers from store: {err}"),
+                    retry_after: None,
+                });
+                return;
+            }
         };
         let mut rt = self.indexers.write().await;
         for record in records {
-            if !record.enabled || rt.by_id.contains_key(&record.id) {
+            if !record.enabled {
                 continue;
             }
-            if let Ok(instance) = rt.instantiate_from_record(&record).await {
-                rt.register(instance);
+            let component = format!("indexer:{}", record.id);
+            if !rt.contains(&record.id) {
+                match rt.instantiate_from_record(&record).await {
+                    Ok(instance) => {
+                        rt.register(instance);
+                        self.clear_startup_issue(&component);
+                    }
+                    Err(err) => {
+                        self.record_startup_issue(HealthIssue {
+                            component,
+                            severity: HealthSeverity::Warning,
+                            cause: format!("Failed initializing indexer '{}': {err}", record.name),
+                            retry_after: None,
+                        });
+                        continue;
+                    }
+                }
             }
+            rt.seed_backoff(&record.id, record.backoff_until, record.last_error.clone());
         }
     }
 
@@ -795,6 +928,11 @@ impl AppContext {
             season_numbers.insert(1);
         }
 
+        let mut created_records = vec![RecordRef {
+            table: "title".to_owned(),
+            id: title.id.clone(),
+        }];
+
         for season_number in &season_numbers {
             let season = Season {
                 id: format!("{}-s{season_number:02}", title.id),
@@ -802,7 +940,19 @@ impl AppContext {
                 season_number: *season_number,
                 monitored,
             };
-            let _ = self.store.upsert_season(&season).await;
+            if self.store.upsert_season(&season).await.is_err() {
+                let _ = self
+                    .store
+                    .delete_records_atomic(&created_records, None)
+                    .await;
+                return Err(LibraryAddFailure::TitleNotFound {
+                    title_id: input.title_id,
+                });
+            }
+            created_records.push(RecordRef {
+                table: "season".to_owned(),
+                id: season.id,
+            });
         }
 
         if let Some(meta) = enriched {
@@ -822,7 +972,24 @@ impl AppContext {
                     monitored,
                     canon_status: ep.canon_status,
                 };
-                let _ = self.store.upsert_episode(&season_id, &episode).await;
+                if self
+                    .store
+                    .upsert_episode(&season_id, &episode)
+                    .await
+                    .is_err()
+                {
+                    let _ = self
+                        .store
+                        .delete_records_atomic(&created_records, None)
+                        .await;
+                    return Err(LibraryAddFailure::TitleNotFound {
+                        title_id: input.title_id,
+                    });
+                }
+                created_records.push(RecordRef {
+                    table: "episode".to_owned(),
+                    id: episode.id,
+                });
             }
         }
 
@@ -845,11 +1012,29 @@ impl AppContext {
             })
             .await;
 
+        let search_queued = if input.search_now.unwrap_or(false) {
+            let has_indexers = !self.indexers.read().await.is_empty();
+            if has_indexers {
+                self.download_releases(DownloadReleasesInput {
+                    title_id: title.id.clone(),
+                    season: None,
+                    episode: None,
+                    include_rejected: Some(true),
+                })
+                .await
+                .is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         Ok(LibraryAddOutput {
             title_id: title.id,
             monitored,
             profile_id,
-            search_queued: input.search_now.unwrap_or(false),
+            search_queued,
         })
     }
 
@@ -1040,38 +1225,71 @@ impl AppContext {
             id: input.title_id.clone(),
         };
 
-        let mut downloads_map = (*self.download_clients).clone();
-        if cancel_downloads {
-            let fallback: Arc<dyn DownloadClient> = Arc::new(StoreQueuedDownloadFallback);
-            for proto in [
-                DomainProtocol::RealDebrid,
-                DomainProtocol::BitTorrent,
-                DomainProtocol::QBittorrent,
-            ] {
-                downloads_map
-                    .entry(proto)
-                    .or_insert_with(|| Arc::clone(&fallback));
+        let targets = self.store.delete_targets(&scope).await.map_err(|err| {
+            LibraryRemoveFailure::CleanupFailed {
+                stage: "database".to_owned(),
+                message: err.to_string(),
             }
-        }
+        })?;
 
-        let mut pre_cancelled = 0u32;
-        if !delete_files && cancel_downloads {
-            let targets = self.store.delete_targets(&scope).await.map_err(|err| {
-                LibraryRemoveFailure::CleanupFailed {
-                    stage: "database".to_owned(),
-                    message: err.to_string(),
-                }
-            })?;
+        let mut cancelled_downloads = 0u32;
+        if cancel_downloads {
             for dl_id in &targets.active_download_ids {
                 if let Some(orch) = &self.download_orchestrator
                     && orch.get_snapshot(dl_id).await.is_some()
                 {
-                    let _ = orch
-                        .cancel_download(dl_id, false, Some("Title removed".to_owned()))
-                        .await;
+                    orch.cancel_download(dl_id, delete_files, Some("Title removed".to_owned()))
+                        .await
+                        .map_err(|err| LibraryRemoveFailure::CleanupFailed {
+                            stage: "download".to_owned(),
+                            message: format!("{dl_id}: {err}"),
+                        })?;
+                    cancelled_downloads += 1;
+                    continue;
                 }
-                pre_cancelled += 1;
+                if let Some(cp) =
+                    self.store
+                        .get_download_checkpoint(dl_id)
+                        .await
+                        .map_err(|err| LibraryRemoveFailure::CleanupFailed {
+                            stage: "download".to_owned(),
+                            message: err.to_string(),
+                        })?
+                {
+                    if let Some(client) = self.download_clients.get(&cp.item.protocol) {
+                        let ext_id = cp.external_id.as_deref().unwrap_or(dl_id.as_str());
+                        match client.cancel(ext_id, delete_files).await {
+                            Ok(()) | Err(ExtensionError::NotFound { .. }) => {
+                                cancelled_downloads += 1;
+                            }
+                            Err(err) => {
+                                return Err(LibraryRemoveFailure::CleanupFailed {
+                                    stage: "download".to_owned(),
+                                    message: format!("{dl_id}: {err}"),
+                                });
+                            }
+                        }
+                    } else if cp.external_id.is_some() {
+                        return Err(LibraryRemoveFailure::CleanupFailed {
+                            stage: "download".to_owned(),
+                            message: format!(
+                                "{dl_id}: no download client registered for protocol {:?}",
+                                cp.item.protocol
+                            ),
+                        });
+                    }
+                }
             }
+        }
+
+        let handled: Arc<dyn DownloadClient> = Arc::new(AlreadyHandledDownloads);
+        let mut downloads_map = HashMap::new();
+        for proto in [
+            DomainProtocol::RealDebrid,
+            DomainProtocol::BitTorrent,
+            DomainProtocol::QBittorrent,
+        ] {
+            downloads_map.insert(proto, Arc::clone(&handled));
         }
 
         let roots = self.import_roots.clone().unwrap_or_default();
@@ -1111,7 +1329,7 @@ impl AppContext {
             deleted_files: report.deleted_files.len() as u32,
             removed_from_jellyfin: !report.deleted_jellyfin_items.is_empty()
                 || !report.notified_jellyfin_paths.is_empty(),
-            cancelled_downloads: (report.cancelled_downloads.len() as u32).max(pre_cancelled),
+            cancelled_downloads,
         })
     }
 
@@ -1138,32 +1356,35 @@ impl AppContext {
 
         let (target, naming) = match (input.season, input.episode) {
             (Some(season_num), Some(ep_num)) => {
-                let season_id = format!("{}-s{season_num:02}", title.id);
-                let episode_id = format!("{}-s{season_num:02}e{ep_num:02}", title.id);
                 let existing_eps = self
                     .store
                     .list_episodes_for_title(&title.id)
                     .await
                     .unwrap_or_default();
-                let has_ep = existing_eps
-                    .iter()
-                    .any(|e| e.season_number == season_num && e.episode_number == ep_num);
-                if !has_ep {
-                    let _ = self
-                        .store
+                let episode_id = if let Some(existing) = existing_eps
+                    .into_iter()
+                    .find(|e| e.season_number == season_num && e.episode_number == ep_num)
+                {
+                    existing.id
+                } else {
+                    let season_id = format!("{}-s{season_num:02}", title.id);
+                    let new_ep_id = format!("{}-s{season_num:02}e{ep_num:02}", title.id);
+                    self.store
                         .upsert_season(&Season {
                             id: season_id.clone(),
                             title_id: title.id.clone(),
                             season_number: season_num,
                             monitored: title.monitored,
                         })
-                        .await;
-                    let _ = self
-                        .store
+                        .await
+                        .map_err(|err| LibraryImportFailure::ImportFailed {
+                            message: err.to_string(),
+                        })?;
+                    self.store
                         .upsert_episode(
                             &season_id,
                             &Episode {
-                                id: episode_id.clone(),
+                                id: new_ep_id.clone(),
                                 title_id: title.id.clone(),
                                 season_number: season_num,
                                 episode_number: ep_num,
@@ -1175,8 +1396,12 @@ impl AppContext {
                                 canon_status: DomainCanonStatus::Unknown,
                             },
                         )
-                        .await;
-                }
+                        .await
+                        .map_err(|err| LibraryImportFailure::ImportFailed {
+                            message: err.to_string(),
+                        })?;
+                    new_ep_id
+                };
                 (
                     MediaTarget::Episode { id: episode_id },
                     MediaNaming::Episode {
@@ -1349,9 +1574,8 @@ impl AppContext {
                 .store
                 .get_profile(pid)
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(default_profile_record),
+                .map_err(|err| format!("failed loading profile '{pid}': {err}"))?
+                .ok_or_else(|| format!("configured profile '{pid}' not found"))?,
             None => default_profile_record(),
         };
         let profile = profile_record_to_policy_profile(&profile_record, title.kind);
@@ -1422,24 +1646,22 @@ impl AppContext {
 
         let mut evaluated_by_guid: BTreeMap<String, EvaluatedRelease> = BTreeMap::new();
 
-        let live_report = {
-            let rt = self.indexers.read().await;
-            if rt.by_id.is_empty() {
-                None
-            } else {
-                let query = IndexerQuery {
-                    text: Some(title.name.clone()),
-                    kind: Some(title.kind),
-                    imdb_id: title.external_ids.imdb.clone(),
-                    tmdb_id: title.external_ids.tmdb,
-                    tvdb_id: title.external_ids.tvdb,
-                    season: input.season,
-                    episode: input.episode,
-                    categories: Vec::new(),
-                    limit: Some(100),
-                };
-                Some(rt.manager.search(&query).await)
-            }
+        let targets = self.indexers.read().await.snapshot_targets(None);
+        let live_report = if targets.is_empty() {
+            None
+        } else {
+            let query = IndexerQuery {
+                text: Some(title.name.clone()),
+                kind: Some(title.kind),
+                imdb_id: title.external_ids.imdb.clone(),
+                tmdb_id: title.external_ids.tmdb,
+                tvdb_id: title.external_ids.tvdb,
+                season: input.season,
+                episode: input.episode,
+                categories: Vec::new(),
+                limit: Some(100),
+            };
+            Some(run_indexer_fanout(targets, &query).await)
         };
 
         if let Some(report) = live_report {
@@ -1592,81 +1814,60 @@ impl AppContext {
             });
         }
 
-        let download_id = self.alloc_id("dl");
-        let protocol = input.protocol.unwrap_or(DownloadProtocol::RealDebrid);
+        let Some(orch) = &self.download_orchestrator else {
+            let requested = input.protocol.unwrap_or(DownloadProtocol::RealDebrid);
+            return Err(DownloadGrabFailure::ClientUnavailable {
+                message: format!("No download client configured for protocol {requested:?}."),
+            });
+        };
+        let protocol = match input.protocol {
+            Some(explicit) => explicit,
+            None => [
+                DownloadProtocol::RealDebrid,
+                DownloadProtocol::BitTorrent,
+                DownloadProtocol::QBittorrent,
+            ]
+            .into_iter()
+            .find(|p| self.configured_protocols.contains(&to_domain_protocol(*p)))
+            .unwrap_or(DownloadProtocol::RealDebrid),
+        };
         let domain_proto = to_domain_protocol(protocol);
         let decision_summary = from_domain_decision(&decision);
 
-        if let Some(orch) = &self.download_orchestrator
-            && self.configured_protocols.contains(&domain_proto)
-        {
-            let spec = StartDownloadSpec::new(
-                download_id.clone(),
-                domain_proto,
-                DownloadRequest {
-                    release_guid: release.guid.clone(),
-                    title: release.title.clone(),
-                    magnet_uri: release.magnet_uri.clone(),
-                    torrent_url: release.download_url.clone(),
-                    info_hash: release.info_hash.clone(),
-                    save_dir: self
-                        .import_roots
-                        .as_ref()
-                        .and_then(|r| r.download_roots.first())
-                        .map(|p| p.to_string_lossy().into_owned()),
-                    sequential: false,
-                },
-            )
-            .with_release_link(release_id, target);
-            let snap = orch.start_download(spec).await.map_err(|err| {
-                DownloadGrabFailure::ClientUnavailable {
-                    message: err.to_string(),
-                }
-            })?;
-            return Ok(DownloadGrabOutput {
-                download_id: snap.download_id,
-                release_guid: release.guid,
-                protocol: from_domain_protocol(snap.protocol),
-                state: from_domain_download_state(snap.state.to_domain_state()),
-                decision: decision_summary,
+        if !self.configured_protocols.contains(&domain_proto) {
+            return Err(DownloadGrabFailure::ClientUnavailable {
+                message: format!("No download client configured for protocol {protocol:?}."),
             });
         }
-
-        let payload = domain_event_to_json(&DomainEvent::ReleaseGrabbed(ReleaseGrabbedPayload {
-            download_id: download_id.clone(),
-            title_id: input.title_id,
-            release_guid: release.guid.clone(),
-            release_title: release.title.clone(),
-            indexer_id: release.indexer_id.clone(),
-            protocol,
-            decision: decision_summary.clone(),
-            reason: "Highest scoring accepted release".to_owned(),
-        }));
-        let dl_item = DownloadItem {
-            id: download_id.clone(),
-            protocol: domain_proto,
-            name: release.title,
-            state: rustarrr_domain::DownloadState::Queued,
-            progress_bps: 0,
-            total_bytes: release.size_bytes.unwrap_or(0),
-            downloaded_bytes: 0,
-            output_path: None,
-            error: None,
-        };
-        let (saved, ev) = self
-            .store
-            .grab_release_atomic(&release_id, &target, &dl_item, payload)
-            .await
-            .map_err(|err| DownloadGrabFailure::ClientUnavailable {
+        let download_id = self.alloc_id("dl");
+        let spec = StartDownloadSpec::new(
+            download_id.clone(),
+            domain_proto,
+            DownloadRequest {
+                release_guid: release.guid.clone(),
+                title: release.title.clone(),
+                magnet_uri: release.magnet_uri.clone(),
+                torrent_url: release.download_url.clone(),
+                info_hash: release.info_hash.clone(),
+                save_dir: self
+                    .import_roots
+                    .as_ref()
+                    .and_then(|r| r.download_roots.first())
+                    .map(|p| p.to_string_lossy().into_owned()),
+                sequential: false,
+            },
+        )
+        .with_release_link(release_id, target);
+        let snap = orch.start_download(spec).await.map_err(|err| {
+            DownloadGrabFailure::ClientUnavailable {
                 message: err.to_string(),
-            })?;
-        self.bus.observe_committed_seq(ev.seq);
-
+            }
+        })?;
         Ok(DownloadGrabOutput {
-            download_id: saved.id,
+            download_id: snap.download_id,
             release_guid: release.guid,
-            protocol,
-            state: from_domain_download_state(saved.state),
+            protocol: from_domain_protocol(snap.protocol),
+            state: from_domain_download_state(snap.state.to_domain_state()),
             decision: decision_summary,
         })
     }
@@ -1681,106 +1882,64 @@ impl AppContext {
             });
         }
 
-        let download_id = self.alloc_id("dl");
-        let protocol = input.protocol.unwrap_or(DownloadProtocol::BitTorrent);
+        let Some(orch) = &self.download_orchestrator else {
+            let requested = input.protocol.unwrap_or(DownloadProtocol::BitTorrent);
+            return Err(DownloadMagnetFailure::ClientUnavailable {
+                message: format!("No download client configured for protocol {requested:?}."),
+            });
+        };
+        let protocol = match input.protocol {
+            Some(explicit) => explicit,
+            None => [
+                DownloadProtocol::BitTorrent,
+                DownloadProtocol::QBittorrent,
+                DownloadProtocol::RealDebrid,
+            ]
+            .into_iter()
+            .find(|p| self.configured_protocols.contains(&to_domain_protocol(*p)))
+            .unwrap_or(DownloadProtocol::BitTorrent),
+        };
         let domain_proto = to_domain_protocol(protocol);
 
-        if let Some(orch) = &self.download_orchestrator
-            && self.configured_protocols.contains(&domain_proto)
-        {
-            let spec = StartDownloadSpec::new(
-                download_id.clone(),
-                domain_proto,
-                DownloadRequest {
-                    release_guid: download_id.clone(),
-                    title: input.magnet_uri.clone(),
-                    magnet_uri: Some(input.magnet_uri.clone()),
-                    torrent_url: None,
-                    info_hash: rustarrr_indexers::extract_infohash_from_magnet(&input.magnet_uri),
-                    save_dir: self
-                        .import_roots
-                        .as_ref()
-                        .and_then(|r| r.download_roots.first())
-                        .map(|p| p.to_string_lossy().into_owned()),
-                    sequential: input.sequential.unwrap_or(false),
-                },
-            );
-            let snap = orch.start_download(spec).await.map_err(|err| {
-                DownloadMagnetFailure::ClientUnavailable {
-                    message: err.to_string(),
-                }
-            })?;
-            if let Some(tid) = input.title_id.as_deref() {
-                let _ = self
-                    .store
-                    .link_download_target(
-                        &snap.download_id,
-                        &MediaTarget::Title { id: tid.to_owned() },
-                    )
-                    .await;
-            }
-            return Ok(DownloadMagnetOutput {
-                download_id: snap.download_id,
-                protocol: from_domain_protocol(snap.protocol),
-                state: from_domain_download_state(snap.state.to_domain_state()),
+        let download_id = self.alloc_id("dl");
+        let dl_request = DownloadRequest {
+            release_guid: download_id.clone(),
+            title: input.magnet_uri.clone(),
+            magnet_uri: Some(input.magnet_uri.clone()),
+            torrent_url: None,
+            info_hash: rustarrr_indexers::extract_infohash_from_magnet(&input.magnet_uri),
+            save_dir: self
+                .import_roots
+                .as_ref()
+                .and_then(|r| r.download_roots.first())
+                .map(|p| p.to_string_lossy().into_owned()),
+            sequential: input.sequential.unwrap_or(false),
+        };
+
+        if !self.configured_protocols.contains(&domain_proto) {
+            return Err(DownloadMagnetFailure::ClientUnavailable {
+                message: format!("No download client configured for protocol {protocol:?}."),
             });
         }
-
-        let payload = domain_event_to_json(&DomainEvent::DownloadProgressed(
-            DownloadProgressedPayload {
-                download_id: download_id.clone(),
-                title_id: input.title_id.clone(),
-                protocol,
-                state: DownloadState::Resolving,
-                progress_bps: 0,
-                downloaded_bytes: 0,
-                total_bytes: 0,
-            },
-        ));
-        let checkpoint = DownloadCheckpoint {
-            item: DownloadItem {
-                id: download_id.clone(),
-                protocol: domain_proto,
-                name: input.magnet_uri,
-                state: rustarrr_domain::DownloadState::Resolving,
-                progress_bps: 0,
-                total_bytes: 0,
-                downloaded_bytes: 0,
-                output_path: None,
-                error: None,
-            },
-            imported: false,
-            external_id: None,
-            orchestrator_state: None,
-            failure_cause: None,
-            request: None,
-            rerouted_from: None,
-        };
-        let (saved, ev) = self
-            .store
-            .upsert_download_checkpoint_atomic(
-                &checkpoint,
-                None,
-                Some(("download.progressed", payload)),
-            )
-            .await
-            .map_err(|err| DownloadMagnetFailure::ClientUnavailable {
+        let spec = StartDownloadSpec::new(download_id.clone(), domain_proto, dl_request);
+        let snap = orch.start_download(spec).await.map_err(|err| {
+            DownloadMagnetFailure::ClientUnavailable {
                 message: err.to_string(),
-            })?;
-        if let Some(ev) = ev {
-            self.bus.observe_committed_seq(ev.seq);
-        }
+            }
+        })?;
         if let Some(tid) = input.title_id.as_deref() {
             let _ = self
                 .store
-                .link_download_target(&saved.item.id, &MediaTarget::Title { id: tid.to_owned() })
+                .link_download_target(
+                    &snap.download_id,
+                    &MediaTarget::Title { id: tid.to_owned() },
+                )
                 .await;
         }
-
         Ok(DownloadMagnetOutput {
-            download_id: saved.item.id,
-            protocol,
-            state: from_domain_download_state(saved.item.state),
+            download_id: snap.download_id,
+            protocol: from_domain_protocol(snap.protocol),
+            state: from_domain_download_state(snap.state.to_domain_state()),
         })
     }
 
@@ -1802,70 +1961,60 @@ impl AppContext {
         };
 
         let cur_state = from_domain_download_state(current.item.state);
-        let cur_proto = from_domain_protocol(current.item.protocol);
-        let next =
-            transition_download(cur_state, cur_proto, &DownloadEvent::Cancel).map_err(|err| {
-                DownloadCancelFailure::InvalidState {
-                    download_id: input.download_id.clone(),
-                    state: err.from,
-                    message: err.to_string(),
-                }
-            })?;
-
         let delete_data = input.delete_data.unwrap_or(false);
-        if let Some(orch) = &self.download_orchestrator
-            && orch.get_snapshot(&input.download_id).await.is_some()
-        {
-            orch.cancel_download(
-                &input.download_id,
-                delete_data,
-                Some("Cancelled by client".to_owned()),
-            )
-            .await
-            .map_err(|err| match err {
-                DownloadError::InvalidTransition { .. } => DownloadCancelFailure::InvalidState {
-                    download_id: input.download_id.clone(),
+
+        let Some(orch) = &self.download_orchestrator else {
+            if matches!(
+                cur_state,
+                DownloadState::Completed | DownloadState::Seeding | DownloadState::Failed
+            ) {
+                return Err(DownloadCancelFailure::InvalidState {
+                    download_id: input.download_id,
                     state: cur_state,
-                    message: err.to_string(),
-                },
-                other => DownloadCancelFailure::ClientUnavailable {
-                    message: other.to_string(),
-                },
-            })?;
-            return Ok(DownloadCancelOutput {
-                download_id: input.download_id,
-                cancelled: true,
-                deleted_data: delete_data,
+                    message: format!("download is already in terminal state {cur_state:?}"),
+                });
+            }
+            return Err(DownloadCancelFailure::ClientUnavailable {
+                message: "No download orchestrator configured to cancel active downloads."
+                    .to_owned(),
+            });
+        };
+
+        if orch.get_snapshot(&input.download_id).await.is_none() {
+            if matches!(
+                cur_state,
+                DownloadState::Completed | DownloadState::Seeding | DownloadState::Failed
+            ) {
+                return Err(DownloadCancelFailure::InvalidState {
+                    download_id: input.download_id,
+                    state: cur_state,
+                    message: format!("download is already in terminal state {cur_state:?}"),
+                });
+            }
+            return Err(DownloadCancelFailure::ClientUnavailable {
+                message: format!(
+                    "Download '{}' is not managed by the active orchestrator.",
+                    input.download_id
+                ),
             });
         }
 
-        let payload = domain_event_to_json(&DomainEvent::DownloadFailed(DownloadFailedPayload {
-            download_id: input.download_id.clone(),
-            title_id: current.title_id,
-            protocol: cur_proto,
-            cause: "Cancelled by client".to_owned(),
-            rerouted_to_bit_torrent: false,
-        }));
-        let (_, ev) = self
-            .store
-            .update_download_state_atomic(
-                &input.download_id,
-                &DownloadStateUpdate {
-                    state: to_domain_download_state(next),
-                    progress_bps: current.item.progress_bps,
-                    downloaded_bytes: current.item.downloaded_bytes,
-                    output_path: current.item.output_path,
-                    error: Some("Cancelled by client".to_owned()),
-                    event_type: "download.failed".to_owned(),
-                    payload,
-                },
-            )
-            .await
-            .map_err(|err| DownloadCancelFailure::ClientUnavailable {
+        orch.cancel_download(
+            &input.download_id,
+            delete_data,
+            Some("Cancelled by client".to_owned()),
+        )
+        .await
+        .map_err(|err| match err {
+            DownloadError::InvalidTransition { .. } => DownloadCancelFailure::InvalidState {
+                download_id: input.download_id.clone(),
+                state: cur_state,
                 message: err.to_string(),
-            })?;
-        self.bus.observe_committed_seq(ev.seq);
-
+            },
+            other => DownloadCancelFailure::ClientUnavailable {
+                message: other.to_string(),
+            },
+        })?;
         Ok(DownloadCancelOutput {
             download_id: input.download_id,
             cancelled: true,
@@ -1952,9 +2101,21 @@ impl AppContext {
         })?;
 
         if saved.enabled {
+            let component = format!("indexer:{}", saved.id);
             let mut rt = self.indexers.write().await;
-            if let Ok(instance) = rt.instantiate_from_record(&saved).await {
-                rt.register(instance);
+            match rt.instantiate_from_record(&saved).await {
+                Ok(instance) => {
+                    rt.register(instance);
+                    self.clear_startup_issue(&component);
+                }
+                Err(err) => {
+                    self.record_startup_issue(HealthIssue {
+                        component,
+                        severity: HealthSeverity::Warning,
+                        cause: format!("Failed initializing indexer '{}': {err}", saved.name),
+                        retry_after: None,
+                    });
+                }
             }
         }
 
@@ -1999,8 +2160,8 @@ impl AppContext {
 
         let instance = {
             let rt = self.indexers.read().await;
-            if let Some(inst) = rt.by_id.get(&record.id) {
-                Arc::clone(inst)
+            if let Some(inst) = rt.get(&record.id) {
+                inst
             } else {
                 rt.instantiate_from_record(&record)
                     .await
@@ -2011,7 +2172,14 @@ impl AppContext {
         let started = Instant::now();
         let test_res = instance.test().await;
         if let Err(err) = test_res {
+            let retry_after = {
+                let rt = self.indexers.read().await;
+                rt.record_test_failure(&record.id, &err)
+            };
             record.last_error = Some(err.to_string());
+            if let Some(until) = retry_after {
+                record.backoff_until = Some(until);
+            }
             let _ = self.store.upsert_indexer(&record).await;
             let msg = err.to_string();
             if msg.to_ascii_lowercase().contains("solver")
@@ -2028,6 +2196,12 @@ impl AppContext {
             .map(|items| items.len() as u32)
             .unwrap_or(0);
         let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+
+        {
+            let rt = self.indexers.read().await;
+            rt.record_test_success(&record.id);
+        }
+        self.clear_startup_issue(&format!("indexer:{}", record.id));
 
         if record.last_error.is_some() || record.backoff_until.is_some() {
             record.last_error = None;
@@ -2065,36 +2239,22 @@ impl AppContext {
             ..IndexerQuery::default()
         };
 
-        let report = {
-            let rt = self.indexers.read().await;
-            rt.manager.search(&query).await
-        };
+        let targets = self
+            .indexers
+            .read()
+            .await
+            .snapshot_targets(input.indexer_ids.as_deref());
+        let report = run_indexer_fanout(targets, &query).await;
         self.persist_indexer_outcomes(&report.outcomes).await;
+        let releases = report.releases;
+        let outcomes = report.outcomes;
 
-        let filter_set: Option<BTreeSet<&str>> = input
-            .indexer_ids
-            .as_ref()
-            .map(|ids| ids.iter().map(String::as_str).collect());
-
-        let relevant_outcomes: Vec<&IndexerOutcome> = report
-            .outcomes
-            .iter()
-            .filter(|o| {
-                let id = match o {
-                    IndexerOutcome::Succeeded { indexer_id, .. }
-                    | IndexerOutcome::Failed { indexer_id, .. }
-                    | IndexerOutcome::BackedOff { indexer_id, .. } => indexer_id.as_str(),
-                };
-                filter_set.as_ref().is_none_or(|set| set.contains(id))
-            })
-            .collect();
-
-        if !relevant_outcomes.is_empty()
-            && relevant_outcomes
+        if !outcomes.is_empty()
+            && outcomes
                 .iter()
                 .all(|o| !matches!(o, IndexerOutcome::Succeeded { .. }))
         {
-            let first_cause = relevant_outcomes
+            let first_cause = outcomes
                 .first()
                 .map(|o| match o {
                     IndexerOutcome::Failed { cause, .. }
@@ -2107,14 +2267,8 @@ impl AppContext {
             });
         }
 
-        let items: Vec<RawIndexerResult> = report
-            .releases
+        let items: Vec<RawIndexerResult> = releases
             .into_iter()
-            .filter(|rel| {
-                filter_set
-                    .as_ref()
-                    .is_none_or(|set| set.contains(rel.indexer_id.as_str()))
-            })
             .take(limit)
             .map(|rel| RawIndexerResult {
                 guid: rel.guid,
@@ -2127,6 +2281,24 @@ impl AppContext {
             .collect();
 
         Ok(IndexerSearchOutput { items })
+    }
+
+    async fn resolve_episode_numbers(
+        &self,
+        title_id: Option<&str>,
+        episode_id: Option<&str>,
+    ) -> (Option<u32>, Option<u32>) {
+        let (Some(tid), Some(eid)) = (title_id, episode_id) else {
+            return (None, None);
+        };
+        let Ok(episodes) = self.store.list_episodes_for_title(tid).await else {
+            return (None, None);
+        };
+        episodes
+            .into_iter()
+            .find(|ep| ep.id == eid)
+            .map(|ep| (Some(ep.season_number), Some(ep.episode_number)))
+            .unwrap_or((None, None))
     }
 
     pub async fn subtitle_find(
@@ -2149,6 +2321,9 @@ impl AppContext {
             Some(tid) => self.store.get_title(tid).await.ok().flatten(),
             None => None,
         };
+        let (season, episode) = self
+            .resolve_episode_numbers(mf.title_id.as_deref(), mf.episode_id.as_deref())
+            .await;
 
         let media_path = Path::new(&mf.file.path);
         let file_hash = compute_opensubtitles_hash(media_path).ok();
@@ -2169,8 +2344,8 @@ impl AppContext {
                 .as_ref()
                 .map(|t| t.external_ids.clone())
                 .unwrap_or_default(),
-            season: None,
-            episode: None,
+            season,
+            episode,
             file_hash,
             file_size_bytes,
             languages: input.languages.clone(),
@@ -2233,6 +2408,9 @@ impl AppContext {
             Some(tid) => self.store.get_title(tid).await.ok().flatten(),
             None => None,
         };
+        let (season, episode) = self
+            .resolve_episode_numbers(mf.title_id.as_deref(), mf.episode_id.as_deref())
+            .await;
         let lang = normalize_language_code(&input.language);
         let library_roots = self
             .import_roots
@@ -2246,8 +2424,19 @@ impl AppContext {
             })
             .unwrap_or_default();
 
-        let providers = if input.extract_embedded.unwrap_or(false) {
+        let providers: Vec<Arc<dyn SubtitleProvider>> = if input.extract_embedded.unwrap_or(false) {
             Vec::new()
+        } else if let Some(cand_id) = input.candidate_id.as_deref() {
+            self.subtitle_providers
+                .iter()
+                .map(|p| {
+                    Arc::new(SingleCandidateSubtitleProvider {
+                        candidate_id: cand_id.to_owned(),
+                        language: lang.clone(),
+                        inner: Arc::clone(p),
+                    }) as Arc<dyn SubtitleProvider>
+                })
+                .collect()
         } else {
             (*self.subtitle_providers).clone()
         };
@@ -2286,8 +2475,8 @@ impl AppContext {
                 .as_ref()
                 .map(|t| t.external_ids.clone())
                 .unwrap_or_default(),
-            season: None,
-            episode: None,
+            season,
+            episode,
             file_hash: None,
             file_size_bytes: Some(mf.file.size_bytes),
             languages: vec![lang.clone()],
@@ -2670,7 +2859,7 @@ impl AppContext {
 
         {
             let rt = self.indexers.read().await;
-            for issue in rt.manager.health_issues() {
+            for issue in rt.health_issues() {
                 seen_components.insert(issue.component.clone());
                 issues.push(from_domain_health_issue(issue));
             }
@@ -2702,6 +2891,18 @@ impl AppContext {
             }
         }
 
+        {
+            let startup = self
+                .startup_issues
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (comp, issue) in startup.iter() {
+                if seen_components.insert(comp.clone()) {
+                    issues.push(issue.clone());
+                }
+            }
+        }
+
         if let Some(orch) = &self.download_orchestrator {
             for snap in orch.list_snapshots().await {
                 if snap.state == OrchestratorState::Failed
@@ -2724,150 +2925,6 @@ impl AppContext {
             .iter()
             .all(|issue| issue.severity == HealthSeverity::Ok);
         Ok(HealthGetOutput { healthy, issues })
-    }
-
-    pub async fn apply_download_event(
-        &self,
-        download_id: &str,
-        event: DownloadEvent,
-    ) -> Result<DownloadState, DownloadTransitionError> {
-        let Some(current) = self
-            .store
-            .get_download_with_target(download_id)
-            .await
-            .ok()
-            .flatten()
-        else {
-            return Err(DownloadTransitionError {
-                from: DownloadState::Failed,
-                event: event.name(),
-            });
-        };
-
-        let cur_state = from_domain_download_state(current.item.state);
-        let cur_proto = from_domain_protocol(current.item.protocol);
-        let next = transition_download(cur_state, cur_proto, &event)?;
-
-        let mut updated_item = current.item;
-        updated_item.state = to_domain_download_state(next);
-
-        let emitted = match event {
-            DownloadEvent::BeginResolve | DownloadEvent::Pause | DownloadEvent::Resume => {
-                Some(DomainEvent::DownloadProgressed(DownloadProgressedPayload {
-                    download_id: updated_item.id.clone(),
-                    title_id: current.title_id.clone(),
-                    protocol: cur_proto,
-                    state: next,
-                    progress_bps: updated_item.progress_bps,
-                    downloaded_bytes: updated_item.downloaded_bytes,
-                    total_bytes: updated_item.total_bytes,
-                }))
-            }
-            DownloadEvent::Progress {
-                progress_bps,
-                downloaded_bytes,
-                total_bytes,
-            } => {
-                updated_item.progress_bps = progress_bps.min(10_000);
-                updated_item.downloaded_bytes = downloaded_bytes;
-                updated_item.total_bytes = total_bytes;
-                Some(DomainEvent::DownloadProgressed(DownloadProgressedPayload {
-                    download_id: updated_item.id.clone(),
-                    title_id: current.title_id.clone(),
-                    protocol: cur_proto,
-                    state: next,
-                    progress_bps: updated_item.progress_bps,
-                    downloaded_bytes: updated_item.downloaded_bytes,
-                    total_bytes: updated_item.total_bytes,
-                }))
-            }
-            DownloadEvent::RerouteToBitTorrent { cause } => {
-                updated_item.protocol = DomainProtocol::BitTorrent;
-                updated_item.error = Some(cause.clone());
-                Some(DomainEvent::DownloadFailed(DownloadFailedPayload {
-                    download_id: updated_item.id.clone(),
-                    title_id: current.title_id.clone(),
-                    protocol: DownloadProtocol::RealDebrid,
-                    cause,
-                    rerouted_to_bit_torrent: true,
-                }))
-            }
-            DownloadEvent::Complete { output_path } => {
-                updated_item.progress_bps = 10_000;
-                updated_item.downloaded_bytes = updated_item.total_bytes;
-                updated_item.output_path = Some(output_path.clone());
-                Some(DomainEvent::DownloadCompleted(DownloadCompletedPayload {
-                    download_id: updated_item.id.clone(),
-                    title_id: current.title_id.clone(),
-                    protocol: cur_proto,
-                    output_path,
-                    total_bytes: updated_item.total_bytes,
-                }))
-            }
-            DownloadEvent::StartSeeding => None,
-            DownloadEvent::Fail { cause } => {
-                updated_item.error = Some(cause.clone());
-                Some(DomainEvent::DownloadFailed(DownloadFailedPayload {
-                    download_id: updated_item.id.clone(),
-                    title_id: current.title_id.clone(),
-                    protocol: cur_proto,
-                    cause,
-                    rerouted_to_bit_torrent: false,
-                }))
-            }
-            DownloadEvent::Cancel => {
-                updated_item.error = Some("Cancelled by client".to_owned());
-                Some(DomainEvent::DownloadFailed(DownloadFailedPayload {
-                    download_id: updated_item.id.clone(),
-                    title_id: current.title_id.clone(),
-                    protocol: cur_proto,
-                    cause: "Cancelled by client".to_owned(),
-                    rerouted_to_bit_torrent: false,
-                }))
-            }
-        };
-
-        let existing_cp = self
-            .store
-            .get_download_checkpoint(download_id)
-            .await
-            .ok()
-            .flatten();
-        let checkpoint = DownloadCheckpoint {
-            item: updated_item,
-            imported: current.imported,
-            external_id: existing_cp.as_ref().and_then(|c| c.external_id.clone()),
-            orchestrator_state: existing_cp
-                .as_ref()
-                .and_then(|c| c.orchestrator_state.clone()),
-            failure_cause: existing_cp.as_ref().and_then(|c| c.failure_cause.clone()),
-            request: existing_cp.as_ref().and_then(|c| c.request.clone()),
-            rerouted_from: existing_cp.and_then(|c| c.rerouted_from),
-        };
-        let event_pair = emitted
-            .as_ref()
-            .map(|ev| (ev.event_type(), domain_event_to_json(ev)));
-        let (_, ev_rec) = self
-            .store
-            .upsert_download_checkpoint_atomic(&checkpoint, None, event_pair)
-            .await
-            .map_err(|_| DownloadTransitionError {
-                from: cur_state,
-                event: "store_persist",
-            })?;
-        if let Some(rec) = ev_rec {
-            self.bus.observe_committed_seq(rec.seq);
-        }
-        Ok(next)
-    }
-
-    pub async fn complete_download(
-        &self,
-        download_id: &str,
-        output_path: String,
-    ) -> Result<DownloadState, DownloadTransitionError> {
-        self.apply_download_event(download_id, DownloadEvent::Complete { output_path })
-            .await
     }
 
     pub async fn download_state(&self, download_id: &str) -> Option<DownloadState> {
@@ -3209,42 +3266,87 @@ struct EnvDownloadBackend {
     protocols: HashSet<DomainProtocol>,
 }
 
-fn load_downloads_from_env(store: &Store) -> Option<EnvDownloadBackend> {
+async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, Vec<HealthIssue>) {
     let output_dir = env_non_empty("RUSTARRR_DOWNLOAD_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("rustarrr-downloads"));
     let mut orch = DownloadOrchestrator::new(store.clone(), output_dir.clone());
     let mut clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
     let mut protocols = HashSet::new();
+    let mut issues = Vec::new();
 
-    if let Some(rd_token) = env_non_empty("RUSTARRR_REAL_DEBRID_TOKEN")
-        && let Ok(rd) = RealDebridClient::new(RealDebridConfig::new(rd_token, output_dir))
+    if let Some(rd_token) = env_non_empty("RUSTARRR_REAL_DEBRID_TOKEN") {
+        match RealDebridClient::new(RealDebridConfig::new(rd_token, output_dir.clone())) {
+            Ok(rd) => {
+                let rd = Arc::new(rd);
+                orch = orch.with_real_debrid(Arc::clone(&rd));
+                clients.insert(DomainProtocol::RealDebrid, rd);
+                protocols.insert(DomainProtocol::RealDebrid);
+            }
+            Err(err) => issues.push(HealthIssue {
+                component: "download:real_debrid".to_owned(),
+                severity: HealthSeverity::Error,
+                cause: format!("Failed initializing Real-Debrid client: {err}"),
+                retry_after: None,
+            }),
+        }
+    }
+
+    if env_non_empty("RUSTARRR_BITTORRENT_ENABLED")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
     {
-        let rd = Arc::new(rd);
-        orch = orch.with_real_debrid(Arc::clone(&rd));
-        clients.insert(DomainProtocol::RealDebrid, rd);
-        protocols.insert(DomainProtocol::RealDebrid);
+        let mut bt_cfg = BitTorrentConfig::new(output_dir.clone());
+        if let Some(listen) = env_non_empty("RUSTARRR_BITTORRENT_LISTEN_ADDR")
+            && let Ok(addr) = listen.parse()
+        {
+            bt_cfg = bt_cfg.with_listen_addr(addr);
+        }
+        match BitTorrentClient::new(bt_cfg).await {
+            Ok(bt) => {
+                let bt = Arc::new(bt);
+                orch = orch.with_bittorrent(Arc::clone(&bt));
+                clients.insert(DomainProtocol::BitTorrent, bt);
+                protocols.insert(DomainProtocol::BitTorrent);
+            }
+            Err(err) => issues.push(HealthIssue {
+                component: "download:bit_torrent".to_owned(),
+                severity: HealthSeverity::Error,
+                cause: format!("Failed initializing built-in BitTorrent client: {err}"),
+                retry_after: None,
+            }),
+        }
     }
 
     if let Some(qb_url) = env_non_empty("RUSTARRR_QBIT_URL") {
         let user = env_non_empty("RUSTARRR_QBIT_USER").unwrap_or_default();
         let pass = env_non_empty("RUSTARRR_QBIT_PASS").unwrap_or_default();
-        if let Ok(qb) = QBittorrentClient::new(QBittorrentConfig::new(qb_url, user, pass)) {
-            let qb = Arc::new(qb);
-            orch = orch.with_qbittorrent(Arc::clone(&qb));
-            clients.insert(DomainProtocol::QBittorrent, qb);
-            protocols.insert(DomainProtocol::QBittorrent);
+        match QBittorrentClient::new(QBittorrentConfig::new(qb_url, user, pass)) {
+            Ok(qb) => {
+                let qb = Arc::new(qb);
+                orch = orch.with_qbittorrent(Arc::clone(&qb));
+                clients.insert(DomainProtocol::QBittorrent, qb);
+                protocols.insert(DomainProtocol::QBittorrent);
+            }
+            Err(err) => issues.push(HealthIssue {
+                component: "download:qbittorrent".to_owned(),
+                severity: HealthSeverity::Error,
+                cause: format!("Failed initializing qBittorrent client: {err}"),
+                retry_after: None,
+            }),
         }
     }
 
     if protocols.is_empty() {
-        return None;
+        return (None, issues);
     }
-    Some(EnvDownloadBackend {
-        orchestrator: orch,
-        clients,
-        protocols,
-    })
+    (
+        Some(EnvDownloadBackend {
+            orchestrator: orch,
+            clients,
+            protocols,
+        }),
+        issues,
+    )
 }
 
 fn parse_shadow_mode_value(raw: &str) -> Result<bool, StoreError> {

@@ -1,23 +1,37 @@
 #![allow(dead_code)]
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use axum::{
+    Json, Router,
+    extract::Path as AxumPath,
+    http::StatusCode,
+    routing::{delete, get, post},
+};
 use chrono::{Duration, Utc};
+use rustarrr_app::AppContext;
 use rustarrr_app::schema::CachedStream;
 use rustarrr_domain::{
-    AudioStreamInfo, DownloadItem, DownloadProtocol, DownloadState, ExtensionError, ExternalIds,
-    Indexer, IndexerQuery, IndexerRelease, MediaFile, MediaKind, MediaProbeSummary, MetadataMatch,
-    MetadataQuery, MetadataSource, PolicyDecision, RuleScore, SubtitleCandidate, SubtitleFile,
-    SubtitleProvider, SubtitleQuery, Title, TitleMetadata,
+    AudioStreamInfo, DownloadClient, DownloadItem, DownloadProtocol, DownloadState, ExtensionError,
+    ExternalIds, Indexer, IndexerQuery, IndexerRelease, MediaFile, MediaKind, MediaProbeSummary,
+    MetadataMatch, MetadataQuery, MetadataSource, PolicyDecision, RuleScore, SubtitleCandidate,
+    SubtitleFile, SubtitleProvider, SubtitleQuery, Title, TitleMetadata,
+};
+use rustarrr_download::{
+    DownloadOrchestrator, QBittorrentClient, QBittorrentConfig, RealDebridClient, RealDebridConfig,
 };
 use rustarrr_store::{
-    IndexerRecord, MediaTarget, MetadataCacheEntry, ProfileRecord, RulePackRecord, Store,
+    DownloadCheckpoint, IndexerRecord, MediaTarget, MetadataCacheEntry, ProfileRecord,
+    RulePackRecord, Store,
 };
 use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 fn ebml_vint_size(len: usize) -> Vec<u8> {
     if len < 0x7f {
@@ -582,6 +596,33 @@ pub async fn seed_fixture_store(
         .await
         .expect("seed download");
 
+    let _ = store
+        .upsert_download_checkpoint_atomic(
+            &DownloadCheckpoint {
+                item: DownloadItem {
+                    id: "dl-1".to_owned(),
+                    protocol: DownloadProtocol::RealDebrid,
+                    name: rel.title,
+                    state: DownloadState::Downloading,
+                    progress_bps: 5000,
+                    total_bytes: 4_200_000_000,
+                    downloaded_bytes: 2_100_000_000,
+                    output_path: None,
+                    error: None,
+                },
+                imported: false,
+                external_id: Some("rd-seeded-1".to_owned()),
+                orchestrator_state: Some("downloading".to_owned()),
+                failure_cause: None,
+                request: None,
+                rerouted_from: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("seed download checkpoint");
+
     let streams = vec![CachedStream {
         stream_id: "stream-1".to_owned(),
         url: "https://debrid.invalid/streams/stream-1".to_owned(),
@@ -605,5 +646,196 @@ pub async fn seed_fixture_store(
     (
         media_path.to_string_lossy().into_owned(),
         import_src.to_string_lossy().into_owned(),
+    )
+}
+
+pub struct MockDownloadBackend {
+    pub rd_submits: Arc<AtomicUsize>,
+    pub rd_cancels: Arc<AtomicUsize>,
+    pub qb_submits: Arc<AtomicUsize>,
+    pub qb_cancels: Arc<AtomicUsize>,
+    pub qb_completed: Arc<AtomicBool>,
+    pub rd_base_url: String,
+    pub qb_base_url: String,
+    _server: JoinHandle<()>,
+}
+
+impl Drop for MockDownloadBackend {
+    fn drop(&mut self) {
+        self._server.abort();
+    }
+}
+
+pub async fn attach_mock_downloads(
+    ctx: AppContext,
+    dl_root: PathBuf,
+    resume: bool,
+) -> (AppContext, MockDownloadBackend) {
+    let rd_submits = Arc::new(AtomicUsize::new(0));
+    let rd_cancels = Arc::new(AtomicUsize::new(0));
+    let qb_submits = Arc::new(AtomicUsize::new(0));
+    let qb_cancels = Arc::new(AtomicUsize::new(0));
+    let qb_completed = Arc::new(AtomicBool::new(false));
+    let content_file = dl_root.join("completed.mkv");
+    let _ = std::fs::write(&content_file, b"mock-media-payload");
+    let content_path_str = content_file.to_string_lossy().into_owned();
+
+    let rd_sub_c = Arc::clone(&rd_submits);
+    let rd_del_c = Arc::clone(&rd_cancels);
+    let qb_sub_c = Arc::clone(&qb_submits);
+    let qb_del_c = Arc::clone(&qb_cancels);
+    let qb_done_c = Arc::clone(&qb_completed);
+
+    let router = Router::new()
+        .route("/torrents", get(|| async { (StatusCode::OK, Json(json!([]))) }))
+        .route(
+            "/torrents/addMagnet",
+            post(move || {
+                let c = Arc::clone(&rd_sub_c);
+                async move {
+                    let n = c.fetch_add(1, Ordering::AcqRel) + 1;
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "id": format!("rd-job-{n}"), "uri": "" })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/torrents/selectFiles/{id}",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/torrents/info/{id}",
+            get(|AxumPath(id): AxumPath<String>| async move {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "id": id,
+                        "filename": "Example.Film.2024.1080p.WEB-DL.mkv",
+                        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "bytes": 4_200_000_000u64,
+                        "status": "downloading",
+                        "progress": 50.0,
+                        "files": [{ "id": 1, "path": "/Example.Film.2024.1080p.WEB-DL.mkv", "bytes": 4_200_000_000u64, "selected": 1 }],
+                        "links": []
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/torrents/delete/{id}",
+            delete(move || {
+                let c = Arc::clone(&rd_del_c);
+                async move {
+                    c.fetch_add(1, Ordering::AcqRel);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route("/api/v2/auth/login", post(|| async { (StatusCode::OK, "Ok.") }))
+        .route(
+            "/api/v2/torrents/add",
+            post(move || {
+                let c = Arc::clone(&qb_sub_c);
+                async move {
+                    c.fetch_add(1, Ordering::AcqRel);
+                    (StatusCode::OK, "Ok.")
+                }
+            }),
+        )
+        .route(
+            "/api/v2/torrents/info",
+            get(move || {
+                let done = Arc::clone(&qb_done_c);
+                let path = content_path_str.clone();
+                async move {
+                    let is_done = done.load(Ordering::Acquire);
+                    (
+                        StatusCode::OK,
+                        Json(json!([{
+                            "hash": "0123456789abcdef0123456789abcdef01234567",
+                            "name": "Example.Magnet.2024.1080p",
+                            "state": if is_done { "uploading" } else { "downloading" },
+                            "progress": if is_done { 1.0 } else { 0.5 },
+                            "size": 2_000_000_000u64,
+                            "total_size": 2_000_000_000u64,
+                            "downloaded": if is_done { 2_000_000_000u64 } else { 1_000_000_000u64 },
+                            "completed": if is_done { 2_000_000_000u64 } else { 1_000_000_000u64 },
+                            "amount_left": if is_done { 0u64 } else { 1_000_000_000u64 },
+                            "content_path": path,
+                            "save_path": path
+                        }])),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/v2/torrents/stop",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
+            "/api/v2/torrents/delete",
+            post(move || {
+                let c = Arc::clone(&qb_del_c);
+                async move {
+                    c.fetch_add(1, Ordering::AcqRel);
+                    (StatusCode::OK, "Ok.")
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock dl");
+    let addr = listener.local_addr().expect("mock dl addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{addr}");
+
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("mock-rd-token", dl_root.clone())
+                .with_base_url(base_url.clone())
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .expect("mock rd client"),
+    );
+    let qb = Arc::new(
+        QBittorrentClient::new(QBittorrentConfig::new(base_url.clone(), "", ""))
+            .expect("mock qb client"),
+    );
+    let orch = Arc::new(
+        DownloadOrchestrator::new((**ctx.store()).clone(), dl_root)
+            .with_real_debrid(Arc::clone(&rd))
+            .with_qbittorrent(Arc::clone(&qb))
+            .with_fallback_protocol(Some(DownloadProtocol::QBittorrent)),
+    );
+    let mut clients: HashMap<DownloadProtocol, Arc<dyn DownloadClient>> = HashMap::new();
+    clients.insert(DownloadProtocol::RealDebrid, rd);
+    clients.insert(DownloadProtocol::QBittorrent, qb);
+    let protocols: HashSet<DownloadProtocol> =
+        [DownloadProtocol::RealDebrid, DownloadProtocol::QBittorrent]
+            .into_iter()
+            .collect();
+
+    let ctx = ctx.with_download_backend(orch, clients, protocols);
+    if resume {
+        ctx.resume_downloads_if_allowed().await;
+    }
+
+    (
+        ctx,
+        MockDownloadBackend {
+            rd_submits,
+            rd_cancels,
+            qb_submits,
+            qb_cancels,
+            qb_completed,
+            rd_base_url: base_url.clone(),
+            qb_base_url: base_url,
+            _server: server,
+        },
     )
 }

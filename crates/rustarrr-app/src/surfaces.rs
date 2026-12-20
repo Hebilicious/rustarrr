@@ -201,6 +201,23 @@ pub async fn run_daemon_serve(
     let capnp_for_log = capnp_address.clone();
     let notify_ctx = context.clone();
 
+    let poll_ctx = context.clone();
+    let poll_cancel = cancel.clone();
+    let poll_task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = poll_cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    poll_ctx.poll_downloads_once().await;
+                }
+            }
+        }
+    });
+
     let result = serve_until_cancelled(Listen::Address(bind_addr), routes, &cancel, move |url| {
         if let Ok(mut guard) = bound_url_cb.lock() {
             *guard = url.to_owned();
@@ -213,6 +230,7 @@ pub async fn run_daemon_serve(
     })
     .await;
 
+    let _ = poll_task.await;
     mcp_for_close.close().await;
     if let Some(served) = capnp_listener {
         served.close().await;
