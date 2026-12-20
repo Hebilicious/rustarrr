@@ -869,6 +869,28 @@
           "minimum": 0,
           "type": "integer"
         },
+        "feedCandidatesEvaluated": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "feedErrors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "feedIndexersFailed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "feedIndexersOk": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "historyReplayCandidatesEvaluated": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "matches": {
           "minimum": 0,
           "type": "integer"
@@ -887,7 +909,12 @@
         "completedAt",
         "candidatesEvaluated",
         "matches",
-        "divergences"
+        "divergences",
+        "feedIndexersOk",
+        "feedIndexersFailed",
+        "feedErrors",
+        "feedCandidatesEvaluated",
+        "historyReplayCandidatesEvaluated"
       ],
       "type": "object"
     },
@@ -2718,6 +2745,12 @@
             },
             "type": "array"
           },
+          "feedErrors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "runs": {
             "items": {
               "$ref": "#/$defs/ShadowRunSummary"
@@ -2729,6 +2762,22 @@
             "type": "integer"
           },
           "totalEvaluated": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalFeedEvaluated": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalFeedIndexersFailed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalFeedIndexersOk": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalHistoryReplayEvaluated": {
             "minimum": 0,
             "type": "integer"
           },
@@ -2746,6 +2795,11 @@
           "totalEvaluated",
           "totalMatches",
           "totalDivergences",
+          "totalFeedEvaluated",
+          "totalHistoryReplayEvaluated",
+          "totalFeedIndexersOk",
+          "totalFeedIndexersFailed",
+          "feedErrors",
           "byKind",
           "runs",
           "divergences"

@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
+use rustarrr_meta::redact_url;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -1225,7 +1227,7 @@ pub struct HealthChangedPayload {
     pub issue: HealthIssue,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrateImportInput {
     #[schemars(length(min = 1, max = 512))]
@@ -1245,6 +1247,22 @@ pub struct MigrateImportInput {
     #[schemars(range(min = 1, max = 1000))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u32>,
+}
+
+impl fmt::Debug for MigrateImportInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MigrateImportInput")
+            .field("radarr_url", &self.radarr_url.as_deref().map(redact_url))
+            .field("sonarr_url", &self.sonarr_url.as_deref().map(redact_url))
+            .field(
+                "prowlarr_url",
+                &self.prowlarr_url.as_deref().map(redact_url),
+            )
+            .field("bazarr_url", &self.bazarr_url.as_deref().map(redact_url))
+            .field("dry_run", &self.dry_run)
+            .field("page_size", &self.page_size)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1320,6 +1338,11 @@ pub struct ShadowRunSummary {
     pub candidates_evaluated: u64,
     pub matches: u64,
     pub divergences: u64,
+    pub feed_indexers_ok: u64,
+    pub feed_indexers_failed: u64,
+    pub feed_errors: Vec<String>,
+    pub feed_candidates_evaluated: u64,
+    pub history_replay_candidates_evaluated: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1348,6 +1371,11 @@ pub struct ShadowDiffOutput {
     pub total_evaluated: u64,
     pub total_matches: u64,
     pub total_divergences: u64,
+    pub total_feed_evaluated: u64,
+    pub total_history_replay_evaluated: u64,
+    pub total_feed_indexers_ok: u64,
+    pub total_feed_indexers_failed: u64,
+    pub feed_errors: Vec<String>,
     pub by_kind: BTreeMap<String, u64>,
     pub runs: Vec<ShadowRunSummary>,
     pub divergences: Vec<ShadowDivergenceSummary>,

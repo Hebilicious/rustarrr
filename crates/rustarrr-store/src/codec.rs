@@ -1,7 +1,8 @@
 use chrono::NaiveDate;
 use rustarrr_domain::{
-    CanonStatus, DownloadItem, DownloadProtocol, DownloadState, Episode, ExternalIds, MediaFile,
-    MediaKind, MediaProbeSummary, RuleScore, Season, SubtitleFile, Title,
+    CanonStatus, DownloadItem, DownloadProtocol, DownloadState, Episode, ExternalIds,
+    IndexerRelease, MediaFile, MediaKind, MediaProbeSummary, RuleScore, Season, SubtitleFile,
+    Title,
 };
 use serde_json::Value as JsonValue;
 use surrealdb::types::{Datetime, RecordId, RecordIdKey, SurrealValue};
@@ -593,6 +594,11 @@ pub(crate) struct ShadowRunRow {
     pub candidates_evaluated: i64,
     pub matches: i64,
     pub divergences: i64,
+    pub feed_indexers_ok: i64,
+    pub feed_indexers_failed: i64,
+    pub feed_errors: Vec<String>,
+    pub feed_candidates_evaluated: i64,
+    pub history_replay_candidates_evaluated: i64,
     pub summary: JsonValue,
 }
 
@@ -615,7 +621,100 @@ impl ShadowRunRow {
             divergences: u64::try_from(self.divergences).map_err(|_| {
                 StoreError::Serialization(format!("invalid divergences: {}", self.divergences))
             })?,
+            feed_indexers_ok: u64::try_from(self.feed_indexers_ok).map_err(|_| {
+                StoreError::Serialization(format!(
+                    "invalid feed_indexers_ok: {}",
+                    self.feed_indexers_ok
+                ))
+            })?,
+            feed_indexers_failed: u64::try_from(self.feed_indexers_failed).map_err(|_| {
+                StoreError::Serialization(format!(
+                    "invalid feed_indexers_failed: {}",
+                    self.feed_indexers_failed
+                ))
+            })?,
+            feed_errors: self.feed_errors,
+            feed_candidates_evaluated: u64::try_from(self.feed_candidates_evaluated).map_err(
+                |_| {
+                    StoreError::Serialization(format!(
+                        "invalid feed_candidates_evaluated: {}",
+                        self.feed_candidates_evaluated
+                    ))
+                },
+            )?,
+            history_replay_candidates_evaluated: u64::try_from(
+                self.history_replay_candidates_evaluated,
+            )
+            .map_err(|_| {
+                StoreError::Serialization(format!(
+                    "invalid history_replay_candidates_evaluated: {}",
+                    self.history_replay_candidates_evaluated
+                ))
+            })?,
             summary: self.summary,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct ReleaseRow {
+    pub guid: String,
+    pub indexer_id: String,
+    pub title: String,
+    pub download_url: Option<String>,
+    pub magnet_uri: Option<String>,
+    pub info_hash: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub seeders: Option<i64>,
+    pub leechers: Option<i64>,
+    pub published_at: Option<Datetime>,
+    pub categories: Vec<i64>,
+}
+
+impl ReleaseRow {
+    pub(crate) fn into_domain(self) -> StoreResult<IndexerRelease> {
+        let size_bytes = self
+            .size_bytes
+            .map(|n| {
+                u64::try_from(n)
+                    .map_err(|_| StoreError::Serialization(format!("invalid size_bytes: {n}")))
+            })
+            .transpose()?;
+        let seeders = self
+            .seeders
+            .map(|n| {
+                u32::try_from(n)
+                    .map_err(|_| StoreError::Serialization(format!("invalid seeders: {n}")))
+            })
+            .transpose()?;
+        let leechers = self
+            .leechers
+            .map(|n| {
+                u32::try_from(n)
+                    .map_err(|_| StoreError::Serialization(format!("invalid leechers: {n}")))
+            })
+            .transpose()?;
+        let categories = self
+            .categories
+            .into_iter()
+            .map(|c| {
+                u32::try_from(c)
+                    .map_err(|_| StoreError::Serialization(format!("invalid category: {c}")))
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok(IndexerRelease {
+            guid: self.guid,
+            indexer_id: self.indexer_id,
+            title: self.title,
+            download_url: self.download_url,
+            magnet_uri: self.magnet_uri,
+            info_hash: self.info_hash,
+            size_bytes,
+            seeders,
+            leechers,
+            published_at: self.published_at.map(Datetime::into_inner),
+            categories,
         })
     }
 }

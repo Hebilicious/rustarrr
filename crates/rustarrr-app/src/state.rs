@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use acid_cat_core::{CallFailure, Kind};
+use acid_cat_core::{CallFailure, Kind, RunResult, fail};
 use chrono::{SecondsFormat, Utc};
-use rustarrr_store::Store;
+use rustarrr_store::{Store, StoreConfig, StoreCredentials, StoreError};
 
 use tokio::sync::watch;
 
@@ -11,7 +11,7 @@ use crate::bus::{DomainEvent, EventBus, InMemoryEventBus};
 use crate::download_machine::{DownloadEvent, DownloadTransitionError, transition_download};
 use crate::importer::{
     AppEndpointConfig, CategoryCount, ImportConfig, ImportError, ImportReport, run_dry_run_import,
-    run_import,
+    run_import, same_origin,
 };
 use crate::schema::{
     CachedStream, CanonStatus, DownloadCancelFailure, DownloadCancelInput, DownloadCancelOutput,
@@ -338,13 +338,22 @@ impl AppContext {
     }
 
     pub fn from_env() -> Self {
-        let ctx = Self::new();
+        let mut ctx = Self::new();
         if let Ok(token) = std::env::var("RUSTARRR_API_TOKEN")
             && !token.trim().is_empty()
         {
             ctx.register_token(token, AuthContext::local_operator());
         }
+        if let Some(import_cfg) = load_import_sources_from_env() {
+            ctx = ctx.with_import_sources(import_cfg);
+        }
         ctx
+    }
+
+    pub async fn from_env_async() -> Result<Self, StoreError> {
+        let ctx = Self::from_env();
+        let store = open_store_from_env().await?;
+        Ok(ctx.with_store(Arc::new(store)))
     }
 
     pub fn with_bus(bus: Arc<dyn EventBus>) -> Self {
@@ -1445,45 +1454,16 @@ impl AppContext {
     pub async fn migrate_import(
         &self,
         input: MigrateImportInput,
-    ) -> Result<MigrateImportOutput, MigrateImportFailure> {
-        let mut cfg = self.import_sources.as_deref().cloned().unwrap_or_default();
+    ) -> RunResult<MigrateImportOutput, MigrateImportFailure> {
+        let base = self.import_sources.as_deref();
+        let mut cfg = base.cloned().unwrap_or_default();
 
-        if let Some(url) = input.radarr_url {
-            let api_key = cfg
-                .radarr
-                .as_ref()
-                .map(|c| c.api_key.expose().to_owned())
-                .or_else(|| std::env::var("RADARR_API_KEY").ok())
-                .unwrap_or_default();
-            cfg.radarr = Some(AppEndpointConfig::new(url, api_key));
-        }
-        if let Some(url) = input.sonarr_url {
-            let api_key = cfg
-                .sonarr
-                .as_ref()
-                .map(|c| c.api_key.expose().to_owned())
-                .or_else(|| std::env::var("SONARR_API_KEY").ok())
-                .unwrap_or_default();
-            cfg.sonarr = Some(AppEndpointConfig::new(url, api_key));
-        }
-        if let Some(url) = input.prowlarr_url {
-            let api_key = cfg
-                .prowlarr
-                .as_ref()
-                .map(|c| c.api_key.expose().to_owned())
-                .or_else(|| std::env::var("PROWLARR_API_KEY").ok())
-                .unwrap_or_default();
-            cfg.prowlarr = Some(AppEndpointConfig::new(url, api_key));
-        }
-        if let Some(url) = input.bazarr_url {
-            let api_key = cfg
-                .bazarr
-                .as_ref()
-                .map(|c| c.api_key.expose().to_owned())
-                .or_else(|| std::env::var("BAZARR_API_KEY").ok())
-                .unwrap_or_default();
-            cfg.bazarr = Some(AppEndpointConfig::new(url, api_key));
-        }
+        cfg.radarr = resolve_trusted_endpoint("radarr", input.radarr_url, cfg.radarr.as_ref())?;
+        cfg.sonarr = resolve_trusted_endpoint("sonarr", input.sonarr_url, cfg.sonarr.as_ref())?;
+        cfg.prowlarr =
+            resolve_trusted_endpoint("prowlarr", input.prowlarr_url, cfg.prowlarr.as_ref())?;
+        cfg.bazarr = resolve_trusted_endpoint("bazarr", input.bazarr_url, cfg.bazarr.as_ref())?;
+
         cfg.dry_run = input.dry_run.unwrap_or(true);
         if let Some(page_size) = input.page_size {
             cfg.page_size = page_size;
@@ -1494,15 +1474,15 @@ impl AppContext {
         } else if let Some(store) = &self.store {
             run_import(store, &cfg).await
         } else {
-            return Err(MigrateImportFailure::StoreUnavailable {
+            return fail(MigrateImportFailure::StoreUnavailable {
                 message: "No durable store is attached to AppContext for non-dry-run import."
                     .to_owned(),
             });
         };
 
-        report
-            .map(import_report_to_output)
-            .map_err(|err| match err {
+        match report {
+            Ok(report) => Ok(import_report_to_output(report)),
+            Err(err) => fail(match err {
                 ImportError::InvalidEndpoint { app, message }
                 | ImportError::Http { app, message, .. }
                 | ImportError::HttpStatus { app, message, .. }
@@ -1521,7 +1501,8 @@ impl AppContext {
                 ImportError::Store(err) => MigrateImportFailure::StoreUnavailable {
                     message: err.to_string(),
                 },
-            })
+            }),
+        }
     }
 
     pub async fn shadow_diff(
@@ -1537,6 +1518,11 @@ impl AppContext {
                 total_evaluated: 0,
                 total_matches: 0,
                 total_divergences: 0,
+                total_feed_evaluated: 0,
+                total_history_replay_evaluated: 0,
+                total_feed_indexers_ok: 0,
+                total_feed_indexers_failed: 0,
+                feed_errors: Vec::new(),
                 by_kind: BTreeMap::new(),
                 runs: Vec::new(),
                 divergences: Vec::new(),
@@ -1565,6 +1551,11 @@ impl AppContext {
             total_evaluated: report.total_evaluated,
             total_matches: report.total_matches,
             total_divergences: report.total_divergences,
+            total_feed_evaluated: report.total_feed_evaluated,
+            total_history_replay_evaluated: report.total_history_replay_evaluated,
+            total_feed_indexers_ok: report.total_feed_indexers_ok,
+            total_feed_indexers_failed: report.total_feed_indexers_failed,
+            feed_errors: report.feed_errors,
             by_kind: report.by_kind,
             runs: report
                 .runs
@@ -1579,6 +1570,11 @@ impl AppContext {
                     candidates_evaluated: run.candidates_evaluated,
                     matches: run.matches,
                     divergences: run.divergences,
+                    feed_indexers_ok: run.feed_indexers_ok,
+                    feed_indexers_failed: run.feed_indexers_failed,
+                    feed_errors: run.feed_errors,
+                    feed_candidates_evaluated: run.feed_candidates_evaluated,
+                    history_replay_candidates_evaluated: run.history_replay_candidates_evaluated,
                 })
                 .collect(),
             divergences: report
@@ -1609,6 +1605,89 @@ impl AppContext {
                 .collect(),
         })
     }
+}
+
+fn resolve_trusted_endpoint(
+    app: &str,
+    override_url: Option<String>,
+    trusted: Option<&AppEndpointConfig>,
+) -> Result<Option<AppEndpointConfig>, CallFailure> {
+    let Some(override_url) = override_url else {
+        return Ok(trusted.cloned());
+    };
+    let Some(trusted) = trusted else {
+        return Err(CallFailure::new(
+            Kind::InvalidInput,
+            format!(
+                "No trusted endpoint is configured for '{app}'; refusing to bind credentials to caller-supplied URL."
+            ),
+        ));
+    };
+    if !same_origin(&override_url, &trusted.base_url) {
+        return Err(CallFailure::new(
+            Kind::InvalidInput,
+            format!("Override URL origin does not match trusted configured endpoint for '{app}'."),
+        ));
+    }
+    Ok(Some(AppEndpointConfig::new(
+        override_url,
+        trusted.api_key.expose(),
+    )))
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn load_endpoint_from_env(url_var: &str, key_var: &str) -> Option<AppEndpointConfig> {
+    let url = env_non_empty(url_var)?;
+    let key = env_non_empty(key_var)?;
+    Some(AppEndpointConfig::new(url, key))
+}
+
+fn load_import_sources_from_env() -> Option<ImportConfig> {
+    let radarr = load_endpoint_from_env("RADARR_URL", "RADARR_API_KEY");
+    let sonarr = load_endpoint_from_env("SONARR_URL", "SONARR_API_KEY");
+    let prowlarr = load_endpoint_from_env("PROWLARR_URL", "PROWLARR_API_KEY");
+    let bazarr = load_endpoint_from_env("BAZARR_URL", "BAZARR_API_KEY");
+    if radarr.is_none() && sonarr.is_none() && prowlarr.is_none() && bazarr.is_none() {
+        return None;
+    }
+    Some(ImportConfig {
+        radarr,
+        sonarr,
+        prowlarr,
+        bazarr,
+        ..ImportConfig::default()
+    })
+}
+
+async fn open_store_from_env() -> Result<Store, StoreError> {
+    if let Some(ws_url) = env_non_empty("RUSTARRR_DB_URL") {
+        let mut cfg = StoreConfig::websocket(ws_url);
+        if let Some(ns) = env_non_empty("RUSTARRR_DB_NAMESPACE") {
+            cfg.namespace = ns;
+        }
+        if let Some(db) = env_non_empty("RUSTARRR_DB_NAME") {
+            cfg.database = db;
+        }
+        if let Some(token) = env_non_empty("RUSTARRR_DB_TOKEN") {
+            cfg = cfg.with_credentials(StoreCredentials::Token(token));
+        } else if let (Some(username), Some(password)) = (
+            env_non_empty("RUSTARRR_DB_USER"),
+            env_non_empty("RUSTARRR_DB_PASS"),
+        ) {
+            cfg = cfg.with_credentials(StoreCredentials::Root { username, password });
+        }
+        return Store::open(&cfg).await;
+    }
+    if let Some(db_path) = env_non_empty("RUSTARRR_DB_PATH") {
+        return Store::connect_surrealkv(db_path).await;
+    }
+    Store::connect_memory().await
 }
 
 fn convert_cat(count: CategoryCount) -> ImportCategoryCount {

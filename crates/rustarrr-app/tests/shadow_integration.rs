@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -14,14 +15,18 @@ use rustarrr_app::{
     AppContext, AppEndpointConfig, DivergenceKind, ShadowAppScope, ShadowCycleConfig, build_app,
     run_shadow_cycle,
 };
-use rustarrr_domain::{CanonStatus, Episode, ExternalIds, MediaKind, Season, Title};
+use rustarrr_domain::{
+    CanonStatus, Episode, ExternalIds, IndexerRelease, MediaKind, Season, Title,
+};
 use rustarrr_indexers::{BackoffPolicy, IndexerManager, TorznabConfig, TorznabIndexer};
 use rustarrr_policy::{
     AppDialect, CfSpecification, CustomFormatSpec, QualityProfile, QualityProfileItem,
     RulePackSpec, compile_rule_pack,
 };
-use rustarrr_store::{ProfileRecord, RulePackRecord, Store};
-use serde_json::json;
+use rustarrr_store::{
+    ProfileRecord, RulePackRecord, ShadowDivergenceRecord, ShadowRunRecord, Store,
+};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -46,14 +51,14 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     <item>
       <title>Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb</title>
       <guid>guid-movie-match</guid>
-      <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link>
+      <link>https://user:pass@tracker.invalid/dl/1?apikey=torzsecret123</link>
       <size>4200000000</size>
       <torznab:attr name="seeders" value="50"/>
     </item>
     <item>
       <title>[SubsPlease] Starlight Blade - 15 (1080p) [DEADBEEF].mkv</title>
       <guid>guid-anime-unaired</guid>
-      <link>magnet:?xt=urn:btih:1111111111111111111111111111111111111111</link>
+      <link>magnet:?xt=urn:btih:1111111111111111111111111111111111111111&amp;tr=https%3A%2F%2Fu%3Apw%40tracker.invalid%2Fannounce%3Fpasskey%3Dmagsecret999</link>
       <size>1400000000</size>
       <torznab:attr name="seeders" value="80"/>
     </item>
@@ -104,6 +109,17 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     )
     .await;
 
+    let (failing_torznab_url, h_fail_torz) = spawn_router(Router::new().route(
+        "/api",
+        get(|| async {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "upstream failed at https://u:s@broken.invalid/feed?apikey=leakme",
+            )
+        }),
+    ))
+    .await;
+
     let (radarr_url, h_radarr) = spawn_router(
         Router::new()
             .route(
@@ -149,7 +165,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
                     Json(json!({
                         "page": 1,
                         "pageSize": 50,
-                        "totalRecords": 2,
+                        "totalRecords": 4,
                         "records": [
                             {
                                 "id": 2,
@@ -170,6 +186,28 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
                                 "date": "2026-11-15T11:30:00Z",
                                 "customFormatScore": -10000,
                                 "customFormats": [{ "id": 2, "name": "Japanese Sub Only" }],
+                                "languages": [{ "id": 8, "name": "Japanese" }]
+                            },
+                            {
+                                "id": 4,
+                                "seriesId": 20,
+                                "episodeId": 201,
+                                "sourceTitle": "[SubsPlease] Starlight Blade - S01E01-E02 (1080p).mkv",
+                                "eventType": "grabbed",
+                                "date": "2026-11-15T11:40:00Z",
+                                "customFormatScore": 0,
+                                "customFormats": [],
+                                "languages": [{ "id": 8, "name": "Japanese" }]
+                            },
+                            {
+                                "id": 5,
+                                "seriesId": 20,
+                                "episodeId": 202,
+                                "sourceTitle": "[SubsPlease] Starlight Blade - S01E01-E02 (1080p).mkv",
+                                "eventType": "grabbed",
+                                "date": "2026-11-15T11:40:01Z",
+                                "customFormatScore": 0,
+                                "customFormats": [],
                                 "languages": [{ "id": 8, "name": "Japanese" }]
                             }
                         ]
@@ -373,10 +411,30 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         format!("{torznab_url}/api"),
     ))
     .expect("build torznab");
+    let failing_torz = TorznabIndexer::new(TorznabConfig::new(
+        "broken-torznab",
+        format!("{failing_torznab_url}/api"),
+    ))
+    .expect("build failing torznab");
     let mut manager = IndexerManager::new(BackoffPolicy::default(), Duration::from_secs(5));
     manager.register(Arc::new(torz));
+    manager.register(Arc::new(failing_torz));
 
     let fixed_now = Utc.with_ymd_and_hms(2026, 11, 15, 12, 0, 0).unwrap();
+    let duplicate_title_second_indexer = IndexerRelease {
+        guid: "guid-movie-second-indexer".to_owned(),
+        indexer_id: "secondary-indexer".to_owned(),
+        title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
+        download_url: Some("https://u2:p2@second.invalid/get?passkey=secpass456".to_owned()),
+        magnet_uri: None,
+        info_hash: None,
+        size_bytes: Some(4_300_000_000),
+        seeders: Some(25),
+        leechers: Some(2),
+        published_at: Some(fixed_now),
+        categories: vec![2000],
+    };
+
     let cycle = run_shadow_cycle(
         &store,
         Some(&manager),
@@ -385,6 +443,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             app: ShadowAppScope::All,
             radarr_history_source: Some(AppEndpointConfig::new(&radarr_url, "r-key")),
             sonarr_history_source: Some(AppEndpointConfig::new(&sonarr_url, "s-key")),
+            feed_releases: vec![duplicate_title_second_indexer],
             now: Some(fixed_now),
             ..ShadowCycleConfig::default()
         },
@@ -394,10 +453,87 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
 
     assert_eq!(cycle.grabs_issued, 0);
     assert_eq!(write_or_grab_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(cycle.run.candidates_evaluated, 4);
-    assert_eq!(cycle.run.matches, 1);
-    assert_eq!(cycle.run.divergences, 3);
-    assert_eq!(cycle.divergences.len(), 3);
+    assert_eq!(cycle.run.feed_indexers_ok, 1);
+    assert_eq!(cycle.run.feed_indexers_failed, 1);
+    assert_eq!(cycle.run.feed_errors.len(), 1);
+    assert!(
+        cycle.run.feed_errors[0].contains("broken-torznab"),
+        "failing indexer must be reported: {:?}",
+        cycle.run.feed_errors
+    );
+    assert!(!cycle.run.feed_errors[0].contains("leakme"));
+    assert_eq!(cycle.run.feed_candidates_evaluated, 5);
+    assert_eq!(cycle.run.history_replay_candidates_evaluated, 2);
+    assert_eq!(cycle.run.candidates_evaluated, 7);
+    assert_eq!(cycle.run.matches, 3);
+    assert_eq!(cycle.run.divergences, 4);
+    assert_eq!(cycle.divergences.len(), 4);
+
+    let multi_ep_targets: Vec<Option<&str>> = cycle
+        .evaluations
+        .iter()
+        .filter(|e| e.release_title.contains("S01E01-E02"))
+        .map(|e| e.target_id.as_deref())
+        .collect();
+    assert_eq!(
+        multi_ep_targets.len(),
+        2,
+        "distinct episodes sharing a multi-episode pack must be evaluated independently"
+    );
+    assert!(multi_ep_targets.contains(&Some("sonarr:episode:201")));
+    assert!(multi_ep_targets.contains(&Some("sonarr:episode:202")));
+
+    let movie_evals: Vec<&str> = cycle
+        .evaluations
+        .iter()
+        .filter(|e| e.app == "radarr")
+        .filter_map(|e| e.release_id.as_deref())
+        .collect();
+    assert_eq!(
+        movie_evals.len(),
+        2,
+        "two distinct movie releases sharing a title from different indexers must both be evaluated"
+    );
+    for rel_id in &movie_evals {
+        let persisted_rel = store
+            .get_release(rel_id)
+            .await
+            .expect("get_release")
+            .expect("persisted release");
+        let serialized = serde_json::to_string(&persisted_rel).expect("serialize release");
+        assert!(
+            !serialized.contains("torzsecret123"),
+            "leaked torznab apikey: {serialized}"
+        );
+        assert!(
+            !serialized.contains("secpass456"),
+            "leaked secondary passkey: {serialized}"
+        );
+        assert!(
+            !serialized.contains("user:pass@"),
+            "leaked userinfo: {serialized}"
+        );
+        assert!(
+            !serialized.contains("u2:p2@"),
+            "leaked userinfo: {serialized}"
+        );
+    }
+    let unaired_rel_id = cycle
+        .evaluations
+        .iter()
+        .find(|e| e.divergence_kind == DivergenceKind::AiredGuardRejected)
+        .and_then(|e| e.release_id.as_deref())
+        .expect("unaired release_id");
+    let persisted_unaired = store
+        .get_release(unaired_rel_id)
+        .await
+        .expect("get_release")
+        .expect("persisted unaired release");
+    let unaired_json = serde_json::to_string(&persisted_unaired).expect("serialize");
+    assert!(
+        !unaired_json.contains("magsecret999"),
+        "leaked magnet passkey: {unaired_json}"
+    );
 
     let kinds: Vec<DivergenceKind> = cycle
         .evaluations
@@ -409,8 +545,85 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     assert!(kinds.contains(&DivergenceKind::LegacyGrabbedRustarrrRejected));
     assert!(kinds.contains(&DivergenceKind::RustarrrAcceptedLegacyNotGrabbed));
 
+    let bad_run = ShadowRunRecord {
+        id: "shadow-atomic-rollback-test".to_owned(),
+        app: "radarr".to_owned(),
+        started_at: fixed_now,
+        completed_at: fixed_now,
+        candidates_evaluated: 2,
+        matches: 0,
+        divergences: 2,
+        feed_indexers_ok: 1,
+        feed_indexers_failed: 0,
+        feed_errors: Vec::new(),
+        feed_candidates_evaluated: 2,
+        history_replay_candidates_evaluated: 0,
+        summary: json!({}),
+    };
+    let valid_div = ShadowDivergenceRecord {
+        id: "rollback-div-1".to_owned(),
+        run_id: bad_run.id.clone(),
+        app: "radarr".to_owned(),
+        target_kind: "title".to_owned(),
+        target_id: Some("radarr:movie:10".to_owned()),
+        release_id: None,
+        release_title: "Rollback.Test.1".to_owned(),
+        rustarrr_decision: "rejected".to_owned(),
+        legacy_action: "grabbed".to_owned(),
+        divergence_kind: "legacy_grabbed_rustarrr_rejected".to_owned(),
+        score: 0,
+        matched_rules: Vec::new(),
+        rejections: vec!["test".to_owned()],
+        recorded_at: fixed_now,
+    };
+    let invalid_div = ShadowDivergenceRecord {
+        id: "rollback-div-2".to_owned(),
+        run_id: "mismatched-run-id".to_owned(),
+        ..valid_div.clone()
+    };
+    assert!(
+        store
+            .record_shadow_run_atomic(&bad_run, &[valid_div, invalid_div])
+            .await
+            .is_err(),
+        "mismatched divergence run_id must abort atomic transaction"
+    );
+    let runs_after_rollback = store.list_shadow_runs(None).await.expect("list runs");
+    assert!(
+        !runs_after_rollback
+            .iter()
+            .any(|r| r.id == "shadow-atomic-rollback-test"),
+        "aborted transaction must roll back shadow_run"
+    );
+    let divs_after_rollback = store
+        .list_shadow_divergences(Some("shadow-atomic-rollback-test"), None, None)
+        .await
+        .expect("list divs");
+    assert!(
+        divs_after_rollback.is_empty(),
+        "aborted transaction must roll back earlier shadow_divergence"
+    );
+
     let first_div_id = cycle.divergences[0].id.clone();
     store.shutdown().await.expect("shutdown store");
+
+    let cli_output = Command::new(env!("CARGO_BIN_EXE_rustarrr"))
+        .args(["shadow", "diff", "--runId", "shadow-test-run-1"])
+        .env("RUSTARRR_DB_PATH", &db_path)
+        .output()
+        .expect("run rustarrr CLI against RUSTARRR_DB_PATH");
+    assert!(
+        cli_output.status.success(),
+        "rustarrr shadow diff with RUSTARRR_DB_PATH failed: {}",
+        String::from_utf8_lossy(&cli_output.stderr)
+    );
+    let cli_json: Value = serde_json::from_slice(&cli_output.stdout).expect("parse CLI json");
+    assert_eq!(cli_json["totalRuns"], json!(1));
+    assert_eq!(cli_json["totalEvaluated"], json!(7));
+    assert_eq!(cli_json["totalFeedEvaluated"], json!(5));
+    assert_eq!(cli_json["totalHistoryReplayEvaluated"], json!(2));
+    assert_eq!(cli_json["totalFeedIndexersOk"], json!(1));
+    assert_eq!(cli_json["totalFeedIndexersFailed"], json!(1));
 
     let reopened = Arc::new(
         Store::connect_surrealkv(&db_path)
@@ -447,8 +660,36 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     match diff_outcome {
         Outcome::Value(val) => {
             assert_eq!(val["totalRuns"], json!(1));
-            assert_eq!(val["totalEvaluated"], json!(4));
-            assert_eq!(val["totalMatches"], json!(1));
+            assert_eq!(val["totalEvaluated"], json!(7));
+            assert_eq!(val["totalMatches"], json!(3));
+            assert_eq!(val["totalDivergences"], json!(4));
+            assert_eq!(val["totalFeedEvaluated"], json!(5));
+            assert_eq!(val["totalHistoryReplayEvaluated"], json!(2));
+            assert_eq!(val["totalFeedIndexersOk"], json!(1));
+            assert_eq!(val["totalFeedIndexersFailed"], json!(1));
+            assert_eq!(val["byKind"]["aired_guard_rejected"], json!(1));
+            assert_eq!(val["byKind"]["legacy_grabbed_rustarrr_rejected"], json!(1));
+            assert_eq!(
+                val["byKind"]["rustarrr_accepted_legacy_not_grabbed"],
+                json!(2)
+            );
+            assert_eq!(val["divergences"].as_array().unwrap().len(), 4);
+        }
+        other => panic!("expected shadow.diff Outcome::Value, got {other:?}"),
+    }
+
+    let filtered_paginated = session
+        .invoke(
+            "shadow.diff",
+            json!({ "runId": "shadow-test-run-1", "app": "sonarr", "limit": 1 }),
+            &cancel,
+        )
+        .await;
+    match filtered_paginated {
+        Outcome::Value(val) => {
+            assert_eq!(val["totalRuns"], json!(1));
+            assert_eq!(val["totalEvaluated"], json!(5));
+            assert_eq!(val["totalMatches"], json!(2));
             assert_eq!(val["totalDivergences"], json!(3));
             assert_eq!(val["byKind"]["aired_guard_rejected"], json!(1));
             assert_eq!(val["byKind"]["legacy_grabbed_rustarrr_rejected"], json!(1));
@@ -456,9 +697,14 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
                 val["byKind"]["rustarrr_accepted_legacy_not_grabbed"],
                 json!(1)
             );
-            assert_eq!(val["divergences"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                val["divergences"].as_array().unwrap().len(),
+                1,
+                "limit must paginate returned divergences without distorting filtered totals or byKind"
+            );
+            assert_eq!(val["divergences"][0]["app"], json!("sonarr"));
         }
-        other => panic!("expected shadow.diff Outcome::Value, got {other:?}"),
+        other => panic!("expected filtered shadow.diff Outcome::Value, got {other:?}"),
     }
 
     let missing_outcome = session
@@ -470,7 +716,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     );
     session.close();
 
-    for h in [h_torz, h_radarr, h_sonarr] {
+    for h in [h_torz, h_fail_torz, h_radarr, h_sonarr] {
         h.abort();
     }
 }

@@ -323,6 +323,11 @@ pub struct ShadowRunRecord {
     pub candidates_evaluated: u64,
     pub matches: u64,
     pub divergences: u64,
+    pub feed_indexers_ok: u64,
+    pub feed_indexers_failed: u64,
+    pub feed_errors: Vec<String>,
+    pub feed_candidates_evaluated: u64,
+    pub history_replay_candidates_evaluated: u64,
     pub summary: JsonValue,
 }
 

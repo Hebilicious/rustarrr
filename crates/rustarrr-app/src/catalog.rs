@@ -505,12 +505,7 @@ fn build_app_with_provider(
     .input::<MigrateImportInput>()
     .output::<MigrateImportOutput>()
     .failures::<MigrateImportFailure>()
-    .run(|input, call| async move {
-        match call.context().migrate_import(input).await {
-            Ok(output) => Ok(output),
-            Err(failure) => fail(failure),
-        }
-    });
+    .run(|input, call| async move { call.context().migrate_import(input).await });
 
     let shadow_diff = Capability::new(
         "shadow.diff",

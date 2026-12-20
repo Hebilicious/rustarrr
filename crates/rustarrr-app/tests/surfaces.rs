@@ -9,6 +9,10 @@ use acid_cat_core::cli::{CliIo, run_cli};
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::remote::{self, Handler};
 use acid_cat_core::{Kind, Outcome, Session, SubscribeOptions};
+use axum::Json;
+use axum::Router;
+use axum::routing::get;
+use chrono::Utc;
 use futures::StreamExt;
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
@@ -25,11 +29,13 @@ use rustarrr_app::surfaces::{
     TARGET_API, TARGET_CLI, TARGET_MCP, capnp_server, cli_options, http_surface, mcp_surface,
 };
 use rustarrr_app::{
-    AppContext, AuthContext, DomainEvent, InMemoryEventBus, SCOPE_ADMIN, SCOPE_MEDIA_READ,
-    SCOPE_MEDIA_WRITE, build_app,
+    AppContext, AppEndpointConfig, AuthContext, DomainEvent, ImportConfig, InMemoryEventBus,
+    SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, build_app,
 };
+use rustarrr_store::{ShadowDivergenceRecord, ShadowRunRecord, Store};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command as AsyncCommand;
 use tokio_util::sync::CancellationToken;
 
@@ -50,6 +56,249 @@ struct EventCase {
     event: DomainEvent,
     expected_key: &'static str,
     expected_value: Value,
+}
+
+struct LiveFixtureGuard {
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LiveFixtureGuard {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<InMemoryEventBus>, LiveFixtureGuard)
+{
+    let router = Router::new()
+        .route(
+            "/api/v3/movie",
+            get(|| async {
+                Json(json!([{
+                    "id": 1,
+                    "title": "Surface Film",
+                    "sortTitle": "surface film",
+                    "year": 2025,
+                    "monitored": true,
+                    "qualityProfileId": 1,
+                    "added": "2026-11-01T00:00:00Z",
+                    "alternateTitles": [],
+                    "movieFile": null
+                }]))
+            }),
+        )
+        .route(
+            "/api/v3/qualityprofile",
+            get(|| async {
+                Json(json!([{
+                    "id": 1,
+                    "name": "Surface 1080p",
+                    "upgradeAllowed": true,
+                    "cutoff": 3,
+                    "minFormatScore": 0,
+                    "cutoffFormatScore": 100,
+                    "items": [{ "quality": { "id": 3, "name": "WEBDL-1080p" }, "items": [], "allowed": true }],
+                    "formatItems": [{ "format": 1, "name": "Surface CF", "score": 50 }]
+                }]))
+            }),
+        )
+        .route(
+            "/api/v3/customformat",
+            get(|| async {
+                Json(json!([{
+                    "id": 1,
+                    "name": "Surface CF",
+                    "specifications": [{
+                        "name": "WEB-DL",
+                        "implementation": "SourceSpecification",
+                        "negate": false,
+                        "required": true,
+                        "fields": [{ "name": "value", "value": 7 }]
+                    }]
+                }]))
+            }),
+        )
+        .route(
+            "/api/v3/indexer",
+            get(|| async {
+                Json(json!([{
+                    "id": 1,
+                    "name": "Surface Indexer",
+                    "implementation": "Torznab",
+                    "protocol": "torrent",
+                    "priority": 25,
+                    "enableRss": true,
+                    "enableAutomaticSearch": true,
+                    "enableInteractiveSearch": true,
+                    "supportsRss": true,
+                    "supportsSearch": true,
+                    "fields": []
+                }]))
+            }),
+        )
+        .route(
+            "/api/v3/history",
+            get(|| async {
+                Json(json!({
+                    "page": 1,
+                    "pageSize": 50,
+                    "totalRecords": 1,
+                    "records": [{
+                        "id": 1,
+                        "movieId": 1,
+                        "sourceTitle": "Surface.Film.2025.1080p.WEB-DL-GRP",
+                        "eventType": "grabbed",
+                        "date": "2026-11-02T00:00:00Z",
+                        "languages": [{ "id": 1, "name": "English" }],
+                        "customFormatScore": 50,
+                        "customFormats": [{ "id": 1, "name": "Surface CF" }],
+                        "qualityCutoffNotMet": false
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/api/v3/blocklist",
+            get(|| async {
+                Json(json!({
+                    "page": 1,
+                    "pageSize": 50,
+                    "totalRecords": 0,
+                    "records": []
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind surface mock radarr");
+    let addr = listener.local_addr().expect("surface mock addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let store = Arc::new(Store::connect_memory().await.expect("connect memory store"));
+    let now = Utc::now();
+    let run = ShadowRunRecord {
+        id: "surface-shadow-run-1".to_owned(),
+        app: "radarr".to_owned(),
+        started_at: now,
+        completed_at: now,
+        candidates_evaluated: 2,
+        matches: 1,
+        divergences: 1,
+        feed_indexers_ok: 1,
+        feed_indexers_failed: 0,
+        feed_errors: Vec::new(),
+        feed_candidates_evaluated: 2,
+        history_replay_candidates_evaluated: 0,
+        summary: json!({
+            "by_app": {
+                "radarr": {
+                    "evaluated": 2,
+                    "matches": 1,
+                    "divergences": 1,
+                    "feed_evaluated": 2,
+                    "history_replay_evaluated": 0
+                }
+            }
+        }),
+    };
+    let div = ShadowDivergenceRecord {
+        id: "surface-shadow-div-1".to_owned(),
+        run_id: run.id.clone(),
+        app: "radarr".to_owned(),
+        target_kind: "title".to_owned(),
+        target_id: Some("radarr:movie:1".to_owned()),
+        release_id: None,
+        release_title: "Surface.Film.2025.1080p.WEB-DL-GRP".to_owned(),
+        rustarrr_decision: "accepted".to_owned(),
+        legacy_action: "not_grabbed".to_owned(),
+        divergence_kind: "rustarrr_accepted_legacy_not_grabbed".to_owned(),
+        score: 50,
+        matched_rules: vec![rustarrr_domain::RuleScore {
+            rule_name: "Surface CF".to_owned(),
+            score: 50,
+        }],
+        rejections: Vec::new(),
+        recorded_at: now,
+    };
+    store
+        .record_shadow_run_atomic(&run, &[div])
+        .await
+        .expect("seed surface shadow run");
+
+    let bus = Arc::new(InMemoryEventBus::default());
+    let ctx = Arc::new(
+        AppContext::with_bus(bus.clone())
+            .with_store(store)
+            .with_import_sources(ImportConfig {
+                radarr: Some(AppEndpointConfig::new(
+                    format!("http://{addr}"),
+                    "surface-key",
+                )),
+                dry_run: true,
+                ..ImportConfig::default()
+            }),
+    );
+    ctx.register_token(
+        ADMIN_TOKEN,
+        AuthContext::with_scopes(
+            Some("admin-client".to_owned()),
+            [SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, SCOPE_ADMIN],
+        ),
+    );
+    ctx.register_token(
+        READER_TOKEN,
+        AuthContext::with_scopes(Some("reader-client".to_owned()), [SCOPE_MEDIA_READ]),
+    );
+    (ctx, bus, LiveFixtureGuard { handle })
+}
+
+fn assert_capability_output(surface: &str, id: &str, assert_key: &str, value: &Value) {
+    assert!(
+        value.get(assert_key).is_some(),
+        "{surface} {id} output missing '{assert_key}': {value}"
+    );
+    if id == "migrate.import" {
+        assert_eq!(
+            value["zeroLoss"],
+            json!(true),
+            "{surface} migrate.import zeroLoss must be true: {value}"
+        );
+        assert_eq!(
+            value["movies"]["persisted"],
+            json!(1),
+            "{surface} migrate.import must import real mock movie: {value}"
+        );
+        assert_eq!(
+            value["customFormats"]["persisted"],
+            json!(1),
+            "{surface} migrate.import must compile real mock CF: {value}"
+        );
+        assert_eq!(
+            value["historyEntries"]["persisted"],
+            json!(1),
+            "{surface} migrate.import must import real mock history: {value}"
+        );
+    }
+    if id == "shadow.diff" {
+        assert_eq!(
+            value["totalRuns"],
+            json!(1),
+            "{surface} shadow.diff must read seeded SurrealDB shadow run: {value}"
+        );
+        assert_eq!(
+            value["totalDivergences"],
+            json!(1),
+            "{surface} shadow.diff must report seeded divergence: {value}"
+        );
+        assert_eq!(
+            value["divergences"].as_array().map(Vec::len),
+            Some(1),
+            "{surface} shadow.diff must return persisted divergence record: {value}"
+        );
+    }
 }
 
 fn context_with_test_tokens() -> (Arc<AppContext>, Arc<InMemoryEventBus>) {
@@ -354,7 +603,7 @@ fn event_cases() -> Vec<EventCase> {
 #[tokio::test]
 async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let (context, _, _guard) = context_with_live_fixtures().await;
     let session = Session::open(&app, TARGET_API, context.clone());
     let cancel = CancellationToken::new();
 
@@ -362,12 +611,7 @@ async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
         let outcome = session.invoke(case.id, case.input, &cancel).await;
         match outcome {
             Outcome::Value(value) => {
-                assert!(
-                    value.get(case.assert_key).is_some(),
-                    "session {} output missing '{}': {value}",
-                    case.id,
-                    case.assert_key
-                );
+                assert_capability_output("session", case.id, case.assert_key, &value);
             }
             other => panic!("session {} expected Outcome::Value, got {other:?}", case.id),
         }
@@ -534,7 +778,7 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
     assert!(!find_json["items"].as_array().expect("items").is_empty());
 
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let (context, _, _guard) = context_with_live_fixtures().await;
     let options = cli_options();
 
     for case in capability_cases() {
@@ -567,12 +811,7 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
         let lines = stdout.lock().unwrap();
         let parsed: Value = serde_json::from_str(&lines.join("\n"))
             .unwrap_or_else(|e| panic!("CLI call {} invalid JSON: {e}", case.id));
-        assert!(
-            parsed.get(case.assert_key).is_some(),
-            "CLI call {} output missing '{}': {parsed}",
-            case.id,
-            case.assert_key
-        );
+        assert_capability_output("CLI call", case.id, case.assert_key, &parsed);
     }
 
     for case in event_cases() {
@@ -748,7 +987,7 @@ async fn daemon_mcp_stdio_smoke_test() {
 #[tokio::test]
 async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
     let app = build_app().expect("build app");
-    let (context, _) = context_with_test_tokens();
+    let (context, _, _guard) = context_with_live_fixtures().await;
     let routes: Vec<(String, Arc<dyn Handler>)> = vec![(
         "/api".to_owned(),
         Arc::new(http_surface(app, context.clone())),
@@ -820,12 +1059,7 @@ async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
         assert!(ids.contains(case.id), "HTTP missing {}", case.id);
         match client.invoke(case.id, &case.input).await {
             Outcome::Value(value) => {
-                assert!(
-                    value.get(case.assert_key).is_some(),
-                    "HTTP {} missing '{}': {value}",
-                    case.id,
-                    case.assert_key
-                );
+                assert_capability_output("HTTP", case.id, case.assert_key, &value);
             }
             other => panic!("HTTP {} expected Outcome::Value, got {other:?}", case.id),
         }
@@ -853,7 +1087,7 @@ async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
 #[tokio::test]
 async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() {
     let app = build_app().expect("build app");
-    let (context, _) = context_with_test_tokens();
+    let (context, _, _guard) = context_with_live_fixtures().await;
     let server = capnp_server(app, context.clone());
     let served = serve_capnp(
         server,
@@ -949,12 +1183,7 @@ async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() 
         assert!(ids.contains(case.id), "Cap'n Proto missing {}", case.id);
         match client.invoke(case.id, case.input, &cancel).await {
             Outcome::Value(value) => {
-                assert!(
-                    value.get(case.assert_key).is_some(),
-                    "Cap'n Proto {} missing '{}': {value}",
-                    case.id,
-                    case.assert_key
-                );
+                assert_capability_output("Cap'n Proto", case.id, case.assert_key, &value);
             }
             other => panic!(
                 "Cap'n Proto {} expected Outcome::Value, got {other:?}",
@@ -986,7 +1215,7 @@ async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() 
 #[tokio::test]
 async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_mcp_skills() {
     let app = build_app().expect("build app");
-    let (context, _) = context_with_test_tokens();
+    let (context, _, _guard) = context_with_live_fixtures().await;
     let mcp = Arc::new(mcp_surface(app, context.clone()));
     let routes: Vec<(String, Arc<dyn Handler>)> = vec![("/mcp".to_owned(), mcp.clone())];
     let server = remote::serve("127.0.0.1:0".parse().unwrap(), routes)
@@ -1151,12 +1380,7 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
             case.id
         );
         let structured = &resp["result"]["structuredContent"];
-        assert!(
-            structured.get(case.assert_key).is_some(),
-            "MCP tools/call {} missing '{}': {resp}",
-            case.id,
-            case.assert_key
-        );
+        assert_capability_output("MCP tools/call", case.id, case.assert_key, structured);
     }
 
     let events_resp = mcp_rpc(

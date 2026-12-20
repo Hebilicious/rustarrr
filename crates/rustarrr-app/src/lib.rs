@@ -25,8 +25,8 @@ pub use importer::{
     ImportReport, run_dry_run_import, run_import,
 };
 pub use shadow::{
-    DivergenceKind, LegacyAction, LegacyDecision, ShadowAppScope, ShadowCycleConfig,
-    ShadowCycleResult, ShadowDiffReport, ShadowError, ShadowEvaluationItem,
+    CandidateSource, DivergenceKind, LegacyAction, LegacyDecision, ShadowAppScope,
+    ShadowCycleConfig, ShadowCycleResult, ShadowDiffReport, ShadowError, ShadowEvaluationItem,
     build_shadow_diff_report, run_shadow_cycle,
 };
 pub use state::{

@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 
 use crate::codec::{
     BlocklistEntryRow, CountRow, DownloadRow, EpisodeRow, EventLogRow, HistoryEntryRow, IndexerRow,
-    MediaFileRow, MetadataCacheRow, ProfileRow, RulePackRow, RuleScoreRow, SeasonRow,
+    MediaFileRow, MetadataCacheRow, ProfileRow, ReleaseRow, RulePackRow, RuleScoreRow, SeasonRow,
     ShadowDivergenceRow, ShadowRunRow, SubtitleFileRow, TitleRow, canon_status_to_str,
     download_protocol_to_str, download_state_from_str, download_state_to_str, media_kind_to_str,
     record_id_key_string, record_ref,
@@ -1419,6 +1419,32 @@ impl Store {
         let divergences = i64::try_from(run.divergences).map_err(|_| {
             StoreError::InvalidInput(format!("divergences overflow: {}", run.divergences))
         })?;
+        let feed_indexers_ok = i64::try_from(run.feed_indexers_ok).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "feed_indexers_ok overflow: {}",
+                run.feed_indexers_ok
+            ))
+        })?;
+        let feed_indexers_failed = i64::try_from(run.feed_indexers_failed).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "feed_indexers_failed overflow: {}",
+                run.feed_indexers_failed
+            ))
+        })?;
+        let feed_candidates_evaluated =
+            i64::try_from(run.feed_candidates_evaluated).map_err(|_| {
+                StoreError::InvalidInput(format!(
+                    "feed_candidates_evaluated overflow: {}",
+                    run.feed_candidates_evaluated
+                ))
+            })?;
+        let history_replay_candidates_evaluated =
+            i64::try_from(run.history_replay_candidates_evaluated).map_err(|_| {
+                StoreError::InvalidInput(format!(
+                    "history_replay_candidates_evaluated overflow: {}",
+                    run.history_replay_candidates_evaluated
+                ))
+            })?;
 
         let mut response = self
             .db
@@ -1430,6 +1456,11 @@ impl Store {
                     candidates_evaluated = $candidates_evaluated, \
                     matches = $matches, \
                     divergences = $divergences, \
+                    feed_indexers_ok = $feed_indexers_ok, \
+                    feed_indexers_failed = $feed_indexers_failed, \
+                    feed_errors = $feed_errors, \
+                    feed_candidates_evaluated = $feed_candidates_evaluated, \
+                    history_replay_candidates_evaluated = $history_replay_candidates_evaluated, \
                     summary = $summary \
                  RETURN AFTER",
             )
@@ -1440,6 +1471,14 @@ impl Store {
             .bind(("candidates_evaluated", candidates_evaluated))
             .bind(("matches", matches))
             .bind(("divergences", divergences))
+            .bind(("feed_indexers_ok", feed_indexers_ok))
+            .bind(("feed_indexers_failed", feed_indexers_failed))
+            .bind(("feed_errors", run.feed_errors.clone()))
+            .bind(("feed_candidates_evaluated", feed_candidates_evaluated))
+            .bind((
+                "history_replay_candidates_evaluated",
+                history_replay_candidates_evaluated,
+            ))
             .bind(("summary", run.summary.clone()))
             .await?
             .check()?;
@@ -1450,6 +1489,215 @@ impl Store {
             id: run.id.clone(),
         })?
         .into_record()
+    }
+
+    pub async fn record_shadow_run_atomic(
+        &self,
+        run: &ShadowRunRecord,
+        divergences: &[ShadowDivergenceRecord],
+    ) -> StoreResult<(ShadowRunRecord, Vec<ShadowDivergenceRecord>)> {
+        #[derive(Debug, SurrealValue)]
+        #[surreal(crate = "surrealdb::types")]
+        struct DivergenceParam {
+            id: String,
+            run_id: String,
+            app: String,
+            target_kind: String,
+            target_id: Option<String>,
+            release_id: Option<String>,
+            release_title: String,
+            rustarrr_decision: String,
+            legacy_action: String,
+            divergence_kind: String,
+            score: i64,
+            matched_rules: Vec<RuleScoreRow>,
+            rejections: Vec<String>,
+            recorded_at: Datetime,
+            target_rec: Option<RecordId>,
+            release_rec: Option<RecordId>,
+        }
+
+        let _guard = self.write_lock.lock().await;
+        let candidates_evaluated = i64::try_from(run.candidates_evaluated).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "candidates_evaluated overflow: {}",
+                run.candidates_evaluated
+            ))
+        })?;
+        let matches = i64::try_from(run.matches)
+            .map_err(|_| StoreError::InvalidInput(format!("matches overflow: {}", run.matches)))?;
+        let div_count = i64::try_from(run.divergences).map_err(|_| {
+            StoreError::InvalidInput(format!("divergences overflow: {}", run.divergences))
+        })?;
+        let feed_indexers_ok = i64::try_from(run.feed_indexers_ok).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "feed_indexers_ok overflow: {}",
+                run.feed_indexers_ok
+            ))
+        })?;
+        let feed_indexers_failed = i64::try_from(run.feed_indexers_failed).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "feed_indexers_failed overflow: {}",
+                run.feed_indexers_failed
+            ))
+        })?;
+        let feed_candidates_evaluated =
+            i64::try_from(run.feed_candidates_evaluated).map_err(|_| {
+                StoreError::InvalidInput(format!(
+                    "feed_candidates_evaluated overflow: {}",
+                    run.feed_candidates_evaluated
+                ))
+            })?;
+        let history_replay_candidates_evaluated =
+            i64::try_from(run.history_replay_candidates_evaluated).map_err(|_| {
+                StoreError::InvalidInput(format!(
+                    "history_replay_candidates_evaluated overflow: {}",
+                    run.history_replay_candidates_evaluated
+                ))
+            })?;
+
+        let div_params: Vec<DivergenceParam> = divergences
+            .iter()
+            .map(|d| {
+                let target_rec = match (d.target_kind.as_str(), d.target_id.as_deref()) {
+                    ("title", Some(id)) => Some(RecordId::new("title", id.to_owned())),
+                    ("episode", Some(id)) => Some(RecordId::new("episode", id.to_owned())),
+                    _ => None,
+                };
+                let release_rec = d
+                    .release_id
+                    .as_deref()
+                    .map(|id| RecordId::new("release", id.to_owned()));
+                DivergenceParam {
+                    id: d.id.clone(),
+                    run_id: d.run_id.clone(),
+                    app: d.app.clone(),
+                    target_kind: d.target_kind.clone(),
+                    target_id: d.target_id.clone(),
+                    release_id: d.release_id.clone(),
+                    release_title: d.release_title.clone(),
+                    rustarrr_decision: d.rustarrr_decision.clone(),
+                    legacy_action: d.legacy_action.clone(),
+                    divergence_kind: d.divergence_kind.clone(),
+                    score: i64::from(d.score),
+                    matched_rules: d
+                        .matched_rules
+                        .iter()
+                        .map(RuleScoreRow::from_domain)
+                        .collect(),
+                    rejections: d.rejections.clone(),
+                    recorded_at: Datetime::from(d.recorded_at),
+                    target_rec,
+                    release_rec,
+                }
+            })
+            .collect();
+
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $run = type::record('shadow_run', $run_id); \
+                 LET $run_row = (UPSERT ONLY $run SET \
+                    app = $app, \
+                    started_at = $started_at, \
+                    completed_at = $completed_at, \
+                    candidates_evaluated = $candidates_evaluated, \
+                    matches = $matches, \
+                    divergences = $divergences_count, \
+                    feed_indexers_ok = $feed_indexers_ok, \
+                    feed_indexers_failed = $feed_indexers_failed, \
+                    feed_errors = $feed_errors, \
+                    feed_candidates_evaluated = $feed_candidates_evaluated, \
+                    history_replay_candidates_evaluated = $history_replay_candidates_evaluated, \
+                    summary = $summary \
+                 RETURN AFTER); \
+                 FOR $d IN $divs { \
+                    LET $div_id = $d.id; \
+                    IF string::len(string::trim($div_id)) = 0 OR $d.run_id != $run_id { \
+                        THROW 'invalid shadow divergence in atomic transaction'; \
+                    }; \
+                    LET $div = type::record('shadow_divergence', $div_id); \
+                    UPSERT ONLY $div SET \
+                        run_id = $d.run_id, \
+                        app = $d.app, \
+                        target_kind = $d.target_kind, \
+                        target_id = $d.target_id, \
+                        release_id = $d.release_id, \
+                        release_title = $d.release_title, \
+                        rustarrr_decision = $d.rustarrr_decision, \
+                        legacy_action = $d.legacy_action, \
+                        divergence_kind = $d.divergence_kind, \
+                        score = $d.score, \
+                        matched_rules = $d.matched_rules, \
+                        rejections = $d.rejections, \
+                        recorded_at = $d.recorded_at; \
+                    IF array::len(SELECT VALUE id FROM shadow_has_divergence WHERE in = $run AND out = $div) = 0 { \
+                        RELATE $run->shadow_has_divergence->$div; \
+                    }; \
+                    LET $t = $d.target_rec; \
+                    IF $t IS NOT NONE AND (SELECT VALUE id FROM ONLY $t) != NONE { \
+                        IF array::len(SELECT VALUE id FROM shadow_targets WHERE in = $div AND out = $t) = 0 { \
+                            RELATE $div->shadow_targets->$t; \
+                        }; \
+                    }; \
+                    LET $r = $d.release_rec; \
+                    IF $r IS NOT NONE AND (SELECT VALUE id FROM ONLY $r) != NONE { \
+                        IF array::len(SELECT VALUE id FROM shadow_evaluated_release WHERE in = $div AND out = $r) = 0 { \
+                            RELATE $div->shadow_evaluated_release->$r; \
+                        }; \
+                    }; \
+                 }; \
+                 LET $div_rows = (SELECT * FROM shadow_divergence WHERE run_id = $run_id ORDER BY recorded_at DESC); \
+                 RETURN { run: $run_row, divergences: $div_rows }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("run_id", run.id.clone()))
+            .bind(("app", run.app.clone()))
+            .bind(("started_at", Datetime::from(run.started_at)))
+            .bind(("completed_at", Datetime::from(run.completed_at)))
+            .bind(("candidates_evaluated", candidates_evaluated))
+            .bind(("matches", matches))
+            .bind(("divergences_count", div_count))
+            .bind(("feed_indexers_ok", feed_indexers_ok))
+            .bind(("feed_indexers_failed", feed_indexers_failed))
+            .bind(("feed_errors", run.feed_errors.clone()))
+            .bind(("feed_candidates_evaluated", feed_candidates_evaluated))
+            .bind((
+                "history_replay_candidates_evaluated",
+                history_replay_candidates_evaluated,
+            ))
+            .bind(("summary", run.summary.clone()))
+            .bind(("divs", div_params))
+            .await?
+            .check()?;
+
+        #[derive(Debug, SurrealValue)]
+        #[surreal(crate = "surrealdb::types")]
+        struct AtomicShadowRunResult {
+            run: Option<ShadowRunRow>,
+            divergences: Vec<ShadowDivergenceRow>,
+        }
+
+        let ret = txn_return_index(&response);
+        let result: Option<AtomicShadowRunResult> = response.take(ret)?;
+        let result = result.ok_or_else(|| StoreError::NotFound {
+            table: "shadow_run",
+            id: run.id.clone(),
+        })?;
+        let persisted_run = result
+            .run
+            .ok_or_else(|| StoreError::NotFound {
+                table: "shadow_run",
+                id: run.id.clone(),
+            })?
+            .into_record()?;
+        let persisted_divs = result
+            .divergences
+            .into_iter()
+            .map(ShadowDivergenceRow::into_record)
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok((persisted_run, persisted_divs))
     }
 
     pub async fn record_shadow_divergence(
@@ -1674,5 +1922,47 @@ impl Store {
             .check()?;
         let rows: Vec<LangRow> = response.take(0)?;
         Ok(rows.into_iter().map(|r| (r.title_id, r.language)).collect())
+    }
+
+    pub async fn count_existing_ids(&self, table: &str, ids: &[String]) -> StoreResult<u64> {
+        let allowed = match table {
+            "title" | "season" | "episode" | "media_file" | "subtitle_file" | "indexer"
+            | "profile" | "rule_pack" | "history_entry" | "blocklist_entry" => table,
+            other => {
+                return Err(StoreError::InvalidInput(format!(
+                    "unsupported count_existing_ids table: {other}"
+                )));
+            }
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let records: Vec<RecordId> = ids
+            .iter()
+            .map(|id| RecordId::new(allowed, id.clone()))
+            .collect();
+        let sql = format!("SELECT count() AS total FROM {allowed} WHERE id IN $records GROUP ALL");
+        let mut response = self
+            .db
+            .query(sql)
+            .bind(("records", records))
+            .await?
+            .check()?;
+        let rows: Vec<CountRow> = response.take(0)?;
+        Ok(rows
+            .first()
+            .and_then(|r| u64::try_from(r.total).ok())
+            .unwrap_or(0))
+    }
+
+    pub async fn get_release(&self, id: &str) -> StoreResult<Option<IndexerRelease>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('release', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<ReleaseRow> = response.take(0)?;
+        row.map(ReleaseRow::into_domain).transpose()
     }
 }

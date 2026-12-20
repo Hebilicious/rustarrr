@@ -192,6 +192,7 @@ impl ReadOnlyApiClient {
         let http = Client::builder()
             .user_agent(USER_AGENT)
             .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| ImportError::Http {
                 app,
@@ -330,7 +331,7 @@ impl ReadOnlyApiClient {
     ) -> Result<(u64, Vec<T>), ImportError> {
         let effective_page_size = page_size.max(1);
         let mut all = Vec::new();
-        let mut expected_total = 0u64;
+        let mut expected_total: Option<u64> = None;
         let mut start = 0u64;
 
         for _ in 0..MAX_PAGINATION_PAGES {
@@ -339,22 +340,46 @@ impl ReadOnlyApiClient {
                 ("length", effective_page_size.to_string()),
             ];
             let envelope: BazarrDataPage<T> = self.get_json(path, &query).await?;
-            expected_total = envelope.total.unwrap_or(envelope.data.len() as u64);
+            if let Some(total) = envelope.total {
+                expected_total = Some(total);
+            }
             let fetched = envelope.data.len() as u64;
             if fetched == 0 {
                 break;
             }
             all.extend(envelope.data);
             start += fetched;
-            if all.len() as u64 >= expected_total {
-                break;
+            match expected_total {
+                Some(total) if all.len() as u64 >= total => break,
+                None if fetched < u64::from(effective_page_size) => break,
+                _ => {}
             }
         }
-        Ok((expected_total, all))
+        Ok((expected_total.unwrap_or(all.len() as u64), all))
     }
 }
 
-fn redact_inline_urls(input: &str) -> String {
+pub(crate) fn same_origin(override_url: &str, trusted_url: &str) -> bool {
+    let (Ok(over), Ok(trusted)) = (
+        Url::parse(override_url.trim()),
+        Url::parse(trusted_url.trim()),
+    ) else {
+        return false;
+    };
+    if over.host_str().is_none() || trusted.host_str().is_none() {
+        return false;
+    }
+    if (!over.username().is_empty() && over.username() != trusted.username())
+        || (over.password().is_some() && over.password() != trusted.password())
+    {
+        return false;
+    }
+    over.scheme() == trusted.scheme()
+        && over.host_str() == trusted.host_str()
+        && over.port_or_known_default() == trusted.port_or_known_default()
+}
+
+pub(crate) fn redact_inline_urls(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")) {
@@ -402,6 +427,17 @@ struct ImportTracker {
     source_rule_packs: u64,
     source_history: u64,
     source_blocklist: u64,
+    movie_ids: BTreeSet<String>,
+    series_ids: BTreeSet<String>,
+    season_ids: BTreeSet<String>,
+    episode_ids: BTreeSet<String>,
+    media_file_ids: BTreeSet<String>,
+    subtitle_ids: BTreeSet<String>,
+    indexer_ids: BTreeSet<String>,
+    profile_ids: BTreeSet<String>,
+    rule_pack_ids: BTreeSet<String>,
+    history_ids: BTreeSet<String>,
+    blocklist_ids: BTreeSet<String>,
     radarr_movie_files: HashMap<i64, String>,
     sonarr_episode_files: HashMap<i64, String>,
     path_to_media_file: HashMap<String, String>,
@@ -453,6 +489,7 @@ async fn import_radarr(
     for profile in &profiles {
         let record = convert_quality_profile("radarr", MediaKind::Movie, profile);
         store.upsert_profile(&record).await?;
+        tracker.profile_ids.insert(record.id);
     }
 
     let cfs: Vec<ServarrCustomFormat> = client.get_json("/api/v3/customformat", &[]).await?;
@@ -467,6 +504,7 @@ async fn import_radarr(
     for idx in &indexers {
         let record = convert_servarr_indexer("radarr", idx);
         store.upsert_indexer(&record).await?;
+        tracker.indexer_ids.insert(record.id);
     }
 
     let movies: Vec<RadarrMovie> = client.get_json("/api/v3/movie", &[]).await?;
@@ -502,6 +540,7 @@ async fn import_radarr(
             added_at: movie.added.unwrap_or_else(Utc::now),
         };
         store.upsert_title(&title).await?;
+        tracker.movie_ids.insert(title_id.clone());
         if let Some(lang) = movie
             .original_language
             .as_ref()
@@ -539,6 +578,7 @@ async fn import_radarr(
             store
                 .upsert_media_file(&MediaTarget::Title { id: title_id }, &media_file, &[], true)
                 .await?;
+            tracker.media_file_ids.insert(media_file_id.clone());
             tracker
                 .radarr_movie_files
                 .insert(movie.id, media_file_id.clone());
@@ -560,6 +600,7 @@ async fn import_radarr(
     for row in &history_rows {
         let entry = convert_servarr_history("radarr", row);
         store.upsert_history_entry(&entry).await?;
+        tracker.history_ids.insert(entry.id);
     }
 
     let (blocklist_total, blocklist_rows): (u64, Vec<ServarrBlocklistItem>) = client
@@ -569,6 +610,7 @@ async fn import_radarr(
     for row in &blocklist_rows {
         let entry = convert_servarr_blocklist("radarr", row);
         store.upsert_blocklist_entry(&entry).await?;
+        tracker.blocklist_ids.insert(entry.id);
     }
 
     Ok(())
@@ -586,6 +628,7 @@ async fn import_sonarr(
     for profile in &profiles {
         let record = convert_quality_profile("sonarr", MediaKind::Series, profile);
         store.upsert_profile(&record).await?;
+        tracker.profile_ids.insert(record.id);
     }
 
     let cfs: Vec<ServarrCustomFormat> = client.get_json("/api/v3/customformat", &[]).await?;
@@ -600,6 +643,7 @@ async fn import_sonarr(
     for idx in &indexers {
         let record = convert_servarr_indexer("sonarr", idx);
         store.upsert_indexer(&record).await?;
+        tracker.indexer_ids.insert(record.id);
     }
 
     let series_list: Vec<SonarrSeries> = client.get_json("/api/v3/series", &[]).await?;
@@ -648,6 +692,7 @@ async fn import_sonarr(
             added_at: series.added.unwrap_or_else(Utc::now),
         };
         store.upsert_title(&title).await?;
+        tracker.series_ids.insert(title_id.clone());
         if let Some(lang) = series
             .original_language
             .as_ref()
@@ -669,6 +714,7 @@ async fn import_sonarr(
                     monitored: s.monitored,
                 };
                 store.upsert_season(&season).await?;
+                tracker.season_ids.insert(season.id);
                 if persisted_seasons.insert(season_num) {
                     tracker.source_seasons += 1;
                 }
@@ -695,6 +741,7 @@ async fn import_sonarr(
                     monitored: ep.monitored,
                 };
                 store.upsert_season(&season).await?;
+                tracker.season_ids.insert(season_id.clone());
                 tracker.source_seasons += 1;
             }
 
@@ -722,6 +769,7 @@ async fn import_sonarr(
                 canon_status: CanonStatus::Unknown,
             };
             store.upsert_episode(&season_id, &episode).await?;
+            tracker.episode_ids.insert(ep_id.clone());
 
             if let Some(file_id) = ep.episode_file_id
                 && file_id > 0
@@ -778,6 +826,7 @@ async fn import_sonarr(
             store
                 .upsert_media_file(&primary_target, &media_file, &[], true)
                 .await?;
+            tracker.media_file_ids.insert(media_file_id.clone());
 
             for extra_ep_id in linked_eps.iter().skip(1) {
                 store
@@ -815,6 +864,7 @@ async fn import_sonarr(
     for row in &history_rows {
         let entry = convert_servarr_history("sonarr", row);
         store.upsert_history_entry(&entry).await?;
+        tracker.history_ids.insert(entry.id);
     }
 
     let (blocklist_total, blocklist_rows): (u64, Vec<ServarrBlocklistItem>) = client
@@ -824,6 +874,7 @@ async fn import_sonarr(
     for row in &blocklist_rows {
         let entry = convert_servarr_blocklist("sonarr", row);
         store.upsert_blocklist_entry(&entry).await?;
+        tracker.blocklist_ids.insert(entry.id);
     }
 
     Ok(())
@@ -843,6 +894,7 @@ async fn import_prowlarr(
             .filter(|s| !s.trim().is_empty())
             .or_else(|| idx.implementation.clone())
             .unwrap_or_else(|| "cardigann".to_owned());
+        let sanitized_urls: Vec<String> = idx.indexer_urls.iter().map(|u| redact_url(u)).collect();
         let record = IndexerRecord {
             id: format!("prowlarr:indexer:{}", idx.id),
             name: idx.name.clone(),
@@ -854,7 +906,7 @@ async fn import_prowlarr(
                 "source_id": idx.id,
                 "protocol": idx.protocol,
                 "implementation": idx.implementation,
-                "indexer_urls": idx.indexer_urls,
+                "indexer_urls": sanitized_urls,
                 "supports_rss": idx.supports_rss,
                 "supports_search": idx.supports_search,
                 "fields": sanitize_servarr_fields(&idx.fields),
@@ -863,6 +915,7 @@ async fn import_prowlarr(
             last_error: None,
         };
         store.upsert_indexer(&record).await?;
+        tracker.indexer_ids.insert(record.id);
     }
     Ok(())
 }
@@ -906,7 +959,8 @@ async fn import_bazarr(
             continue;
         };
 
-        persist_bazarr_subtitles(store, &media_file_id, &external_subs).await?;
+        let sub_ids = persist_bazarr_subtitles(store, &media_file_id, &external_subs).await?;
+        tracker.subtitle_ids.extend(sub_ids);
     }
 
     let series_page: BazarrDataPage<BazarrSeries> = client.get_json("/api/series", &[]).await?;
@@ -953,7 +1007,8 @@ async fn import_bazarr(
                 continue;
             };
 
-            persist_bazarr_subtitles(store, &media_file_id, &external_subs).await?;
+            let sub_ids = persist_bazarr_subtitles(store, &media_file_id, &external_subs).await?;
+            tracker.subtitle_ids.extend(sub_ids);
         }
     }
 
@@ -964,6 +1019,7 @@ async fn import_bazarr(
     for row in &movie_hist_rows {
         let entry = convert_bazarr_history("movie", row);
         store.upsert_history_entry(&entry).await?;
+        tracker.history_ids.insert(entry.id);
     }
 
     let (ep_hist_total, ep_hist_rows): (u64, Vec<BazarrHistoryItem>) = client
@@ -973,6 +1029,7 @@ async fn import_bazarr(
     for row in &ep_hist_rows {
         let entry = convert_bazarr_history("episode", row);
         store.upsert_history_entry(&entry).await?;
+        tracker.history_ids.insert(entry.id);
     }
 
     Ok(())
@@ -982,8 +1039,9 @@ async fn persist_bazarr_subtitles(
     store: &Store,
     media_file_id: &str,
     subtitles: &[&BazarrSubtitle],
-) -> Result<(), ImportError> {
+) -> Result<Vec<String>, ImportError> {
     let mut used_langs = BTreeSet::new();
+    let mut persisted_ids = Vec::with_capacity(subtitles.len());
     for (idx, sub) in subtitles.iter().enumerate() {
         let path = sub.path.clone().unwrap_or_default();
         let base_code = sub
@@ -1011,7 +1069,7 @@ async fn persist_bazarr_subtitles(
 
         let sub_id = format!("bazarr:sub:{media_file_id}:{lang_key}");
         let record = SubtitleFile {
-            id: sub_id,
+            id: sub_id.clone(),
             media_file_id: media_file_id.to_owned(),
             language: lang_key,
             path,
@@ -1020,8 +1078,9 @@ async fn persist_bazarr_subtitles(
             synced: false,
         };
         store.upsert_subtitle_file(&record).await?;
+        persisted_ids.push(sub_id);
     }
-    Ok(())
+    Ok(persisted_ids)
 }
 
 async fn compile_and_store_cfs(
@@ -1074,6 +1133,7 @@ async fn compile_and_store_cfs(
                 updated_at: Utc::now(),
             };
             store.upsert_rule_pack(&record).await?;
+            tracker.rule_pack_ids.insert(pack_id.clone());
             tracker.compiled_custom_formats += raw_cfs.len() as u64;
             tracker.compiled_packs.push(CompiledCustomFormatReport {
                 app: app.to_owned(),
@@ -1105,32 +1165,58 @@ async fn build_verified_report(
     dry_run: bool,
     tracker: ImportTracker,
 ) -> Result<ImportReport, ImportError> {
-    let persisted_movies = store.count_titles(Some(MediaKind::Movie)).await?;
-    let persisted_series = store.count_titles(Some(MediaKind::Series)).await?
-        + store.count_titles(Some(MediaKind::Anime)).await?;
-    let persisted_seasons = store.count_seasons().await?;
-    let persisted_episodes = store.count_episodes().await?;
-    let persisted_media_files = store.count_media_files().await?;
-    let persisted_subtitles = store.count_subtitles().await?;
-    let persisted_indexers = store.count_indexers().await?;
-    let persisted_profiles = store.count_profiles(None).await?;
-    let persisted_rule_packs = store.count_rule_packs().await?;
-    let persisted_history = store.count_history_entries(None).await?;
-    let persisted_blocklist = store.count_blocklist_entries(None).await?;
+    let to_vec = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
+    let persisted_movies = store
+        .count_existing_ids("title", &to_vec(&tracker.movie_ids))
+        .await?;
+    let persisted_series = store
+        .count_existing_ids("title", &to_vec(&tracker.series_ids))
+        .await?;
+    let persisted_seasons = store
+        .count_existing_ids("season", &to_vec(&tracker.season_ids))
+        .await?;
+    let persisted_episodes = store
+        .count_existing_ids("episode", &to_vec(&tracker.episode_ids))
+        .await?;
+    let persisted_media_files = store
+        .count_existing_ids("media_file", &to_vec(&tracker.media_file_ids))
+        .await?;
+    let persisted_subtitles = store
+        .count_existing_ids("subtitle_file", &to_vec(&tracker.subtitle_ids))
+        .await?;
+    let persisted_indexers = store
+        .count_existing_ids("indexer", &to_vec(&tracker.indexer_ids))
+        .await?;
+    let persisted_profiles = store
+        .count_existing_ids("profile", &to_vec(&tracker.profile_ids))
+        .await?;
+    let persisted_rule_packs = store
+        .count_existing_ids("rule_pack", &to_vec(&tracker.rule_pack_ids))
+        .await?;
+    let persisted_history = store
+        .count_existing_ids("history_entry", &to_vec(&tracker.history_ids))
+        .await?;
+    let persisted_blocklist = store
+        .count_existing_ids("blocklist_entry", &to_vec(&tracker.blocklist_ids))
+        .await?;
 
     let mut discrepancies = Vec::new();
 
-    let stored_packs = store.list_rule_packs().await?;
-    if !stored_packs.is_empty() {
-        let modules: Vec<RegoModuleSource> = stored_packs
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| RegoModuleSource {
-                id: format!("pack_{}.rego", p.id),
-                content: p.rego_source.clone(),
-            })
-            .collect();
-        if let Err(err) = ScoringEngine::from_rego_modules(modules) {
+    if !tracker.rule_pack_ids.is_empty() {
+        let mut modules = Vec::new();
+        for pack_id in &tracker.rule_pack_ids {
+            if let Some(pack) = store.get_rule_pack(pack_id).await?
+                && pack.enabled
+            {
+                modules.push(RegoModuleSource {
+                    id: format!("pack_{}.rego", pack.id),
+                    content: pack.rego_source,
+                });
+            }
+        }
+        if !modules.is_empty()
+            && let Err(err) = ScoringEngine::from_rego_modules(modules)
+        {
             discrepancies.push(format!(
                 "persisted Rego rule packs failed ScoringEngine validation: {err}"
             ));
@@ -1335,6 +1421,33 @@ fn is_secret_field(name: &str, privacy: Option<&str>) -> bool {
         || lowered.contains("token")
 }
 
+fn sanitize_json_value(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::String(s) => {
+            if s.starts_with("http://") || s.starts_with("https://") {
+                JsonValue::String(redact_url(s))
+            } else {
+                JsonValue::String(redact_inline_urls(s))
+            }
+        }
+        JsonValue::Array(items) => {
+            JsonValue::Array(items.iter().map(sanitize_json_value).collect())
+        }
+        JsonValue::Object(map) => {
+            let mut sanitized = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if is_secret_field(k, None) {
+                    sanitized.insert(k.clone(), JsonValue::String("[REDACTED]".to_owned()));
+                } else {
+                    sanitized.insert(k.clone(), sanitize_json_value(v));
+                }
+            }
+            JsonValue::Object(sanitized)
+        }
+        other => other.clone(),
+    }
+}
+
 fn sanitize_servarr_fields(fields: &[ServarrField]) -> BTreeMap<String, JsonValue> {
     let mut out = BTreeMap::new();
     for field in fields {
@@ -1344,13 +1457,7 @@ fn sanitize_servarr_fields(fields: &[ServarrField]) -> BTreeMap<String, JsonValu
                 JsonValue::String("[REDACTED]".to_owned()),
             );
         } else if let Some(value) = &field.value {
-            if let Some(s) = value.as_str()
-                && (s.starts_with("http://") || s.starts_with("https://"))
-            {
-                out.insert(field.name.clone(), JsonValue::String(redact_url(s)));
-            } else {
-                out.insert(field.name.clone(), value.clone());
-            }
+            out.insert(field.name.clone(), sanitize_json_value(value));
         }
     }
     out

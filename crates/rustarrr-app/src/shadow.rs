@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -6,8 +6,8 @@ use rustarrr_domain::{
     Episode, EpisodeMetadata, IndexerRelease, MediaKind, PolicyDecision, RuleScore, Title,
     TitleMetadata,
 };
-use rustarrr_indexers::IndexerManager;
-use rustarrr_meta::evaluate_aired_guard;
+use rustarrr_indexers::{IndexerManager, IndexerOutcome};
+use rustarrr_meta::{evaluate_aired_guard, redact_url};
 use rustarrr_parse::parse_release;
 use rustarrr_policy::{
     AppDialect, QualityProfile, QualityProfileItem, RegoModuleSource, ReleaseEvaluationInput,
@@ -20,8 +20,11 @@ use rustarrr_store::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
+use url::Url;
 
-use crate::importer::{AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex};
+use crate::importer::{
+    AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex, redact_inline_urls,
+};
 
 #[derive(Debug, Error)]
 pub enum ShadowError {
@@ -110,6 +113,12 @@ pub struct LegacyDecision {
     pub episode_id: Option<String>,
     pub custom_format_score: Option<i32>,
     pub occurred_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub event_id: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub indexer_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -143,10 +152,18 @@ impl Default for ShadowCycleConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateSource {
+    Feed,
+    HistoryReplay,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShadowEvaluationItem {
     pub app: String,
+    pub source: CandidateSource,
     pub release_id: Option<String>,
     pub release_title: String,
     pub target_kind: String,
@@ -176,9 +193,29 @@ pub struct ShadowDiffReport {
     pub total_evaluated: u64,
     pub total_matches: u64,
     pub total_divergences: u64,
+    pub total_feed_evaluated: u64,
+    pub total_history_replay_evaluated: u64,
+    pub total_feed_indexers_ok: u64,
+    pub total_feed_indexers_failed: u64,
+    pub feed_errors: Vec<String>,
     pub by_kind: BTreeMap<String, u64>,
     pub runs: Vec<ShadowRunRecord>,
     pub divergences: Vec<ShadowDivergenceRecord>,
+}
+
+struct EvaluationCandidate {
+    source: CandidateSource,
+    release: IndexerRelease,
+    legacy: Option<LegacyDecision>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct PerAppStats {
+    evaluated: u64,
+    matches: u64,
+    divergences: u64,
+    feed_evaluated: u64,
+    history_replay_evaluated: u64,
 }
 
 pub async fn run_shadow_cycle(
@@ -197,8 +234,28 @@ pub async fn run_shadow_cycle(
     });
 
     let mut feed_releases = config.feed_releases.clone();
+    let mut feed_indexers_ok = 0u64;
+    let mut feed_indexers_failed = 0u64;
+    let mut feed_errors = Vec::new();
+
     if let Some(manager) = indexer_manager {
         let report = manager.sync_feed().await;
+        for outcome in &report.outcomes {
+            match outcome {
+                IndexerOutcome::Succeeded { .. } => {
+                    feed_indexers_ok += 1;
+                }
+                IndexerOutcome::Failed {
+                    indexer_id, cause, ..
+                }
+                | IndexerOutcome::BackedOff {
+                    indexer_id, cause, ..
+                } => {
+                    feed_indexers_failed += 1;
+                    feed_errors.push(format!("{indexer_id}: {}", redact_inline_urls(cause)));
+                }
+            }
+        }
         feed_releases.extend(report.releases);
     }
 
@@ -254,57 +311,139 @@ pub async fn run_shadow_cycle(
     let radarr_engine = build_scoring_engine(AppDialect::Radarr, &rule_packs)?;
     let sonarr_engine = build_scoring_engine(AppDialect::Sonarr, &rule_packs)?;
 
-    let mut legacy_by_key: HashMap<String, LegacyDecision> = HashMap::new();
-    for dec in &legacy_decisions {
-        let key = normalize_release_key(&dec.release_title);
-        let replace = legacy_by_key.get(&key).is_none_or(|existing| {
-            existing.action != LegacyAction::Grabbed && dec.action == LegacyAction::Grabbed
-        });
-        if replace {
-            legacy_by_key.insert(key, dec.clone());
-        }
+    let mut legacy_indices_by_title: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, dec) in legacy_decisions.iter().enumerate() {
+        legacy_indices_by_title
+            .entry(normalize_release_key(&dec.release_title))
+            .or_default()
+            .push(idx);
     }
 
-    let mut candidates: Vec<IndexerRelease> = Vec::new();
-    let mut seen_keys = HashMap::new();
+    let mut unique_feed_releases = Vec::new();
+    let mut seen_feed_keys = HashSet::new();
     for release in feed_releases {
-        let key = normalize_release_key(&release.title);
-        if seen_keys.insert(key, ()).is_none() {
-            candidates.push(release);
+        let dedup_key = (
+            release.indexer_id.clone(),
+            release.guid.clone(),
+            release.size_bytes,
+            normalize_release_key(&release.title),
+        );
+        if seen_feed_keys.insert(dedup_key) {
+            unique_feed_releases.push(release);
         }
     }
 
-    for dec in &legacy_decisions {
-        if dec.action != LegacyAction::Grabbed {
+    let mut consumed_legacy = HashSet::new();
+    let mut candidates: Vec<EvaluationCandidate> = Vec::new();
+
+    for release in unique_feed_releases {
+        let title_key = normalize_release_key(&release.title);
+        let matching_indices: Vec<usize> = legacy_indices_by_title
+            .get(&title_key)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        !consumed_legacy.contains(&i)
+                            && legacy_matches_release(&legacy_decisions[i], &release)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if matching_indices.is_empty() {
+            candidates.push(EvaluationCandidate {
+                source: CandidateSource::Feed,
+                release,
+                legacy: None,
+            });
+        } else {
+            let mut distinct_targets = HashSet::new();
+            let mut paired_any = false;
+            for leg_idx in matching_indices {
+                let dec = &legacy_decisions[leg_idx];
+                let target_sig = (
+                    dec.app.clone(),
+                    dec.title_id.clone(),
+                    dec.episode_id.clone(),
+                    dec.event_id.clone(),
+                );
+                if distinct_targets.insert(target_sig) {
+                    consumed_legacy.insert(leg_idx);
+                    candidates.push(EvaluationCandidate {
+                        source: CandidateSource::Feed,
+                        release: release.clone(),
+                        legacy: Some(dec.clone()),
+                    });
+                    paired_any = true;
+                }
+            }
+            if !paired_any {
+                candidates.push(EvaluationCandidate {
+                    source: CandidateSource::Feed,
+                    release,
+                    legacy: None,
+                });
+            }
+        }
+    }
+
+    let mut seen_replay_keys = HashSet::new();
+    for (leg_idx, dec) in legacy_decisions.iter().enumerate() {
+        if dec.action != LegacyAction::Grabbed || consumed_legacy.contains(&leg_idx) {
             continue;
         }
-        let key = normalize_release_key(&dec.release_title);
-        if seen_keys.insert(key.clone(), ()).is_none() {
-            candidates.push(IndexerRelease {
-                guid: format!("legacy:{}:{}", dec.app, fnv1a_64_hex(&dec.release_title)),
-                indexer_id: format!("legacy-{}", dec.app),
+        let replay_key = (
+            dec.app.clone(),
+            dec.title_id.clone(),
+            dec.episode_id.clone(),
+            dec.event_id.clone(),
+            dec.size_bytes,
+            dec.indexer_id.clone(),
+            normalize_release_key(&dec.release_title),
+        );
+        if !seen_replay_keys.insert(replay_key) {
+            continue;
+        }
+        let guid_seed = format!(
+            "{}|{:?}|{:?}|{:?}|{}",
+            dec.app, dec.title_id, dec.episode_id, dec.event_id, dec.release_title
+        );
+        candidates.push(EvaluationCandidate {
+            source: CandidateSource::HistoryReplay,
+            release: IndexerRelease {
+                guid: format!("legacy:{}:{}", dec.app, fnv1a_64_hex(&guid_seed)),
+                indexer_id: dec
+                    .indexer_id
+                    .clone()
+                    .unwrap_or_else(|| format!("legacy-{}", dec.app)),
                 title: dec.release_title.clone(),
                 download_url: None,
                 magnet_uri: None,
                 info_hash: None,
-                size_bytes: None,
+                size_bytes: dec.size_bytes,
                 seeders: None,
                 leechers: None,
                 published_at: dec.occurred_at,
                 categories: Vec::new(),
-            });
-        }
+            },
+            legacy: Some(dec.clone()),
+        });
     }
 
     let mut evaluations = Vec::new();
     let mut pending_divergences = Vec::new();
     let mut matches_count = 0u64;
     let mut divergences_count = 0u64;
+    let mut feed_candidates_evaluated = 0u64;
+    let mut history_replay_candidates_evaluated = 0u64;
     let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_app: BTreeMap<String, PerAppStats> = BTreeMap::new();
 
-    for (idx, release) in candidates.iter().enumerate() {
-        let key = normalize_release_key(&release.title);
-        let legacy = legacy_by_key.get(&key);
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let release = &candidate.release;
+        let legacy = candidate.legacy.as_ref();
 
         let matched_title = legacy
             .and_then(|d| d.title_id.as_deref())
@@ -394,15 +533,23 @@ pub async fn run_shadow_cycle(
             rejections: combined_rejections,
         };
 
+        let sanitized_release = sanitize_release_for_storage(release);
+        let rel_hash_input = format!(
+            "{}|{}|{:?}|{}",
+            sanitized_release.indexer_id,
+            sanitized_release.guid,
+            sanitized_release.size_bytes,
+            sanitized_release.title
+        );
         let release_id = format!(
             "shadow_rel:{}:{}",
-            release.indexer_id,
-            fnv1a_64_hex(&release.guid)
+            sanitized_release.indexer_id,
+            fnv1a_64_hex(&rel_hash_input)
         );
         store
             .record_release_evaluation(
                 &release_id,
-                release,
+                &sanitized_release,
                 Some(&parsed),
                 &target,
                 &final_decision,
@@ -421,15 +568,36 @@ pub async fn run_shadow_cycle(
             legacy_cf_score,
         );
 
+        let app_stats = by_app.entry(app_name.clone()).or_default();
+        app_stats.evaluated += 1;
+        match candidate.source {
+            CandidateSource::Feed => {
+                feed_candidates_evaluated += 1;
+                app_stats.feed_evaluated += 1;
+            }
+            CandidateSource::HistoryReplay => {
+                history_replay_candidates_evaluated += 1;
+                app_stats.history_replay_evaluated += 1;
+            }
+        }
+
         *by_kind
             .entry(divergence_kind.as_str().to_owned())
             .or_insert(0) += 1;
 
         if divergence_kind == DivergenceKind::Match {
             matches_count += 1;
+            app_stats.matches += 1;
         } else {
             divergences_count += 1;
-            let div_id = format!("{run_id}:div:{idx}:{}", fnv1a_64_hex(&release.title));
+            app_stats.divergences += 1;
+            let div_seed = format!(
+                "{idx}|{release_id}|{target_kind}|{:?}|{:?}|{}",
+                target_id,
+                legacy.and_then(|d| d.event_id.as_deref()),
+                release.title
+            );
+            let div_id = format!("{run_id}:div:{idx}:{}", fnv1a_64_hex(&div_seed));
             pending_divergences.push(ShadowDivergenceRecord {
                 id: div_id,
                 run_id: run_id.clone(),
@@ -454,6 +622,7 @@ pub async fn run_shadow_cycle(
 
         evaluations.push(ShadowEvaluationItem {
             app: app_name,
+            source: candidate.source,
             release_id: Some(release_id),
             release_title: release.title.clone(),
             target_kind,
@@ -476,17 +645,20 @@ pub async fn run_shadow_cycle(
         candidates_evaluated: evaluations.len() as u64,
         matches: matches_count,
         divergences: divergences_count,
+        feed_indexers_ok,
+        feed_indexers_failed,
+        feed_errors,
+        feed_candidates_evaluated,
+        history_replay_candidates_evaluated,
         summary: json!({
             "grabs_issued": 0,
             "by_kind": by_kind,
+            "by_app": by_app,
         }),
     };
-    let persisted_run = store.record_shadow_run(&run_record).await?;
-
-    let mut persisted_divergences = Vec::with_capacity(pending_divergences.len());
-    for div in &pending_divergences {
-        persisted_divergences.push(store.record_shadow_divergence(div).await?);
-    }
+    let (persisted_run, persisted_divergences) = store
+        .record_shadow_run_atomic(&run_record, &pending_divergences)
+        .await?;
 
     Ok(ShadowCycleResult {
         run: persisted_run,
@@ -504,38 +676,141 @@ pub async fn build_shadow_diff_report(
     limit: Option<usize>,
 ) -> Result<ShadowDiffReport, ShadowError> {
     let all_runs = store.list_shadow_runs(None).await?;
-    let runs: Vec<ShadowRunRecord> = all_runs
-        .into_iter()
-        .filter(|r| {
-            run_id.is_none_or(|id| r.id == id) && app.is_none_or(|a| r.app == a || r.app == "all")
-        })
-        .collect();
-
-    let divergences = store.list_shadow_divergences(run_id, app, limit).await?;
+    let mut matching_runs = Vec::new();
 
     let mut total_evaluated = 0u64;
     let mut total_matches = 0u64;
-    let mut total_divergences = 0u64;
-    for run in &runs {
-        total_evaluated += run.candidates_evaluated;
-        total_matches += run.matches;
-        total_divergences += run.divergences;
+    let mut total_divergences_from_runs = 0u64;
+    let mut total_feed_evaluated = 0u64;
+    let mut total_history_replay_evaluated = 0u64;
+    let mut total_feed_indexers_ok = 0u64;
+    let mut total_feed_indexers_failed = 0u64;
+    let mut feed_errors = Vec::new();
+
+    for run in all_runs {
+        if let Some(target_run_id) = run_id
+            && run.id != target_run_id
+        {
+            continue;
+        }
+        match app {
+            None => {
+                total_evaluated += run.candidates_evaluated;
+                total_matches += run.matches;
+                total_divergences_from_runs += run.divergences;
+                total_feed_evaluated += run.feed_candidates_evaluated;
+                total_history_replay_evaluated += run.history_replay_candidates_evaluated;
+                total_feed_indexers_ok += run.feed_indexers_ok;
+                total_feed_indexers_failed += run.feed_indexers_failed;
+                feed_errors.extend(run.feed_errors.iter().cloned());
+                matching_runs.push(run);
+            }
+            Some(app_filter) if run.app == app_filter => {
+                total_evaluated += run.candidates_evaluated;
+                total_matches += run.matches;
+                total_divergences_from_runs += run.divergences;
+                total_feed_evaluated += run.feed_candidates_evaluated;
+                total_history_replay_evaluated += run.history_replay_candidates_evaluated;
+                total_feed_indexers_ok += run.feed_indexers_ok;
+                total_feed_indexers_failed += run.feed_indexers_failed;
+                feed_errors.extend(run.feed_errors.iter().cloned());
+                matching_runs.push(run);
+            }
+            Some(app_filter) if run.app == "all" => {
+                if let Some(app_stats) = run
+                    .summary
+                    .get("by_app")
+                    .and_then(|m| m.get(app_filter))
+                    .and_then(|v| serde_json::from_value::<PerAppStats>(v.clone()).ok())
+                {
+                    total_evaluated += app_stats.evaluated;
+                    total_matches += app_stats.matches;
+                    total_divergences_from_runs += app_stats.divergences;
+                    total_feed_evaluated += app_stats.feed_evaluated;
+                    total_history_replay_evaluated += app_stats.history_replay_evaluated;
+                    total_feed_indexers_ok += run.feed_indexers_ok;
+                    total_feed_indexers_failed += run.feed_indexers_failed;
+                    feed_errors.extend(run.feed_errors.iter().cloned());
+                    matching_runs.push(run);
+                }
+            }
+            Some(_) => {}
+        }
     }
 
+    let mut full_divergences = store.list_shadow_divergences(run_id, app, None).await?;
     let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
-    for div in &divergences {
+    for div in &full_divergences {
         *by_kind.entry(div.divergence_kind.clone()).or_insert(0) += 1;
     }
 
+    let total_divergences = if matching_runs.is_empty() {
+        full_divergences.len() as u64
+    } else {
+        total_divergences_from_runs
+    };
+
+    if let Some(lim) = limit {
+        full_divergences.truncate(lim);
+    }
+
     Ok(ShadowDiffReport {
-        total_runs: runs.len() as u64,
+        total_runs: matching_runs.len() as u64,
         total_evaluated,
         total_matches,
         total_divergences,
+        total_feed_evaluated,
+        total_history_replay_evaluated,
+        total_feed_indexers_ok,
+        total_feed_indexers_failed,
+        feed_errors,
         by_kind,
-        runs,
-        divergences,
+        runs: matching_runs,
+        divergences: full_divergences,
     })
+}
+
+fn legacy_matches_release(decision: &LegacyDecision, release: &IndexerRelease) -> bool {
+    if let Some(ref dec_indexer) = decision.indexer_id
+        && !dec_indexer.eq_ignore_ascii_case(&release.indexer_id)
+    {
+        return false;
+    }
+    if let (Some(dec_size), Some(rel_size)) = (decision.size_bytes, release.size_bytes)
+        && dec_size != rel_size
+    {
+        return false;
+    }
+    true
+}
+
+fn sanitize_release_for_storage(release: &IndexerRelease) -> IndexerRelease {
+    let mut clean = release.clone();
+    clean.download_url = release.download_url.as_deref().map(redact_url);
+    clean.magnet_uri = release.magnet_uri.as_deref().map(sanitize_magnet_uri);
+    clean
+}
+
+fn sanitize_magnet_uri(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw) else {
+        return redact_inline_urls(raw);
+    };
+    if parsed.scheme() != "magnet" {
+        return redact_url(raw);
+    }
+    let mut rebuilt = Url::parse("magnet:?").expect("static magnet base");
+    {
+        let mut pairs = rebuilt.query_pairs_mut();
+        pairs.clear();
+        for (k, v) in parsed.query_pairs() {
+            if k.eq_ignore_ascii_case("tr") {
+                pairs.append_pair(&k, &redact_url(&v));
+            } else {
+                pairs.append_pair(&k, &v);
+            }
+        }
+    }
+    rebuilt.to_string()
 }
 
 fn classify_divergence(
@@ -591,6 +866,9 @@ fn history_to_legacy_decisions(entries: &[HistoryEntryRecord]) -> Vec<LegacyDeci
                 episode_id: entry.episode_id.clone(),
                 custom_format_score: entry.custom_format_score,
                 occurred_at: Some(entry.occurred_at),
+                event_id: Some(entry.source_id.clone()),
+                size_bytes: None,
+                indexer_id: None,
             })
         })
         .collect()

@@ -2,17 +2,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use acid_cat_core::{Outcome, Session};
+use acid_cat_core::{Kind, Outcome, Session};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
+use chrono::Utc;
+use rustarrr_app::schema::MigrateImportInput;
 use rustarrr_app::surfaces::TARGET_API;
-use rustarrr_app::{AppContext, AppEndpointConfig, ImportConfig, build_app, run_import};
-use rustarrr_domain::MediaKind;
-use rustarrr_store::Store;
+use rustarrr_app::{
+    AppContext, AppEndpointConfig, ImportConfig, build_app, run_dry_run_import, run_import,
+};
+use rustarrr_domain::{ExternalIds, MediaKind, Title};
+use rustarrr_store::{HistoryEntryRecord, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -66,7 +70,7 @@ fn paginate_v3(records: &[Value], params: &HashMap<String, String>) -> Value {
     })
 }
 
-fn paginate_bazarr(rows: &[Value], params: &HashMap<String, String>) -> Value {
+fn paginate_bazarr_no_total(rows: &[Value], params: &HashMap<String, String>) -> Value {
     let start: usize = params
         .get("start")
         .and_then(|s| s.parse().ok())
@@ -77,7 +81,6 @@ fn paginate_bazarr(rows: &[Value], params: &HashMap<String, String>) -> Value {
         .unwrap_or(50);
     let slice: Vec<Value> = rows.iter().skip(start).take(length).cloned().collect();
     json!({
-        "total": rows.len(),
         "data": slice,
     })
 }
@@ -256,7 +259,8 @@ fn radarr_router(auth: MockAuth) -> Router {
                         "supportsSearch": true,
                         "fields": [
                             { "name": "baseUrl", "value": "https://user:pw@indexer.invalid/1?apikey=leaked" },
-                            { "name": "apiKey", "value": "indexer-secret-value", "privacy": "apiKey" }
+                            { "name": "apiKey", "value": "indexer-secret-value", "privacy": "apiKey" },
+                            { "name": "nestedConfig", "value": { "callbackUrl": "https://nested:secret@hook.invalid/cb?token=nestedtok", "passkey": "nested-passkey-99" } }
                         ]
                     }
                 ])))
@@ -550,7 +554,7 @@ fn prowlarr_router(auth: MockAuth) -> Router {
                         "protocol": "torrent",
                         "priority": 25,
                         "enable": true,
-                        "indexerUrls": ["https://nyaa.si/"],
+                        "indexerUrls": ["https://u:pw@nyaa.invalid/?passkey=prowlarrpasskey"],
                         "supportsRss": true,
                         "supportsSearch": true,
                         "fields": [
@@ -594,7 +598,7 @@ fn bazarr_router(auth: MockAuth) -> Router {
         })
         .collect();
 
-    let ep_history: Vec<Value> = (1..=3)
+    let ep_history: Vec<Value> = (1..=5)
         .map(|i| {
             json!({
                 "sonarrSeriesId": 201,
@@ -684,7 +688,20 @@ fn bazarr_router(auth: MockAuth) -> Router {
                     let mh_ref = mh_ref.clone();
                     async move {
                         verify_key(&headers, &auth.expected_key)?;
-                        Ok::<_, StatusCode>(Json(paginate_bazarr(&mh_ref, &params)))
+                        let start: usize = params
+                            .get("start")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        let length: usize = params
+                            .get("length")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(50);
+                        let slice: Vec<Value> =
+                            mh_ref.iter().skip(start).take(length).cloned().collect();
+                        Ok::<_, StatusCode>(Json(json!({
+                            "total": mh_ref.len(),
+                            "data": slice,
+                        })))
                     }
                 }
             }),
@@ -699,7 +716,7 @@ fn bazarr_router(auth: MockAuth) -> Router {
                     let eh_ref = eh_ref.clone();
                     async move {
                         verify_key(&headers, &auth.expected_key)?;
-                        Ok::<_, StatusCode>(Json(paginate_bazarr(&eh_ref, &params)))
+                        Ok::<_, StatusCode>(Json(paginate_bazarr_no_total(&eh_ref, &params)))
                     }
                 }
             }),
@@ -766,7 +783,7 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     assert_eq!(dry_report.profiles.persisted, 2);
     assert_eq!(dry_report.custom_formats.persisted, 3);
     assert_eq!(dry_report.rule_packs.persisted, 2);
-    assert_eq!(dry_report.history_entries.persisted, 15);
+    assert_eq!(dry_report.history_entries.persisted, 17);
     assert_eq!(dry_report.blocklist_entries.persisted, 6);
     assert_eq!(dry_report.compiled_packs.len(), 2);
     assert!(dry_report.compiled_packs.iter().all(|p| p.compiled_ok));
@@ -781,6 +798,42 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
         0
     );
 
+    store
+        .upsert_title(&Title {
+            id: "manual:preexisting:1".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Preexisting Unrelated Film".to_owned(),
+            sort_name: "preexisting unrelated film".to_owned(),
+            year: Some(2020),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed preexisting unrelated title");
+    store
+        .upsert_history_entry(&HistoryEntryRecord {
+            id: "manual:history:1".to_owned(),
+            source_app: "manual".to_owned(),
+            source_id: "1".to_owned(),
+            event_type: "manual".to_owned(),
+            title_id: None,
+            episode_id: None,
+            source_title: Some("Preexisting".to_owned()),
+            quality: None,
+            languages: Vec::new(),
+            custom_format_score: None,
+            download_id: None,
+            occurred_at: Utc::now(),
+            payload: json!({}),
+        })
+        .await
+        .expect("seed preexisting unrelated history");
+
     let mut live_config = base_config.clone();
     live_config.dry_run = false;
     let first_report = run_import(&store, &live_config)
@@ -789,15 +842,17 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     assert!(!first_report.dry_run);
     assert!(
         first_report.zero_loss,
-        "discrepancies: {:?}",
+        "exact per-source ID verification must ignore unrelated preexisting rows: {:?}",
         first_report.discrepancies
     );
+    assert_eq!(first_report.movies.persisted, 2);
+    assert_eq!(first_report.history_entries.persisted, 17);
     assert_eq!(
         store
             .count_titles(Some(MediaKind::Movie))
             .await
             .expect("movies"),
-        2
+        3
     );
     assert_eq!(
         store
@@ -814,7 +869,7 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     assert_eq!(store.count_rule_packs().await.expect("packs"), 2);
     assert_eq!(
         store.count_history_entries(None).await.expect("history"),
-        15
+        18
     );
     assert_eq!(
         store
@@ -828,7 +883,11 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     let serialized_indexers = serde_json::to_string(&stored_indexers).expect("serialize");
     assert!(!serialized_indexers.contains("indexer-secret-value"));
     assert!(!serialized_indexers.contains("prowlarr-secret-pass"));
+    assert!(!serialized_indexers.contains("prowlarrpasskey"));
+    assert!(!serialized_indexers.contains("nested-passkey-99"));
+    assert!(!serialized_indexers.contains("nestedtok"));
     assert!(!serialized_indexers.contains("user:pw@"));
+    assert!(!serialized_indexers.contains("u:pw@"));
     assert!(!serialized_indexers.contains("apikey=leaked"));
 
     store.shutdown().await.expect("shutdown store");
@@ -846,10 +905,10 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
         "re-import must be idempotent without double-counting: {:?}",
         second_report.discrepancies
     );
-    assert_eq!(reopened.count_titles(None).await.expect("titles"), 3);
+    assert_eq!(reopened.count_titles(None).await.expect("titles"), 4);
     assert_eq!(
         reopened.count_history_entries(None).await.expect("history"),
-        15
+        18
     );
     assert_eq!(
         reopened
@@ -871,7 +930,7 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     let outcome = session
         .invoke(
             "migrate.import",
-            json!({ "dryRun": true, "pageSize": 2 }),
+            json!({ "dryRun": true, "pageSize": 2, "radarrUrl": format!("{radarr_url}/") }),
             &cancel,
         )
         .await;
@@ -879,12 +938,100 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
         Outcome::Value(val) => {
             assert_eq!(val["dryRun"], json!(true));
             assert_eq!(val["zeroLoss"], json!(true));
-            assert_eq!(val["historyEntries"]["persisted"], json!(15));
+            assert_eq!(val["historyEntries"]["persisted"], json!(17));
             assert_eq!(val["subtitles"]["persisted"], json!(5));
         }
         other => panic!("expected Outcome::Value from migrate.import, got {other:?}"),
     }
+
+    let attacker_hits = Arc::new(AtomicUsize::new(0));
+    let (attacker_url, h_attacker) = spawn_router(Router::new().fallback({
+        let hits = attacker_hits.clone();
+        move || {
+            let hits = hits.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }
+        }
+    }))
+    .await;
+
+    let untrusted_override = session
+        .invoke(
+            "migrate.import",
+            json!({ "dryRun": true, "radarrUrl": attacker_url }),
+            &cancel,
+        )
+        .await;
+    assert!(
+        matches!(untrusted_override, Outcome::CallFailure(ref cf) if cf.kind == Kind::InvalidInput),
+        "untrusted origin override must fail with InvalidInput, got {untrusted_override:?}"
+    );
+    assert_eq!(
+        attacker_hits.load(Ordering::SeqCst),
+        0,
+        "configured API key must never be sent to untrusted caller-supplied URL"
+    );
+
+    let unconfigured_ctx = Arc::new(AppContext::new().with_store(reopened.clone()));
+    let unconfigured_session = Session::open(&app, TARGET_API, unconfigured_ctx);
+    let unconfigured_override = unconfigured_session
+        .invoke(
+            "migrate.import",
+            json!({ "dryRun": true, "radarrUrl": attacker_url }),
+            &cancel,
+        )
+        .await;
+    assert!(
+        matches!(unconfigured_override, Outcome::CallFailure(ref cf) if cf.kind == Kind::InvalidInput),
+        "caller-supplied URL without trusted endpoint must fail with InvalidInput, got {unconfigured_override:?}"
+    );
+    assert_eq!(attacker_hits.load(Ordering::SeqCst), 0);
+    unconfigured_session.close();
     session.close();
+
+    let (redirect_url, h_redir) = spawn_router(Router::new().fallback({
+        let target = format!("{attacker_url}/steal");
+        move || {
+            let target = target.clone();
+            async move { (StatusCode::FOUND, [(header::LOCATION, target)]).into_response() }
+        }
+    }))
+    .await;
+    let redirect_err = run_dry_run_import(&ImportConfig {
+        radarr: Some(AppEndpointConfig::new(&redirect_url, "do-not-exfiltrate")),
+        dry_run: true,
+        ..ImportConfig::default()
+    })
+    .await
+    .expect_err("302 redirect must be rejected without following");
+    assert!(
+        redirect_err.to_string().contains("HTTP 302"),
+        "expected HTTP 302 error, got: {redirect_err}"
+    );
+    assert_eq!(
+        attacker_hits.load(Ordering::SeqCst),
+        0,
+        "cross-origin redirect must never forward X-Api-Key"
+    );
+
+    let input_debug = format!(
+        "{:?}",
+        MigrateImportInput {
+            radarr_url: Some(
+                "https://alice:pw123@radarr.invalid/api?apikey=inputsecret".to_owned()
+            ),
+            sonarr_url: None,
+            prowlarr_url: None,
+            bazarr_url: None,
+            dry_run: Some(true),
+            page_size: None,
+        }
+    );
+    assert!(!input_debug.contains("pw123"));
+    assert!(!input_debug.contains("inputsecret"));
+    assert!(!input_debug.contains("alice"));
 
     assert_eq!(write_hits.load(Ordering::SeqCst), 0);
 
@@ -931,7 +1078,7 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
         "leaked url password: {err_msg}"
     );
 
-    for handle in [h1, h2, h3, h4, h_err] {
+    for handle in [h1, h2, h3, h4, h_attacker, h_redir, h_err] {
         handle.abort();
     }
 }

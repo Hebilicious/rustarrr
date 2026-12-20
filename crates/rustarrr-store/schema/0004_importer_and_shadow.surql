@@ -37,6 +37,12 @@ DEFINE FIELD IF NOT EXISTS completed_at ON TABLE shadow_run TYPE datetime;
 DEFINE FIELD IF NOT EXISTS candidates_evaluated ON TABLE shadow_run TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS matches ON TABLE shadow_run TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS divergences ON TABLE shadow_run TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS feed_indexers_ok ON TABLE shadow_run TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS feed_indexers_failed ON TABLE shadow_run TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS feed_errors ON TABLE shadow_run TYPE array<string> DEFAULT [];
+DEFINE FIELD IF NOT EXISTS feed_errors.* ON TABLE shadow_run TYPE string;
+DEFINE FIELD IF NOT EXISTS feed_candidates_evaluated ON TABLE shadow_run TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS history_replay_candidates_evaluated ON TABLE shadow_run TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS summary ON TABLE shadow_run TYPE object FLEXIBLE DEFAULT {};
 DEFINE INDEX IF NOT EXISTS idx_shadow_run_app_started ON TABLE shadow_run FIELDS app, started_at;
 
