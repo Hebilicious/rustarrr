@@ -633,12 +633,6 @@ fn extract_from_mp4(
 
     let mut durations = Vec::with_capacity(table.sample_sizes.len());
     for (count, dur) in &table.sample_durations {
-        if durations.len().saturating_add(*count as usize) > MAX_MP4_SAMPLES {
-            return Err(SubtitleError::EmbeddedExtraction(format!(
-                "MP4 subtitle track {} exceeds maximum sample limit ({MAX_MP4_SAMPLES})",
-                table.info.track_number
-            )));
-        }
         durations.extend(std::iter::repeat_n(*dur, *count as usize));
     }
 

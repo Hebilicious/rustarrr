@@ -156,13 +156,6 @@ async fn handle_llm_chat(
 
     let reply_json = match guard.response_mode.as_str() {
         "dropped_line" => json!([{"index": 1, "text": "กัปตัน ตรวจพบยานอวกาศที่กำลังเข้ามาใกล้แล้ว"}]),
-        "wrong_script" => {
-            let lines: Vec<Value> = input_lines
-                .iter()
-                .map(|l| json!({"index": l["index"], "text": "Still English instead of Thai language text"}))
-                .collect();
-            json!(lines)
-        }
         _ => {
             let thai_translations = [
                 "กัปตัน เซ็นเซอร์วงโคจรตรวจพบยานที่กำลังเข้ามา",
@@ -830,16 +823,31 @@ async fn pipeline_guards_syncs_translates_and_emits_library_ready_only_when_all_
     assert!(matches!(escape_err, SubtitleError::PathContainment { .. }));
 }
 
-struct DeleteMediaOnDownloadProvider {
-    store: Store,
-    media_file_id: String,
+fn pgs_only_mkv() -> Vec<u8> {
+    build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
+        track_number: 1,
+        codec_id: "S_HDMV/PGS",
+        language: "eng",
+        name: Some("PGS only"),
+        forced: false,
+        default: false,
+        commentary: false,
+        zlib_compress: false,
+        blocks: vec![(1_000, 1_000, vec![0x50, 0x47, 0x00, 0x01])],
+    }])
+}
+
+struct StubProvider {
+    id: &'static str,
+    barrier: Option<Arc<Barrier>>,
+    delete_from_store: Option<(Store, String)>,
     payload: Vec<u8>,
 }
 
 #[async_trait]
-impl SubtitleProvider for DeleteMediaOnDownloadProvider {
+impl SubtitleProvider for StubProvider {
     fn id(&self) -> &str {
-        "sabotage-provider"
+        self.id
     }
 
     async fn search(
@@ -848,9 +856,9 @@ impl SubtitleProvider for DeleteMediaOnDownloadProvider {
     ) -> Result<Vec<SubtitleCandidate>, ExtensionError> {
         Ok(vec![SubtitleCandidate {
             id: "1".to_owned(),
-            provider: self.id().to_owned(),
+            provider: self.id.to_owned(),
             language: "en".to_owned(),
-            release_name: Some("Replacement.1080p".to_owned()),
+            release_name: Some("Stub.1080p".to_owned()),
             hearing_impaired: false,
             hash_matched: true,
             score: 100,
@@ -858,18 +866,23 @@ impl SubtitleProvider for DeleteMediaOnDownloadProvider {
     }
 
     async fn download(&self, _candidate_id: &str) -> Result<Vec<u8>, ExtensionError> {
-        self.store
-            .delete_records_atomic(
-                &[RecordRef {
-                    table: "media_file".to_owned(),
-                    id: self.media_file_id.clone(),
-                }],
-                None,
-            )
-            .await
-            .map_err(|err| ExtensionError::Unavailable {
-                message: err.to_string(),
-            })?;
+        if let Some((ref store, ref media_file_id)) = self.delete_from_store {
+            store
+                .delete_records_atomic(
+                    &[RecordRef {
+                        table: "media_file".to_owned(),
+                        id: media_file_id.clone(),
+                    }],
+                    None,
+                )
+                .await
+                .map_err(|err| ExtensionError::Unavailable {
+                    message: err.to_string(),
+                })?;
+        }
+        if let Some(ref barrier) = self.barrier {
+            barrier.wait().await;
+        }
         Ok(self.payload.clone())
     }
 }
@@ -883,17 +896,7 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
     std::fs::create_dir_all(&movie_dir).expect("create movie dir");
 
     let mkv_path = movie_dir.join("Rollback Film (2025).mkv");
-    let empty_mkv = build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
-        track_number: 1,
-        codec_id: "S_HDMV/PGS",
-        language: "eng",
-        name: Some("PGS only"),
-        forced: false,
-        default: false,
-        commentary: false,
-        zlib_compress: false,
-        blocks: vec![(1_000, 1_000, vec![0x50, 0x47, 0x00, 0x01])],
-    }]);
+    let empty_mkv = pgs_only_mkv();
     std::fs::write(&mkv_path, &empty_mkv).expect("write mkv");
     let en_sidecar = movie_dir.join("Rollback Film (2025).en.srt");
     let original_bytes = b"\xff\xfeoriginal-legacy-sidecar-bytes";
@@ -926,7 +929,7 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
             &MediaFile {
                 id: "mf-rb-1".to_owned(),
                 path: mkv_path.to_string_lossy().into_owned(),
-                size_bytes: 23,
+                size_bytes: empty_mkv.len() as u64,
                 crc32: None,
                 jellyfin_item_id: None,
                 probe: MediaProbeSummary::default(),
@@ -938,9 +941,10 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
         .expect("import media file 1");
 
     let valid_en_srt = b"1\n00:00:01,000 --> 00:00:04,000\nThis replacement subtitle must be rolled back on store failure.\n".to_vec();
-    let provider: Arc<dyn SubtitleProvider> = Arc::new(DeleteMediaOnDownloadProvider {
-        store: store.clone(),
-        media_file_id: "mf-rb-1".to_owned(),
+    let provider: Arc<dyn SubtitleProvider> = Arc::new(StubProvider {
+        id: "sabotage-provider",
+        barrier: None,
+        delete_from_store: Some((store.clone(), "mf-rb-1".to_owned())),
         payload: valid_en_srt.clone(),
     });
     let pipeline = SubtitlePipeline::new(
@@ -999,7 +1003,7 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
             &MediaFile {
                 id: "mf-rb-2".to_owned(),
                 path: fresh_mkv.to_string_lossy().into_owned(),
-                size_bytes: 23,
+                size_bytes: empty_mkv.len() as u64,
                 crc32: None,
                 jellyfin_item_id: None,
                 probe: MediaProbeSummary::default(),
@@ -1009,9 +1013,10 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
         )
         .await
         .expect("import media file 2");
-    let provider2: Arc<dyn SubtitleProvider> = Arc::new(DeleteMediaOnDownloadProvider {
-        store: store.clone(),
-        media_file_id: "mf-rb-2".to_owned(),
+    let provider2: Arc<dyn SubtitleProvider> = Arc::new(StubProvider {
+        id: "sabotage-provider",
+        barrier: None,
+        delete_from_store: Some((store.clone(), "mf-rb-2".to_owned())),
         payload: valid_en_srt,
     });
     let pipeline2 = SubtitlePipeline::new(
@@ -1047,54 +1052,6 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
     );
 }
 
-struct BarrierProvider {
-    id: &'static str,
-    barrier: Arc<Barrier>,
-    delete_from_store: Option<(Store, String)>,
-    payload: Vec<u8>,
-}
-
-#[async_trait]
-impl SubtitleProvider for BarrierProvider {
-    fn id(&self) -> &str {
-        self.id
-    }
-
-    async fn search(
-        &self,
-        _query: &SubtitleQuery,
-    ) -> Result<Vec<SubtitleCandidate>, ExtensionError> {
-        Ok(vec![SubtitleCandidate {
-            id: "1".to_owned(),
-            provider: self.id.to_owned(),
-            language: "en".to_owned(),
-            release_name: Some("Concurrent.1080p".to_owned()),
-            hearing_impaired: false,
-            hash_matched: true,
-            score: 100,
-        }])
-    }
-
-    async fn download(&self, _candidate_id: &str) -> Result<Vec<u8>, ExtensionError> {
-        if let Some((ref store, ref media_file_id)) = self.delete_from_store {
-            store
-                .delete_records_atomic(
-                    &[RecordRef {
-                        table: "media_file".to_owned(),
-                        id: media_file_id.clone(),
-                    }],
-                    None,
-                )
-                .await
-                .map_err(|err| ExtensionError::Unavailable {
-                    message: err.to_string(),
-                })?;
-        }
-        self.barrier.wait().await;
-        Ok(self.payload.clone())
-    }
-}
-
 #[tokio::test]
 async fn concurrent_pipelines_preserve_successful_publication_during_rollback() {
     let dir = tempdir().expect("tempdir");
@@ -1104,17 +1061,7 @@ async fn concurrent_pipelines_preserve_successful_publication_during_rollback() 
     std::fs::create_dir_all(&movie_dir).expect("create movie dir");
 
     let mkv_path = movie_dir.join("Concurrent Film (2025).mkv");
-    let empty_mkv = build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
-        track_number: 1,
-        codec_id: "S_HDMV/PGS",
-        language: "eng",
-        name: Some("PGS only"),
-        forced: false,
-        default: false,
-        commentary: false,
-        zlib_compress: false,
-        blocks: vec![(1_000, 1_000, vec![0x50, 0x47, 0x00, 0x01])],
-    }]);
+    let empty_mkv = pgs_only_mkv();
     std::fs::write(&mkv_path, &empty_mkv).expect("write mkv");
     let sidecar = movie_dir.join("Concurrent Film (2025).en.srt");
 
@@ -1198,9 +1145,9 @@ async fn concurrent_pipelines_preserve_successful_publication_during_rollback() 
                 sync: SyncConfig::default(),
                 enable_audio_sync: false,
             },
-            vec![Arc::new(BarrierProvider {
+            vec![Arc::new(StubProvider {
                 id: "failing-a",
-                barrier: barrier.clone(),
+                barrier: Some(barrier.clone()),
                 delete_from_store: Some((store_a.clone(), mf_id.clone())),
                 payload: loser_srt.as_bytes().to_vec(),
             })],
@@ -1216,9 +1163,9 @@ async fn concurrent_pipelines_preserve_successful_publication_during_rollback() 
                 sync: SyncConfig::default(),
                 enable_audio_sync: false,
             },
-            vec![Arc::new(BarrierProvider {
+            vec![Arc::new(StubProvider {
                 id: "winning-b",
-                barrier,
+                barrier: Some(barrier),
                 delete_from_store: None,
                 payload: winner_srt.as_bytes().to_vec(),
             })],

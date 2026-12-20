@@ -5,8 +5,7 @@ use rustarrr_subtitles::{
     verify_english_against_reference,
 };
 use support::{
-    SyntheticMkvSubTrack, build_oversized_stsz_tx3g_mp4, build_synthetic_subtitle_mkv,
-    build_synthetic_tx3g_mp4, build_synthetic_tx3g_mp4_with_flags,
+    SyntheticMkvSubTrack, build_synthetic_subtitle_mkv, build_synthetic_tx3g_mp4_with_flags,
 };
 use tempfile::tempdir;
 
@@ -148,12 +147,14 @@ fn mkv_extraction_skips_pgs_forced_signs_commentary_and_caches_on_disk() {
 fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
     let dir = tempdir().expect("tempdir");
     let mp4_path = dir.path().join("movie.mp4");
-    let bytes = build_synthetic_tx3g_mp4(
+    let bytes = build_synthetic_tx3g_mp4_with_flags(
         b"eng",
+        0,
         &[
             (2_500, "We arrived at the northern harbor before dawn."),
             (3_000, "The lighthouse keeper handed over the sealed map."),
         ],
+        None,
     );
     std::fs::write(&mp4_path, &bytes).expect("write mp4");
 
@@ -171,7 +172,7 @@ fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
 
     let forced_mp4_path = dir.path().join("movie_forced.mp4");
     let forced_bytes =
-        build_synthetic_tx3g_mp4_with_flags(b"eng", 0x8000_0000, &[(2_000, "TOKYO 2049")]);
+        build_synthetic_tx3g_mp4_with_flags(b"eng", 0x8000_0000, &[(2_000, "TOKYO 2049")], None);
     std::fs::write(&forced_mp4_path, &forced_bytes).expect("write forced mp4");
     let forced_res = extract_embedded_subtitle(&forced_mp4_path, "en").expect("probe forced mp4");
     assert!(
@@ -180,7 +181,7 @@ fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
     );
 
     let oversized_mp4_path = dir.path().join("movie_oversized.mp4");
-    let oversized_bytes = build_oversized_stsz_tx3g_mp4(b"eng", 50_001);
+    let oversized_bytes = build_synthetic_tx3g_mp4_with_flags(b"eng", 0, &[], Some(50_001));
     std::fs::write(&oversized_mp4_path, &oversized_bytes).expect("write oversized mp4");
     let oversized_err = extract_embedded_subtitle(&oversized_mp4_path, "en")
         .expect_err("oversized MP4 track must fail instead of truncating dialogue");
