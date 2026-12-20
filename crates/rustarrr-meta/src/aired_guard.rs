@@ -1,10 +1,17 @@
 use std::fmt;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use rustarrr_domain::{MediaKind, ParsedRelease, ReleaseType, TitleMetadata};
+use rustarrr_domain::{MediaKind, ParsedRelease, TitleMetadata};
 use serde::{Deserialize, Serialize};
 
-use crate::anime::{AnimeEpisodeMap, MappedEpisode};
+use crate::anime::{AnimeEpisodeMap, MappedEpisode, requested_pack_seasons};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpisodeListCompleteness {
+    Complete,
+    Partial,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "_tag", rename_all = "snake_case")]
@@ -142,23 +149,43 @@ fn count_aired_in_season(map: &AnimeEpisodeMap, season: u32, today: NaiveDate) -
         .count() as u32
 }
 
+pub fn infer_episode_list_completeness(
+    map: &AnimeEpisodeMap,
+    title: &TitleMetadata,
+) -> EpisodeListCompleteness {
+    let regular_total = map.regular_episodes().count() as u32;
+    if regular_total == 0 {
+        return EpisodeListCompleteness::Partial;
+    }
+    if title
+        .aired_episode_count
+        .is_some_and(|authoritative| authoritative > regular_total)
+    {
+        return EpisodeListCompleteness::Partial;
+    }
+    EpisodeListCompleteness::Complete
+}
+
 fn aired_regular_count(
     map: &AnimeEpisodeMap,
     title: &TitleMetadata,
+    completeness: EpisodeListCompleteness,
     today: NaiveDate,
 ) -> Option<u32> {
-    let has_regular = map.regular_episodes().next().is_some();
-    if has_regular {
-        let computed = map
-            .regular_episodes()
-            .filter(|ep| ep.air_date.is_some_and(|d| d <= today))
-            .count() as u32;
-        Some(match title.aired_episode_count {
+    let regular_total = map.regular_episodes().count() as u32;
+    if regular_total == 0 {
+        return title.aired_episode_count;
+    }
+    let computed = map
+        .regular_episodes()
+        .filter(|ep| ep.air_date.is_some_and(|d| d <= today))
+        .count() as u32;
+    match completeness {
+        EpisodeListCompleteness::Partial => title.aired_episode_count.or(Some(computed)),
+        EpisodeListCompleteness::Complete => Some(match title.aired_episode_count {
             Some(authoritative) => computed.min(authoritative),
             None => computed,
-        })
-    } else {
-        title.aired_episode_count
+        }),
     }
 }
 
@@ -168,11 +195,12 @@ fn check_mapped_episode(
     today: NaiveDate,
     season_aired: u32,
     total_aired: Option<u32>,
+    completeness: EpisodeListCompleteness,
     is_absolute_request: bool,
 ) -> Option<AiredGuardRejection> {
     let effective_aired = if ep.tvdb_season == 0 {
         season_aired
-    } else if is_absolute_request {
+    } else if is_absolute_request || completeness == EpisodeListCompleteness::Partial {
         total_aired.unwrap_or(season_aired)
     } else {
         season_aired
@@ -201,18 +229,24 @@ fn check_mapped_episode(
     }
 
     if ep.tvdb_season > 0
-        && let (Some(total_cap), Some(ordinal)) = (
-            total_aired,
-            map.regular_ordinal(ep.tvdb_season, ep.tvdb_episode),
-        )
-        && ordinal > total_cap
+        && let Some(total_cap) = total_aired
     {
-        return Some(AiredGuardRejection::EpisodeExceedsAiredCount {
-            season: Some(ep.tvdb_season),
-            requested_episode: ep.tvdb_absolute.unwrap_or(ordinal),
-            aired_count: total_cap,
-            is_absolute: true,
-        });
+        let rank = match completeness {
+            EpisodeListCompleteness::Complete => {
+                map.regular_ordinal(ep.tvdb_season, ep.tvdb_episode)
+            }
+            EpisodeListCompleteness::Partial => ep.tvdb_absolute.or(Some(ep.tvdb_episode)),
+        };
+        if let Some(position) = rank
+            && position > total_cap
+        {
+            return Some(AiredGuardRejection::EpisodeExceedsAiredCount {
+                season: Some(ep.tvdb_season),
+                requested_episode: ep.tvdb_absolute.unwrap_or(position),
+                aired_count: total_cap,
+                is_absolute: true,
+            });
+        }
     }
 
     None
@@ -222,6 +256,25 @@ pub fn evaluate_aired_guard(
     release: &ParsedRelease,
     title: &TitleMetadata,
     anime_map: Option<&AnimeEpisodeMap>,
+    now: DateTime<Utc>,
+) -> AiredGuardDecision {
+    let owned_map;
+    let map = match anime_map {
+        Some(m) => m,
+        None => {
+            owned_map = AnimeEpisodeMap::from_title(title);
+            &owned_map
+        }
+    };
+    let completeness = infer_episode_list_completeness(map, title);
+    evaluate_aired_guard_with_completeness(release, title, Some(map), completeness, now)
+}
+
+pub fn evaluate_aired_guard_with_completeness(
+    release: &ParsedRelease,
+    title: &TitleMetadata,
+    anime_map: Option<&AnimeEpisodeMap>,
+    completeness: EpisodeListCompleteness,
     now: DateTime<Utc>,
 ) -> AiredGuardDecision {
     if title.kind == MediaKind::Movie {
@@ -238,35 +291,26 @@ pub fn evaluate_aired_guard(
     };
 
     let today = now.date_naive();
-    let total_aired = aired_regular_count(map, title, today);
-    let has_episode_list = !map.episodes().is_empty();
+    let total_aired = aired_regular_count(map, title, completeness, today);
+    let has_regular_episodes = map.regular_episodes().next().is_some();
+    let has_specials = !map.season_episodes(0).is_empty();
 
-    if !has_episode_list && total_aired.is_none() {
+    if !has_regular_episodes && !has_specials && total_aired.is_none() {
         return AiredGuardDecision::allow(None);
     }
 
     let mut rejections = Vec::new();
+    let pack_seasons = requested_pack_seasons(release);
 
-    let requested_pack_seasons: Vec<u32> = if !release.seasons.is_empty() {
-        release.seasons.clone()
-    } else if release.release_type == ReleaseType::SeasonPack
-        && release.episodes.is_empty()
-        && release.absolute_episodes.is_empty()
-    {
-        release.season.into_iter().collect()
-    } else {
-        Vec::new()
-    };
-
-    if !requested_pack_seasons.is_empty() {
+    if !pack_seasons.is_empty() {
         let aired_seasons: Vec<u32> = map
             .season_numbers()
             .into_iter()
             .filter(|&s| s > 0 && count_aired_in_season(map, s, today) > 0)
             .collect();
 
-        for season in requested_pack_seasons {
-            if !has_episode_list {
+        for season in pack_seasons {
+            if !has_regular_episodes {
                 if total_aired == Some(0) {
                     rejections.push(AiredGuardRejection::SeasonNotFound {
                         season,
@@ -277,15 +321,18 @@ pub fn evaluate_aired_guard(
             }
             let eps = map.season_episodes(season);
             if eps.is_empty() {
-                rejections.push(AiredGuardRejection::SeasonNotFound {
-                    season,
-                    aired_seasons: aired_seasons.clone(),
-                });
+                if completeness == EpisodeListCompleteness::Complete || total_aired == Some(0) {
+                    rejections.push(AiredGuardRejection::SeasonNotFound {
+                        season,
+                        aired_seasons: aired_seasons.clone(),
+                    });
+                }
                 continue;
             }
             let season_aired = count_aired_in_season(map, season, today);
             let total_in_season = eps.len() as u32;
             let capped_by_total = season > 0
+                && completeness == EpisodeListCompleteness::Complete
                 && total_aired.is_some_and(|cap| {
                     eps.iter()
                         .filter_map(|e| map.regular_ordinal(e.tvdb_season, e.tvdb_episode))
@@ -315,29 +362,35 @@ pub fn evaluate_aired_guard(
     if !release.absolute_episodes.is_empty() {
         let season_hint = release.season.filter(|&s| s > 0);
         for &abs in &release.absolute_episodes {
-            if has_episode_list {
-                if let Some(ep) = map.scene_absolute_to_tvdb(season_hint, abs) {
-                    let season_aired = count_aired_in_season(map, ep.tvdb_season, today);
-                    if let Some(rej) =
-                        check_mapped_episode(map, ep, today, season_aired, total_aired, true)
-                    {
-                        rejections.push(rej);
-                    }
-                } else {
+            if let Some(ep) = map.scene_absolute_to_tvdb(season_hint, abs) {
+                let season_aired = count_aired_in_season(map, ep.tvdb_season, today);
+                if let Some(rej) = check_mapped_episode(
+                    map,
+                    ep,
+                    today,
+                    season_aired,
+                    total_aired,
+                    completeness,
+                    true,
+                ) {
+                    rejections.push(rej);
+                }
+            } else if completeness == EpisodeListCompleteness::Partial {
+                if let Some(aired) = total_aired
+                    && (abs == 0 || abs > aired)
+                {
                     rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
                         season: season_hint,
                         requested_episode: abs,
-                        aired_count: total_aired.unwrap_or(0),
+                        aired_count: aired,
                         is_absolute: true,
                     });
                 }
-            } else if let Some(aired) = total_aired
-                && (abs == 0 || abs > aired)
-            {
+            } else {
                 rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
                     season: season_hint,
                     requested_episode: abs,
-                    aired_count: aired,
+                    aired_count: total_aired.unwrap_or(0),
                     is_absolute: true,
                 });
             }
@@ -352,32 +405,57 @@ pub fn evaluate_aired_guard(
 
     if let Some(season) = release.season {
         for &episode in &release.episodes {
-            if has_episode_list {
-                if let Some(ep) = map.scene_seasonal_to_tvdb(season, episode) {
-                    let season_aired = count_aired_in_season(map, ep.tvdb_season, today);
-                    if let Some(rej) =
-                        check_mapped_episode(map, ep, today, season_aired, total_aired, false)
-                    {
-                        rejections.push(rej);
+            if season == 0 {
+                if has_specials {
+                    if let Some(ep) = map.scene_seasonal_to_tvdb(0, episode) {
+                        let season_aired = count_aired_in_season(map, 0, today);
+                        if let Some(rej) = check_mapped_episode(
+                            map,
+                            ep,
+                            today,
+                            season_aired,
+                            total_aired,
+                            completeness,
+                            false,
+                        ) {
+                            rejections.push(rej);
+                        }
+                    } else {
+                        rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
+                            season: Some(0),
+                            requested_episode: episode,
+                            aired_count: count_aired_in_season(map, 0, today),
+                            is_absolute: false,
+                        });
                     }
-                } else {
-                    let season_aired = count_aired_in_season(map, season, today);
-                    rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
-                        season: Some(season),
-                        requested_episode: episode,
-                        aired_count: season_aired,
-                        is_absolute: false,
-                    });
-                }
-            } else if let Some(aired) = total_aired {
-                if season == 0 {
+                } else if total_aired.is_some() {
                     rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
                         season: Some(0),
                         requested_episode: episode,
                         aired_count: 0,
                         is_absolute: false,
                     });
-                } else if episode == 0 || episode > aired {
+                }
+                continue;
+            }
+
+            if let Some(ep) = map.scene_seasonal_to_tvdb(season, episode) {
+                let season_aired = count_aired_in_season(map, ep.tvdb_season, today);
+                if let Some(rej) = check_mapped_episode(
+                    map,
+                    ep,
+                    today,
+                    season_aired,
+                    total_aired,
+                    completeness,
+                    false,
+                ) {
+                    rejections.push(rej);
+                }
+            } else if completeness == EpisodeListCompleteness::Partial {
+                if let Some(aired) = total_aired
+                    && (episode == 0 || episode > aired)
+                {
                     rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
                         season: Some(season),
                         requested_episode: episode,
@@ -385,6 +463,13 @@ pub fn evaluate_aired_guard(
                         is_absolute: false,
                     });
                 }
+            } else {
+                rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
+                    season: Some(season),
+                    requested_episode: episode,
+                    aired_count: count_aired_in_season(map, season, today),
+                    is_absolute: false,
+                });
             }
         }
     }

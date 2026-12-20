@@ -8,7 +8,7 @@ use rustarrr_domain::{
 };
 use serde::Deserialize;
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 use crate::providers::{
     compute_aired_episode_count, dedup_strings, parse_date_ymd, parse_year_from_str, today_utc,
 };
@@ -22,13 +22,25 @@ pub enum TmdbAuth {
     BearerToken(SecretString),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TmdbConfig {
     pub id: String,
     pub base_url: String,
     pub auth: TmdbAuth,
     pub language: String,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for TmdbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TmdbConfig")
+            .field("id", &self.id)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("auth", &self.auth)
+            .field("language", &self.language)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl TmdbConfig {

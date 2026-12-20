@@ -10,7 +10,10 @@ use rustarrr_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::aired_guard::{AiredGuardDecision, evaluate_aired_guard};
+use crate::aired_guard::{
+    AiredGuardDecision, EpisodeListCompleteness, evaluate_aired_guard,
+    infer_episode_list_completeness,
+};
 use crate::anime::{
     AnimeEpisodeMap, CanonFillerMap, FribbClient, FribbEntry, FribbIndex, XemClient, XemMapping,
 };
@@ -143,6 +146,7 @@ impl MetadataRouterConfig {
 pub struct ResolvedAnimeMetadata {
     pub title: TitleMetadata,
     pub episode_map: AnimeEpisodeMap,
+    pub episodes_complete: bool,
     pub xem: Option<XemMapping>,
     pub fribb_cours: Vec<FribbEntry>,
 }
@@ -277,10 +281,13 @@ impl MetadataRouter {
 
         let episode_map =
             AnimeEpisodeMap::build(&title.episodes, xem.as_ref(), &fribb_cours, canon_filler);
+        let episodes_complete = infer_episode_list_completeness(&episode_map, &title)
+            == EpisodeListCompleteness::Complete;
 
         Ok(ResolvedAnimeMetadata {
             title,
             episode_map,
+            episodes_complete,
             xem,
             fribb_cours,
         })
@@ -479,12 +486,19 @@ impl MetadataSource for MetadataRouter {
             .fetch_chain(self.config.sources_for(kind), ids, kind)
             .await?;
 
-        let mut store_keys = title_cache_keys(&title.external_ids, kind);
-        for key in lookup_keys {
-            if !store_keys.contains(&key) {
-                store_keys.push(key);
+        let mut store_keys = if kind == MediaKind::Anime {
+            anime_store_cache_keys(ids, &title.external_ids)
+        } else {
+            let mut keys = title_cache_keys(&title.external_ids, kind);
+            for key in lookup_keys {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
             }
-        }
+            keys
+        };
+        store_keys.sort();
+        store_keys.dedup();
         for key in store_keys {
             self.write_cached_json("title", &key, &title, self.config.ttls.title)
                 .await?;
@@ -512,8 +526,21 @@ fn search_cache_key(query: &MetadataQuery) -> String {
     format!("{kind}:{year}:{text}")
 }
 
-fn title_cache_keys(ids: &ExternalIds, kind: MediaKind) -> Vec<String> {
-    let prefix = media_kind_key(kind);
+fn cour_cache_keys(ids: &ExternalIds) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(id) = ids.anilist {
+        keys.push(format!("anime:anilist:{id}"));
+    }
+    if let Some(id) = ids.anidb {
+        keys.push(format!("anime:anidb:{id}"));
+    }
+    if let Some(id) = ids.mal {
+        keys.push(format!("anime:mal:{id}"));
+    }
+    keys
+}
+
+fn show_cache_keys(ids: &ExternalIds, prefix: &str) -> Vec<String> {
     let mut keys = Vec::new();
     if let Some(id) = ids.tvdb {
         keys.push(format!("{prefix}:tvdb:{id}"));
@@ -521,6 +548,25 @@ fn title_cache_keys(ids: &ExternalIds, kind: MediaKind) -> Vec<String> {
     if let Some(id) = ids.tmdb {
         keys.push(format!("{prefix}:tmdb:{id}"));
     }
+    if let Some(imdb) = ids.imdb.as_deref().filter(|s| !s.trim().is_empty()) {
+        keys.push(format!(
+            "{prefix}:imdb:{}",
+            imdb.trim().to_ascii_lowercase()
+        ));
+    }
+    keys
+}
+
+fn title_cache_keys(ids: &ExternalIds, kind: MediaKind) -> Vec<String> {
+    let prefix = media_kind_key(kind);
+    if kind == MediaKind::Anime {
+        let cour_keys = cour_cache_keys(ids);
+        if !cour_keys.is_empty() {
+            return cour_keys;
+        }
+        return show_cache_keys(ids, prefix);
+    }
+    let mut keys = show_cache_keys(ids, prefix);
     if let Some(id) = ids.anidb {
         keys.push(format!("{prefix}:anidb:{id}"));
     }
@@ -530,11 +576,25 @@ fn title_cache_keys(ids: &ExternalIds, kind: MediaKind) -> Vec<String> {
     if let Some(id) = ids.mal {
         keys.push(format!("{prefix}:mal:{id}"));
     }
-    if let Some(imdb) = ids.imdb.as_deref().filter(|s| !s.trim().is_empty()) {
-        keys.push(format!(
-            "{prefix}:imdb:{}",
-            imdb.trim().to_ascii_lowercase()
-        ));
+    keys
+}
+
+fn anime_store_cache_keys(requested: &ExternalIds, fetched: &ExternalIds) -> Vec<String> {
+    let requested_cour = cour_cache_keys(requested);
+    if !requested_cour.is_empty() {
+        let mut keys = requested_cour;
+        for key in cour_cache_keys(fetched) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        return keys;
+    }
+    let mut keys = show_cache_keys(requested, "anime");
+    for key in show_cache_keys(fetched, "anime") {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
     keys
 }

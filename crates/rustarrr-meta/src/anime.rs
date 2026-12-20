@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
@@ -9,7 +9,7 @@ use rustarrr_domain::{
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cache::{CachedValue, MetadataCache};
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 
 pub const DEFAULT_FRIBB_URL: &str =
     "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json";
@@ -177,37 +177,59 @@ impl FribbIndex {
 
     pub fn enrich_external_ids(&self, ids: &ExternalIds) -> ExternalIds {
         let mut enriched = ids.clone();
-        let exact = self.entries.iter().find(|entry| {
-            ids.anidb.is_some_and(|id| entry.anidb_id == Some(id))
-                || ids.anilist.is_some_and(|id| entry.anilist_id == Some(id))
-                || ids.mal.is_some_and(|id| entry.mal_id == Some(id))
-        });
+        let has_cour_id = ids.anidb.is_some() || ids.anilist.is_some() || ids.mal.is_some();
 
-        let candidate = exact.or_else(|| {
-            let matches = self.find_by_ids(ids);
-            matches
-                .into_iter()
-                .min_by_key(|e| (e.tvdb_season().unwrap_or(u32::MAX), e.tvdb_episode_offset()))
-        });
-
-        if let Some(entry) = candidate {
-            enriched.tvdb = enriched.tvdb.or(entry.tvdb_id);
-            enriched.tmdb = enriched.tmdb.or(entry.themoviedb_id);
-            if enriched.imdb.is_none() {
-                enriched.imdb = entry.imdb_id.first().cloned();
+        if has_cour_id {
+            if let Some(entry) = self.entries.iter().find(|entry| {
+                ids.anidb.is_some_and(|id| entry.anidb_id == Some(id))
+                    || ids.anilist.is_some_and(|id| entry.anilist_id == Some(id))
+                    || ids.mal.is_some_and(|id| entry.mal_id == Some(id))
+            }) {
+                enriched.tvdb = enriched.tvdb.or(entry.tvdb_id);
+                enriched.tmdb = enriched.tmdb.or(entry.themoviedb_id);
+                if enriched.imdb.is_none() {
+                    enriched.imdb = entry.imdb_id.first().cloned();
+                }
+                enriched.anidb = enriched.anidb.or(entry.anidb_id);
+                enriched.anilist = enriched.anilist.or(entry.anilist_id);
+                enriched.mal = enriched.mal.or(entry.mal_id);
             }
-            enriched.anidb = enriched.anidb.or(entry.anidb_id);
-            enriched.anilist = enriched.anilist.or(entry.anilist_id);
-            enriched.mal = enriched.mal.or(entry.mal_id);
+            return enriched;
+        }
+
+        let matches = self.find_by_ids(ids);
+        if let Some(first) = matches
+            .iter()
+            .copied()
+            .min_by_key(|e| (e.tvdb_season().unwrap_or(u32::MAX), e.tvdb_episode_offset()))
+        {
+            enriched.tvdb = enriched.tvdb.or(first.tvdb_id);
+            enriched.tmdb = enriched.tmdb.or(first.themoviedb_id);
+            if enriched.imdb.is_none() {
+                enriched.imdb = first.imdb_id.first().cloned();
+            }
+            if matches.len() == 1 {
+                enriched.anidb = enriched.anidb.or(first.anidb_id);
+                enriched.anilist = enriched.anilist.or(first.anilist_id);
+                enriched.mal = enriched.mal.or(first.mal_id);
+            }
         }
         enriched
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FribbClient {
     url: String,
     http: MetaHttpClient,
+}
+
+impl std::fmt::Debug for FribbClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FribbClient")
+            .field("url", &redact_url(&self.url))
+            .finish_non_exhaustive()
+    }
 }
 
 impl FribbClient {
@@ -320,10 +342,18 @@ impl XemMapping {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct XemClient {
     base_url: String,
     http: MetaHttpClient,
+}
+
+impl std::fmt::Debug for XemClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XemClient")
+            .field("base_url", &redact_url(&self.base_url))
+            .finish_non_exhaustive()
+    }
 }
 
 impl XemClient {
@@ -523,15 +553,90 @@ pub struct AnimeEpisodeMap {
     seasons: BTreeMap<u32, Vec<usize>>,
 }
 
+pub(crate) fn requested_pack_seasons(release: &ParsedRelease) -> Vec<u32> {
+    if !release.episodes.is_empty() || !release.absolute_episodes.is_empty() {
+        return Vec::new();
+    }
+    if release.release_type == ReleaseType::SeasonPack
+        || !release.seasons.is_empty()
+        || release.season.is_some()
+    {
+        if !release.seasons.is_empty() {
+            release.seasons.clone()
+        } else {
+            release.season.into_iter().collect()
+        }
+    } else {
+        Vec::new()
+    }
+}
+
 impl AnimeEpisodeMap {
+    pub fn try_build(
+        episodes: &[EpisodeMetadata],
+        xem: Option<&XemMapping>,
+        fribb_cours: &[FribbEntry],
+        canon_filler: Option<&CanonFillerMap>,
+    ) -> Result<Self, ExtensionError> {
+        Self::build_internal(episodes, xem, fribb_cours, canon_filler, true)
+    }
+
     pub fn build(
         episodes: &[EpisodeMetadata],
         xem: Option<&XemMapping>,
         fribb_cours: &[FribbEntry],
         canon_filler: Option<&CanonFillerMap>,
     ) -> Self {
+        Self::build_internal(episodes, xem, fribb_cours, canon_filler, false)
+            .expect("non-strict AnimeEpisodeMap::build never fails")
+    }
+
+    fn build_internal(
+        episodes: &[EpisodeMetadata],
+        xem: Option<&XemMapping>,
+        fribb_cours: &[FribbEntry],
+        canon_filler: Option<&CanonFillerMap>,
+        strict: bool,
+    ) -> Result<Self, ExtensionError> {
         let mut sorted: Vec<&EpisodeMetadata> = episodes.iter().collect();
         sorted.sort_by_key(|e| (e.season_number, e.episode_number));
+
+        let mut seen_se: HashSet<(u32, u32)> = HashSet::with_capacity(sorted.len());
+        let mut reserved_abs: HashSet<u32> = HashSet::new();
+        let mut deduped: Vec<&EpisodeMetadata> = Vec::with_capacity(sorted.len());
+
+        for ep in sorted {
+            if !seen_se.insert((ep.season_number, ep.episode_number)) {
+                if strict {
+                    return Err(ExtensionError::InvalidInput {
+                        message: format!(
+                            "duplicate episode S{:02}E{:02} in metadata",
+                            ep.season_number, ep.episode_number
+                        ),
+                    });
+                }
+                continue;
+            }
+            if ep.season_number > 0
+                && let Some(abs) = ep.absolute_number
+            {
+                if abs == 0 {
+                    if strict {
+                        return Err(ExtensionError::InvalidInput {
+                            message: format!(
+                                "invalid absolute episode number 0 for S{:02}E{:02}",
+                                ep.season_number, ep.episode_number
+                            ),
+                        });
+                    }
+                } else if !reserved_abs.insert(abs) && strict {
+                    return Err(ExtensionError::InvalidInput {
+                        message: format!("duplicate explicit absolute episode number {abs}"),
+                    });
+                }
+            }
+            deduped.push(ep);
+        }
 
         let mut xem_by_tvdb: HashMap<(u32, u32), &XemRow> = HashMap::new();
         if let Some(mapping) = xem {
@@ -552,14 +657,25 @@ impl AnimeEpisodeMap {
             list.sort_by_key(|c| c.tvdb_episode_offset());
         }
 
-        let mut mapped = Vec::with_capacity(sorted.len());
+        let mut mapped = Vec::with_capacity(deduped.len());
+        let mut assigned_abs: HashSet<u32> = HashSet::with_capacity(deduped.len());
         let mut next_abs: u32 = 1;
 
-        for ep in sorted {
+        for ep in deduped {
             let tvdb_abs = if ep.season_number > 0 {
-                let assigned = ep.absolute_number.unwrap_or(next_abs);
-                next_abs = assigned.saturating_add(1);
-                Some(assigned)
+                let chosen = match ep.absolute_number {
+                    Some(abs) if abs > 0 && assigned_abs.insert(abs) => abs,
+                    _ => {
+                        while reserved_abs.contains(&next_abs) || assigned_abs.contains(&next_abs) {
+                            next_abs = next_abs.saturating_add(1);
+                        }
+                        let synth = next_abs;
+                        assigned_abs.insert(synth);
+                        synth
+                    }
+                };
+                next_abs = chosen.saturating_add(1);
+                Some(chosen)
             } else {
                 None
             };
@@ -644,7 +760,7 @@ impl AnimeEpisodeMap {
             }
         }
 
-        Self {
+        Ok(Self {
             episodes: mapped,
             by_tvdb_se,
             by_tvdb_abs,
@@ -653,7 +769,7 @@ impl AnimeEpisodeMap {
             by_unique_scene_abs,
             by_cour,
             seasons,
-        }
+        })
     }
 
     pub fn from_title(title: &TitleMetadata) -> Self {
@@ -766,23 +882,9 @@ impl AnimeEpisodeMap {
     pub fn resolve_release(&self, release: &ParsedRelease) -> ResolvedReleaseEpisodes {
         let mut out = ResolvedReleaseEpisodes::default();
 
-        if !release.seasons.is_empty() {
-            for &season in &release.seasons {
-                let eps = self.season_episodes(season);
-                if eps.is_empty() {
-                    out.unmatched.push(UnmatchedEpisodeRef::Season { season });
-                } else {
-                    out.episodes.extend(eps.into_iter().cloned());
-                }
-            }
-            return out;
-        }
-
-        if release.release_type == ReleaseType::SeasonPack
-            && release.episodes.is_empty()
-            && release.absolute_episodes.is_empty()
-        {
-            if let Some(season) = release.season {
+        let pack_seasons = requested_pack_seasons(release);
+        if !pack_seasons.is_empty() {
+            for season in pack_seasons {
                 let eps = self.season_episodes(season);
                 if eps.is_empty() {
                     out.unmatched.push(UnmatchedEpisodeRef::Season { season });

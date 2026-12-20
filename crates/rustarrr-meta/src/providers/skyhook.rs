@@ -7,19 +7,30 @@ use rustarrr_domain::{
 };
 use serde::Deserialize;
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 use crate::providers::{
     compute_aired_episode_count, dedup_strings, parse_date_ymd, parse_year_from_str, today_utc,
 };
 
 pub const DEFAULT_SKYHOOK_BASE_URL: &str = "https://skyhook.sonarr.tv";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SkyHookConfig {
     pub id: String,
     pub base_url: String,
     pub language: String,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for SkyHookConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SkyHookConfig")
+            .field("id", &self.id)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("language", &self.language)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl Default for SkyHookConfig {

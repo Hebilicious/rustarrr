@@ -1,3 +1,4 @@
 dependsOn:
   - "rustarrr-domain"
+  - "rustarrr-parse"
   - "rustarrr-store"

@@ -7,16 +7,26 @@ use rustarrr_domain::{
 };
 use serde::Deserialize;
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 use crate::providers::dedup_strings;
 
 pub const DEFAULT_RADARR_PROXY_BASE_URL: &str = "https://api.radarr.video";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RadarrProxyConfig {
     pub id: String,
     pub base_url: String,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for RadarrProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RadarrProxyConfig")
+            .field("id", &self.id)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl Default for RadarrProxyConfig {

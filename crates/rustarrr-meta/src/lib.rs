@@ -6,7 +6,10 @@ pub mod providers;
 pub mod router;
 pub mod secret;
 
-pub use aired_guard::{AiredGuardDecision, AiredGuardRejection, evaluate_aired_guard};
+pub use aired_guard::{
+    AiredGuardDecision, AiredGuardRejection, EpisodeListCompleteness, evaluate_aired_guard,
+    evaluate_aired_guard_with_completeness, infer_episode_list_completeness,
+};
 pub use anime::{
     AnimeEpisodeMap, CanonFillerMap, CourEpisodeRef, CourId, DEFAULT_FRIBB_URL,
     DEFAULT_XEM_BASE_URL, FribbClient, FribbEntry, FribbEpisodeOffset, FribbIndex, FribbSeasonRef,

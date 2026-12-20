@@ -1,7 +1,10 @@
+use std::collections::HashSet;
+
 use chrono::{Days, NaiveDate, TimeZone, Utc};
 use proptest::prelude::*;
 use rustarrr_domain::{
-    CanonStatus, EpisodeMetadata, ExternalIds, MediaKind, ParsedRelease, ReleaseType, TitleMetadata,
+    CanonStatus, EpisodeMetadata, ExtensionError, ExternalIds, MediaKind, ParsedRelease,
+    ReleaseType, TitleMetadata,
 };
 use rustarrr_meta::{
     AnimeEpisodeMap, CourId, FribbEntry, FribbEpisodeOffset, FribbSeasonRef, evaluate_aired_guard,
@@ -76,7 +79,7 @@ proptest! {
         extra_probe in 1u32..=20,
     ) {
         let episodes = build_series_episodes(&season_lengths, special_count);
-        let map = AnimeEpisodeMap::build(&episodes, None, &[], None);
+        let map = AnimeEpisodeMap::try_build(&episodes, None, &[], None).unwrap();
         let total_regular: u32 = season_lengths.iter().sum();
 
         for (idx, &len) in season_lengths.iter().enumerate() {
@@ -102,6 +105,62 @@ proptest! {
 
         prop_assert!(map.absolute_to_seasonal(0).is_none());
         prop_assert!(map.absolute_to_seasonal(total_regular + extra_probe).is_none());
+    }
+
+    #[test]
+    fn mixed_explicit_and_synthesized_absolutes_preserve_bijection_or_reject_duplicates(
+        explicit_opts in prop::collection::vec(prop::option::of(1u32..=25), 1..=15),
+    ) {
+        let base_date = NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+        let episodes: Vec<EpisodeMetadata> = explicit_opts
+            .iter()
+            .enumerate()
+            .map(|(idx, &abs)| EpisodeMetadata {
+                season_number: 1,
+                episode_number: (idx as u32) + 1,
+                absolute_number: abs,
+                name: None,
+                air_date: Some(base_date + Days::new((idx as u64) * 7)),
+                canon_status: CanonStatus::Canon,
+            })
+            .collect();
+
+        let mut seen_explicit = HashSet::new();
+        let has_dup_explicit = explicit_opts
+            .iter()
+            .flatten()
+            .any(|&abs| !seen_explicit.insert(abs));
+
+        let strict_res = AnimeEpisodeMap::try_build(&episodes, None, &[], None);
+        if has_dup_explicit {
+            let is_invalid = matches!(strict_res, Err(ExtensionError::InvalidInput { .. }));
+            prop_assert!(is_invalid);
+        } else {
+            let map = strict_res.unwrap();
+            let mut seen_assigned = HashSet::new();
+            for ep in &episodes {
+                let assigned = map.seasonal_to_absolute(1, ep.episode_number).unwrap();
+                if let Some(explicit) = ep.absolute_number {
+                    prop_assert_eq!(assigned, explicit);
+                }
+                prop_assert!(seen_assigned.insert(assigned));
+                let back = map.absolute_to_seasonal(assigned).unwrap();
+                prop_assert_eq!((back.tvdb_season, back.tvdb_episode), (1, ep.episode_number));
+            }
+            prop_assert_eq!(seen_assigned.len(), episodes.len());
+        }
+
+        let map_non_strict = AnimeEpisodeMap::build(&episodes, None, &[], None);
+        let mut seen_non_strict = HashSet::new();
+        for ep in &episodes {
+            let assigned = map_non_strict
+                .seasonal_to_absolute(1, ep.episode_number)
+                .unwrap();
+            prop_assert!(seen_non_strict.insert(assigned));
+            let back = map_non_strict.absolute_to_seasonal(assigned).unwrap();
+            prop_assert_eq!((back.tvdb_season, back.tvdb_episode), (1, ep.episode_number));
+        }
+        prop_assert_eq!(seen_non_strict.len(), episodes.len());
     }
 
     #[test]
@@ -149,7 +208,7 @@ proptest! {
             offset += len;
         }
 
-        let map = AnimeEpisodeMap::build(&episodes, None, &cours, None);
+        let map = AnimeEpisodeMap::try_build(&episodes, None, &cours, None).unwrap();
 
         let mut expected_offset = 0u32;
         for (i, &len) in cour_lengths.iter().enumerate() {
@@ -159,7 +218,10 @@ proptest! {
                 let by_anidb = map
                     .cour_to_tvdb(CourId::AniDb { id: id_base }, cour_ep)
                     .unwrap();
-                prop_assert_eq!((by_anidb.tvdb_season, by_anidb.tvdb_episode), (season_number, expected_tvdb_ep));
+                prop_assert_eq!(
+                    (by_anidb.tvdb_season, by_anidb.tvdb_episode),
+                    (season_number, expected_tvdb_ep)
+                );
 
                 let by_anilist = map
                     .cour_to_tvdb(CourId::AniList { id: id_base + 100 }, cour_ep)
@@ -185,6 +247,7 @@ proptest! {
         future_specials in 0u32..=3,
         authoritative_cap in prop::option::of(0u32..=25),
         req_abs in prop::collection::vec(1u32..=40, 1..=3),
+        req_special in 1u32..=8,
     ) {
         let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
         let now = Utc.from_utc_datetime(&today.and_hms_opt(12, 0, 0).unwrap());
@@ -269,21 +332,50 @@ proptest! {
             ..ParsedRelease::default()
         };
 
-        let has_regular = (aired_regular + future_regular + missing_date_regular) > 0;
-        let expected_allowed = if has_regular {
+        let regular_total = aired_regular + future_regular + missing_date_regular;
+        let expected_allowed = if regular_total == 0 {
+            match authoritative_cap {
+                Some(cap) => req_abs.iter().all(|&ep| ep >= 1 && ep <= cap),
+                None => true,
+            }
+        } else if let Some(cap) = authoritative_cap
+            && cap > regular_total
+        {
+            req_abs.iter().all(|&ep| {
+                if ep <= aired_regular {
+                    true
+                } else if ep <= regular_total {
+                    false
+                } else {
+                    ep <= cap
+                }
+            })
+        } else {
             let effective_aired = match authoritative_cap {
                 Some(cap) => aired_regular.min(cap),
                 None => aired_regular,
             };
             req_abs.iter().all(|&ep| ep >= 1 && ep <= effective_aired)
-        } else if let Some(cap) = authoritative_cap {
-            req_abs.iter().all(|&ep| ep >= 1 && ep <= cap)
-        } else {
-            aired_specials + future_specials == 0
         };
 
         let decision = evaluate_aired_guard(&release, &title, None, now);
         prop_assert_eq!(decision.allowed, expected_allowed);
         prop_assert_eq!(decision.rejections.is_empty(), expected_allowed);
+
+        let special_release = ParsedRelease {
+            season: Some(0),
+            seasons: vec![0],
+            episodes: vec![req_special],
+            release_type: ReleaseType::SingleEpisode,
+            ..ParsedRelease::default()
+        };
+        let has_specials = aired_specials + future_specials > 0;
+        let expected_special_allowed = if has_specials {
+            req_special <= aired_specials
+        } else {
+            regular_total == 0 && authoritative_cap.is_none()
+        };
+        let special_decision = evaluate_aired_guard(&special_release, &title, None, now);
+        prop_assert_eq!(special_decision.allowed, expected_special_allowed);
     }
 }

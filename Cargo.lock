@@ -4651,6 +4651,7 @@ dependencies = [
  "quick-xml",
  "reqwest",
  "rustarrr-domain",
+ "rustarrr-parse",
  "rustarrr-store",
  "serde",
  "serde_json",

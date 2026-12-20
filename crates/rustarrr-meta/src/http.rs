@@ -12,12 +12,48 @@ use crate::secret::redact_secrets;
 pub const DEFAULT_USER_AGENT: &str = "rustarrr/0.1 (+https://github.com/Hebilicious/rustarrr)";
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MetaHttpResponse {
     pub status: u16,
     pub headers: HeaderMap,
     pub body: String,
     pub redacted_url: String,
+}
+
+fn is_sensitive_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "x-mal-client-id"
+            | "x-auth-token"
+    )
+}
+
+impl std::fmt::Debug for MetaHttpResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                let name = k.as_str();
+                if is_sensitive_header(name) {
+                    (name, "[REDACTED]")
+                } else {
+                    (name, v.to_str().unwrap_or("<non-utf8>"))
+                }
+            })
+            .collect();
+        f.debug_struct("MetaHttpResponse")
+            .field("status", &self.status)
+            .field("headers", &redacted_headers)
+            .field("body_len", &self.body.len())
+            .field("redacted_url", &self.redacted_url)
+            .finish()
+    }
 }
 
 #[derive(Clone)]

@@ -8,7 +8,7 @@ use rustarrr_domain::{
 };
 use serde::Deserialize;
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 use crate::providers::{dedup_strings, parse_year_from_str};
 use crate::secret::SecretString;
 
@@ -20,12 +20,23 @@ pub enum MalAuth {
     BearerToken(SecretString),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MalConfig {
     pub id: String,
     pub base_url: String,
     pub auth: MalAuth,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for MalConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MalConfig")
+            .field("id", &self.id)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("auth", &self.auth)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl MalConfig {

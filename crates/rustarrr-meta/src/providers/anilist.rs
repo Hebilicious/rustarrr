@@ -10,11 +10,12 @@ use rustarrr_domain::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url};
 use crate::providers::{compute_aired_episode_count, dedup_strings, today_utc};
 use crate::secret::SecretString;
 
 pub const DEFAULT_ANILIST_ENDPOINT: &str = "https://graphql.anilist.co";
+const MAX_SCHEDULE_PAGES: u32 = 20;
 
 const SEARCH_QUERY: &str = r#"
 query ($search: String!) {
@@ -32,7 +33,7 @@ query ($search: String!) {
 "#;
 
 const FETCH_BY_ID_QUERY: &str = r#"
-query ($id: Int, $idMal: Int) {
+query ($id: Int, $idMal: Int, $schedulePage: Int) {
   Media(id: $id, idMal: $idMal, type: ANIME) {
     id
     idMal
@@ -42,19 +43,31 @@ query ($id: Int, $idMal: Int) {
     status
     episodes
     nextAiringEpisode { episode airingAt }
-    airingSchedule(perPage: 100) {
+    airingSchedule(page: $schedulePage, perPage: 100) {
+      pageInfo { hasNextPage }
       nodes { episode airingAt }
     }
   }
 }
 "#;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AniListConfig {
     pub id: String,
     pub endpoint: String,
     pub access_token: Option<SecretString>,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for AniListConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AniListConfig")
+            .field("id", &self.id)
+            .field("endpoint", &redact_url(&self.endpoint))
+            .field("access_token", &self.access_token)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl Default for AniListConfig {
@@ -171,7 +184,17 @@ struct AniListDate {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AniListPageInfo {
+    #[serde(default)]
+    has_next_page: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AniListAiringSchedule {
+    #[serde(default)]
+    page_info: Option<AniListPageInfo>,
     #[serde(default)]
     nodes: Vec<AniListAiringNode>,
 }
@@ -308,44 +331,47 @@ impl MetadataSource for AniListProvider {
             });
         }
         let (headers, secrets) = self.auth_headers()?;
-        let mut variables = serde_json::Map::new();
-        if let Some(id) = ids.anilist {
-            variables.insert("id".to_owned(), json!(id));
-        }
-        if let Some(id_mal) = ids.mal {
-            variables.insert("idMal".to_owned(), json!(id_mal));
-        }
-        let body = json!({
-            "query": FETCH_BY_ID_QUERY,
-            "variables": variables,
-        });
-        let resp: GraphQlResponse<MediaData> = self
-            .http
-            .post_json(
-                &self.config.endpoint,
-                Some(&headers),
-                &body,
-                &secrets,
-                "anilist",
-            )
-            .await?;
-        let data = check_graphql_errors(resp)?;
-        let media = data.media.ok_or_else(|| ExtensionError::NotFound {
-            message: "anime not found on anilist".to_owned(),
-        })?;
 
-        let name = primary_title(&media.title);
-        let aliases = collect_aliases(&media, &name);
-        let year = media.start_date.as_ref().and_then(|d| d.year);
+        let mut first_media: Option<AniListMedia> = None;
+        let mut episodes: Vec<EpisodeMetadata> = Vec::new();
 
-        let episodes: Vec<EpisodeMetadata> = media
-            .airing_schedule
-            .as_ref()
-            .map(|sched| {
-                sched
-                    .nodes
-                    .iter()
-                    .map(|node| EpisodeMetadata {
+        for page in 1..=MAX_SCHEDULE_PAGES {
+            let mut variables = serde_json::Map::new();
+            if let Some(id) = ids.anilist {
+                variables.insert("id".to_owned(), json!(id));
+            }
+            if let Some(id_mal) = ids.mal {
+                variables.insert("idMal".to_owned(), json!(id_mal));
+            }
+            variables.insert("schedulePage".to_owned(), json!(page));
+            let body = json!({
+                "query": FETCH_BY_ID_QUERY,
+                "variables": variables,
+            });
+            let resp: GraphQlResponse<MediaData> = self
+                .http
+                .post_json(
+                    &self.config.endpoint,
+                    Some(&headers),
+                    &body,
+                    &secrets,
+                    "anilist",
+                )
+                .await?;
+            let data = check_graphql_errors(resp)?;
+            let media = data.media.ok_or_else(|| ExtensionError::NotFound {
+                message: "anime not found on anilist".to_owned(),
+            })?;
+
+            let has_next = media
+                .airing_schedule
+                .as_ref()
+                .and_then(|s| s.page_info.as_ref())
+                .is_some_and(|p| p.has_next_page);
+
+            if let Some(sched) = &media.airing_schedule {
+                for node in &sched.nodes {
+                    episodes.push(EpisodeMetadata {
                         season_number: 1,
                         episode_number: node.episode,
                         absolute_number: Some(node.episode),
@@ -353,10 +379,27 @@ impl MetadataSource for AniListProvider {
                         air_date: DateTime::from_timestamp(node.airing_at, 0)
                             .map(|dt| dt.date_naive()),
                         canon_status: CanonStatus::Unknown,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+                    });
+                }
+            }
+
+            if first_media.is_none() {
+                first_media = Some(media);
+            }
+            if !has_next {
+                break;
+            }
+        }
+
+        let media = first_media.ok_or_else(|| ExtensionError::NotFound {
+            message: "anime not found on anilist".to_owned(),
+        })?;
+        episodes.sort_by_key(|e| (e.season_number, e.episode_number));
+        episodes.dedup_by_key(|e| (e.season_number, e.episode_number));
+
+        let name = primary_title(&media.title);
+        let aliases = collect_aliases(&media, &name);
+        let year = media.start_date.as_ref().and_then(|d| d.year);
 
         let aired_episode_count = if let Some(next) = &media.next_airing_episode {
             Some(next.episode.saturating_sub(1))

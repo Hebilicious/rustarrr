@@ -10,11 +10,13 @@ use rustarrr_domain::{
     CanonStatus, EpisodeMetadata, ExternalIds, MediaKind, ParsedRelease, ReleaseType, TitleMetadata,
 };
 use rustarrr_meta::{
-    AiredGuardRejection, AnimeEpisodeMap, CanonFillerMap, CourId, FribbClient, FribbEntry,
-    FribbEpisodeOffset, FribbSeasonRef, InMemoryMetadataCache, MetadataRouter,
-    MetadataRouterConfig, SkyHookConfig, SkyHookProvider, XemClient, XemCoordinate, XemMapping,
-    XemRow, evaluate_aired_guard,
+    AiredGuardRejection, AniListConfig, AniListProvider, AnimeEpisodeMap, CanonFillerMap, CourId,
+    EpisodeListCompleteness, FribbClient, FribbEntry, FribbEpisodeOffset, FribbSeasonRef,
+    InMemoryMetadataCache, MetadataRouter, MetadataRouterConfig, SkyHookConfig, SkyHookProvider,
+    XemClient, XemCoordinate, XemMapping, XemRow, evaluate_aired_guard,
+    infer_episode_list_completeness,
 };
+use rustarrr_parse::parse_release;
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -592,4 +594,269 @@ fn aired_guard_handles_future_dates_missing_dates_and_multi_episode_ranges() {
             ..
         }]
     ));
+}
+
+#[test]
+fn real_rustarrr_parse_releases_do_not_misclassify_episodes_as_season_packs() {
+    let (title, xem, canon_filler) = black_clover_fixture();
+    let map = AnimeEpisodeMap::build(&title.episodes, Some(&xem), &[], Some(&canon_filler));
+    let before_s2 = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+
+    let single_ok = parse_release("Black.Clover.S01E01.1080p.WEB-DL-GROUP", MediaKind::Series);
+    assert_eq!(single_ok.seasons, vec![1]);
+    assert_eq!(single_ok.episodes, vec![1]);
+    let resolved_single = map.resolve_release(&single_ok);
+    assert!(resolved_single.unmatched.is_empty());
+    assert_eq!(resolved_single.episodes.len(), 1);
+    assert_eq!(
+        (
+            resolved_single.episodes[0].tvdb_season,
+            resolved_single.episodes[0].tvdb_episode
+        ),
+        (1, 1)
+    );
+    assert!(evaluate_aired_guard(&single_ok, &title, Some(&map), before_s2).allowed);
+
+    let single_past = parse_release("Black.Clover.S01E199.1080p.WEB-DL-GROUP", MediaKind::Series);
+    let d_single_past = evaluate_aired_guard(&single_past, &title, Some(&map), before_s2);
+    assert!(!d_single_past.allowed);
+    assert!(matches!(
+        d_single_past.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeExceedsAiredCount {
+            season: Some(1),
+            requested_episode: 199,
+            aired_count: 170,
+            is_absolute: false,
+        }]
+    ));
+
+    let multi = parse_release(
+        "Black.Clover.S01E01-E03.1080p.WEB-DL-GROUP",
+        MediaKind::Series,
+    );
+    let resolved_multi = map.resolve_release(&multi);
+    assert_eq!(resolved_multi.episodes.len(), 3);
+    assert!(evaluate_aired_guard(&multi, &title, Some(&map), before_s2).allowed);
+
+    let multi_pack = parse_release(
+        "Black.Clover.Season.1-2.1080p.BluRay-GROUP",
+        MediaKind::Series,
+    );
+    assert_eq!(multi_pack.seasons, vec![1, 2]);
+    assert!(multi_pack.episodes.is_empty());
+    let resolved_pack = map.resolve_release(&multi_pack);
+    assert_eq!(resolved_pack.episodes.len(), 194);
+    let d_pack = evaluate_aired_guard(&multi_pack, &title, Some(&map), before_s2);
+    assert!(!d_pack.allowed);
+    assert!(matches!(
+        d_pack.rejections.as_slice(),
+        [AiredGuardRejection::SeasonNotFound { season: 2, .. }]
+    ));
+
+    let anime_abs = parse_release(
+        "[SubsPlease] Black Clover - 171 (1080p) [ABC12345].mkv",
+        MediaKind::Anime,
+    );
+    let resolved_abs = map.resolve_release(&anime_abs);
+    assert_eq!(resolved_abs.episodes.len(), 1);
+    assert_eq!(
+        (
+            resolved_abs.episodes[0].tvdb_season,
+            resolved_abs.episodes[0].tvdb_episode
+        ),
+        (2, 1)
+    );
+    let d_abs = evaluate_aired_guard(&anime_abs, &title, Some(&map), before_s2);
+    assert!(!d_abs.allowed);
+    assert!(matches!(
+        d_abs.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeNotYetAired {
+            season: 2,
+            episode: 1,
+            absolute_episode: Some(171),
+            ..
+        }]
+    ));
+}
+
+#[tokio::test]
+async fn anilist_partial_schedule_preserves_authoritative_aired_count() {
+    use axum::routing::post;
+    use rustarrr_domain::MetadataSource;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/anilist",
+        post(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "data": {
+                        "Media": {
+                            "id": 154587,
+                            "idMal": 52991,
+                            "title": {"english": "Frieren: Beyond Journey's End"},
+                            "synonyms": [],
+                            "startDate": {"year": 2023},
+                            "status": "FINISHED",
+                            "episodes": 28,
+                            "nextAiringEpisode": null,
+                            "airingSchedule": {
+                                "pageInfo": {"hasNextPage": false},
+                                "nodes": [
+                                    {"episode": 1, "airingAt": 1695996000},
+                                    {"episode": 2, "airingAt": 1696600800}
+                                ]
+                            }
+                        }
+                    }
+                })),
+            )
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let anilist = AniListProvider::new(AniListConfig::with_endpoint(format!(
+        "http://{addr}/anilist"
+    )))
+    .unwrap();
+    let title = anilist
+        .fetch_title(
+            &ExternalIds {
+                anilist: Some(154587),
+                ..ExternalIds::default()
+            },
+            MediaKind::Anime,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(title.aired_episode_count, Some(28));
+    assert_eq!(title.episodes.len(), 2);
+    let map = AnimeEpisodeMap::from_title(&title);
+    assert_eq!(
+        infer_episode_list_completeness(&map, &title),
+        EpisodeListCompleteness::Partial
+    );
+
+    let now = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+    let ep3 = parse_release("[SubsPlease] Frieren - 03 (1080p).mkv", MediaKind::Anime);
+    let ep28 = parse_release("[SubsPlease] Frieren - 28 (1080p).mkv", MediaKind::Anime);
+    let ep29 = parse_release("[SubsPlease] Frieren - 29 (1080p).mkv", MediaKind::Anime);
+
+    assert!(evaluate_aired_guard(&ep3, &title, Some(&map), now).allowed);
+    assert!(evaluate_aired_guard(&ep28, &title, Some(&map), now).allowed);
+    let d29 = evaluate_aired_guard(&ep29, &title, Some(&map), now);
+    assert!(!d29.allowed);
+    assert!(matches!(
+        d29.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeExceedsAiredCount {
+            requested_episode: 29,
+            aired_count: 28,
+            is_absolute: true,
+            ..
+        }]
+    ));
+}
+
+#[tokio::test]
+async fn non_identity_xem_http_mapping_resolves_scene_overrides() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = Router::new()
+        .route(
+            "/skyhook/v1/tvdb/shows/en/331753",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "title": "Black Clover",
+                        "tvdbId": 331753,
+                        "firstAired": "2017-10-03",
+                        "episodes": [
+                            {"seasonNumber": 1, "episodeNumber": 170, "absoluteEpisodeNumber": 170, "title": "Faraway Future", "airDate": "2021-03-30"},
+                            {"seasonNumber": 2, "episodeNumber": 1, "absoluteEpisodeNumber": 171, "title": "The Battle Begins", "airDate": "2026-10-03"},
+                            {"seasonNumber": 2, "episodeNumber": 2, "absoluteEpisodeNumber": 172, "title": "Episode 172", "airDate": "2026-10-10"}
+                        ]
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/xem/map/all",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "result": "success",
+                        "data": [
+                            {
+                                "tvdb": {"season": 1, "episode": 170, "absolute": 170},
+                                "scene": {"season": 4, "episode": 16, "absolute": 170}
+                            },
+                            {
+                                "tvdb": {"season": 2, "episode": 1, "absolute": 171},
+                                "scene": {"season": 2, "episode": 1, "absolute": 1}
+                            },
+                            {
+                                "tvdb": {"season": 2, "episode": 2, "absolute": 172},
+                                "scene": {"season": 2, "episode": 2, "absolute": 2}
+                            }
+                        ]
+                    })),
+                )
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let base = format!("http://{addr}");
+    let skyhook = Arc::new(
+        SkyHookProvider::new(SkyHookConfig::with_base_url(format!("{base}/skyhook"))).unwrap(),
+    );
+    let config = MetadataRouterConfig::empty()
+        .with_sources_for(MediaKind::Anime, vec![skyhook])
+        .with_xem(XemClient::new(format!("{base}/xem"), Duration::from_secs(5)).unwrap());
+    let router = MetadataRouter::new(config, Arc::new(InMemoryMetadataCache::new()));
+
+    let resolved = router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                tvdb: Some(331753),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let scene_s4e16 = parse_release("Black.Clover.S04E16.1080p.WEB-DL", MediaKind::Series);
+    let mapped_s4e16 = resolved.episode_map.resolve_release(&scene_s4e16);
+    assert_eq!(mapped_s4e16.episodes.len(), 1);
+    assert_eq!(
+        (
+            mapped_s4e16.episodes[0].tvdb_season,
+            mapped_s4e16.episodes[0].tvdb_episode,
+            mapped_s4e16.episodes[0].tvdb_absolute
+        ),
+        (1, 170, Some(170))
+    );
+
+    let scene_s2_abs2 = resolved
+        .episode_map
+        .scene_absolute_to_tvdb(Some(2), 2)
+        .unwrap();
+    assert_eq!(
+        (
+            scene_s2_abs2.tvdb_season,
+            scene_s2_abs2.tvdb_episode,
+            scene_s2_abs2.tvdb_absolute
+        ),
+        (2, 2, Some(172))
+    );
 }

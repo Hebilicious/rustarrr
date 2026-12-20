@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -44,6 +44,8 @@ impl Clock for ManualClock {
 #[derive(Default)]
 struct CountingServer {
     movie_hits: AtomicUsize,
+    series_hits: AtomicUsize,
+    anime_hits: AtomicUsize,
     search_hits: AtomicUsize,
     fribb_hits: AtomicUsize,
     xem_hits: AtomicUsize,
@@ -56,6 +58,7 @@ async fn spawn_counting_server(state: Arc<CountingServer>) -> String {
     let app = Router::new()
         .route("/radarr/v1/search", get(handle_search))
         .route("/radarr/v1/movie/{id}", get(handle_movie))
+        .route("/skyhook/v1/tvdb/shows/en/{id}", get(handle_skyhook_show))
         .route("/fribb/anime-list-full.json", get(handle_fribb))
         .route("/xem/map/all", get(handle_xem))
         .with_state(state);
@@ -91,6 +94,54 @@ async fn handle_movie(State(state): State<Arc<CountingServer>>) -> impl IntoResp
             "Year": 2010,
             "TmdbId": 27205,
             "ImdbId": "tt1375666"
+        })),
+    )
+}
+
+async fn handle_skyhook_show(
+    State(state): State<Arc<CountingServer>>,
+    Path(id): Path<u64>,
+) -> impl IntoResponse {
+    if id == 331753 {
+        let call = state.anime_hits.fetch_add(1, Ordering::SeqCst) + 1;
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "title": format!("Black Clover v{call}"),
+                "tvdbId": 331753,
+                "tmdbId": 73223,
+                "imdbId": "tt7441658",
+                "firstAired": "2017-10-03",
+                "episodes": [
+                    {
+                        "seasonNumber": 1,
+                        "episodeNumber": 1,
+                        "absoluteEpisodeNumber": 1,
+                        "title": "Asta and Yuno",
+                        "airDate": "2017-10-03"
+                    }
+                ]
+            })),
+        );
+    }
+
+    let call = state.series_hits.fetch_add(1, Ordering::SeqCst) + 1;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "title": format!("Severance v{call}"),
+            "tvdbId": id,
+            "tmdbId": 95396,
+            "imdbId": "tt11280740",
+            "firstAired": "2022-02-18",
+            "episodes": [
+                {
+                    "seasonNumber": 1,
+                    "episodeNumber": 1,
+                    "title": "Good News About Hell",
+                    "airDate": "2022-02-18"
+                }
+            ]
         })),
     )
 }
@@ -153,8 +204,16 @@ async fn surreal_cache_hits_expires_purges_and_persists_across_reopen() {
         RadarrProxyProvider::new(RadarrProxyConfig::with_base_url(format!("{base}/radarr")))
             .unwrap(),
     );
+    let skyhook = Arc::new(
+        SkyHookProvider::new(SkyHookConfig::with_base_url(format!("{base}/skyhook"))).unwrap(),
+    );
     let config = MetadataRouterConfig::empty()
         .with_sources_for(MediaKind::Movie, vec![radarr])
+        .with_sources_for(
+            MediaKind::Series,
+            vec![Arc::clone(&skyhook) as Arc<dyn MetadataSource>],
+        )
+        .with_sources_for(MediaKind::Anime, vec![skyhook])
         .with_fribb(
             FribbClient::new(
                 format!("{base}/fribb/anime-list-full.json"),
@@ -178,12 +237,18 @@ async fn surreal_cache_hits_expires_purges_and_persists_across_reopen() {
     assert_eq!(s1, s2);
     assert_eq!(server_state.search_hits.load(Ordering::SeqCst), 1);
 
-    let ids = ExternalIds {
+    let movie_ids = ExternalIds {
         tmdb: Some(27205),
         ..ExternalIds::default()
     };
-    let m1 = router.fetch_title(&ids, MediaKind::Movie).await.unwrap();
-    let m2 = router.fetch_title(&ids, MediaKind::Movie).await.unwrap();
+    let m1 = router
+        .fetch_title(&movie_ids, MediaKind::Movie)
+        .await
+        .unwrap();
+    let m2 = router
+        .fetch_title(&movie_ids, MediaKind::Movie)
+        .await
+        .unwrap();
     assert_eq!(m1.name, "Inception v1");
     assert_eq!(m2.name, "Inception v1");
     assert_eq!(server_state.movie_hits.load(Ordering::SeqCst), 1);
@@ -201,12 +266,32 @@ async fn surreal_cache_hits_expires_purges_and_persists_across_reopen() {
     assert_eq!(m_by_imdb.name, "Inception v1");
     assert_eq!(server_state.movie_hits.load(Ordering::SeqCst), 1);
 
-    let _ = router.fetch_fribb_index().await.unwrap();
-    let _ = router.fetch_fribb_index().await.unwrap();
-    assert_eq!(server_state.fribb_hits.load(Ordering::SeqCst), 1);
+    let series_ids = ExternalIds {
+        tvdb: Some(371980),
+        ..ExternalIds::default()
+    };
+    let tv1 = router
+        .fetch_title(&series_ids, MediaKind::Series)
+        .await
+        .unwrap();
+    let tv2 = router
+        .fetch_title(&series_ids, MediaKind::Series)
+        .await
+        .unwrap();
+    assert_eq!(tv1.name, "Severance v1");
+    assert_eq!(tv2.name, "Severance v1");
+    assert_eq!(server_state.series_hits.load(Ordering::SeqCst), 1);
 
-    let _ = router.fetch_xem_mapping("tvdb", 331753).await.unwrap();
-    let _ = router.fetch_xem_mapping("tvdb", 331753).await.unwrap();
+    let anime_ids = ExternalIds {
+        tvdb: Some(331753),
+        ..ExternalIds::default()
+    };
+    let a1 = router.fetch_anime_resolved(&anime_ids, None).await.unwrap();
+    let a2 = router.fetch_anime_resolved(&anime_ids, None).await.unwrap();
+    assert_eq!(a1.title.name, "Black Clover v1");
+    assert_eq!(a2.title.name, "Black Clover v1");
+    assert_eq!(server_state.anime_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(server_state.fribb_hits.load(Ordering::SeqCst), 1);
     assert_eq!(server_state.xem_hits.load(Ordering::SeqCst), 1);
 
     clock.advance(ChronoDuration::seconds(601));
@@ -217,7 +302,10 @@ async fn surreal_cache_hits_expires_purges_and_persists_across_reopen() {
     assert_eq!(s3[0].name, "Inception (fetch 2)");
     assert_eq!(server_state.search_hits.load(Ordering::SeqCst), 2);
 
-    let m3 = router.fetch_title(&ids, MediaKind::Movie).await.unwrap();
+    let m3 = router
+        .fetch_title(&movie_ids, MediaKind::Movie)
+        .await
+        .unwrap();
     assert_eq!(m3.name, "Inception v1");
     assert_eq!(server_state.movie_hits.load(Ordering::SeqCst), 1);
 
@@ -244,6 +332,10 @@ async fn surreal_cache_hits_expires_purges_and_persists_across_reopen() {
     );
     let reopened_config = MetadataRouterConfig::empty()
         .with_sources_for(MediaKind::Movie, vec![dead_radarr])
+        .with_sources_for(
+            MediaKind::Series,
+            vec![Arc::clone(&dead_skyhook) as Arc<dyn MetadataSource>],
+        )
         .with_sources_for(MediaKind::Anime, vec![dead_skyhook])
         .with_fribb(
             FribbClient::new(format!("http://{dead_addr}/fribb"), Duration::from_secs(2)).unwrap(),
@@ -257,26 +349,47 @@ async fn surreal_cache_hits_expires_purges_and_persists_across_reopen() {
         .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
 
     let persisted_movie = reopened_router
-        .fetch_title(&ids, MediaKind::Movie)
+        .fetch_title(&movie_ids, MediaKind::Movie)
         .await
         .unwrap();
     assert_eq!(persisted_movie.name, "Inception v1");
 
-    let persisted_fribb = reopened_router.fetch_fribb_index().await.unwrap();
-    assert_eq!(persisted_fribb.entries().len(), 1);
-    assert_eq!(persisted_fribb.entries()[0].tvdb_id, Some(331753));
-
-    let persisted_xem = reopened_router
-        .fetch_xem_mapping("tvdb", 331753)
+    let persisted_series = reopened_router
+        .fetch_title(&series_ids, MediaKind::Series)
         .await
         .unwrap();
-    assert_eq!(persisted_xem.rows.len(), 1);
-    assert_eq!(persisted_xem.rows[0].tvdb.unwrap().absolute, Some(171));
+    assert_eq!(persisted_series.name, "Severance v1");
+
+    let persisted_anime = reopened_router
+        .fetch_anime_resolved(&anime_ids, None)
+        .await
+        .unwrap();
+    assert_eq!(persisted_anime.title.name, "Black Clover v1");
+    assert_eq!(persisted_anime.fribb_cours.len(), 1);
+    assert_eq!(
+        persisted_anime.xem.as_ref().unwrap().rows[0]
+            .tvdb
+            .unwrap()
+            .absolute,
+        Some(171)
+    );
 
     clock.advance(ChronoDuration::seconds(700));
     assert!(
         reopened_router
-            .fetch_title(&ids, MediaKind::Movie)
+            .fetch_title(&movie_ids, MediaKind::Movie)
+            .await
+            .is_err()
+    );
+    assert!(
+        reopened_router
+            .fetch_title(&series_ids, MediaKind::Series)
+            .await
+            .is_err()
+    );
+    assert!(
+        reopened_router
+            .fetch_title(&anime_ids, MediaKind::Anime)
             .await
             .is_err()
     );

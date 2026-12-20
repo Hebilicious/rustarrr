@@ -8,7 +8,7 @@ use rustarrr_domain::{
     MetadataQuery, MetadataSource, TitleMetadata,
 };
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 use crate::providers::{
     compute_aired_episode_count, dedup_strings, parse_date_ymd, parse_year_from_str, today_utc,
 };
@@ -16,13 +16,25 @@ use crate::secret::SecretString;
 
 pub const DEFAULT_ANIDB_BASE_URL: &str = "http://api.anidb.net:9001";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AniDbConfig {
     pub id: String,
     pub base_url: String,
     pub client: SecretString,
     pub client_ver: u16,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for AniDbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AniDbConfig")
+            .field("id", &self.id)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("client", &self.client)
+            .field("client_ver", &self.client_ver)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl AniDbConfig {

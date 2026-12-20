@@ -4,15 +4,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rustarrr_domain::{ExtensionError, ExternalIds, MediaKind, MetadataQuery, MetadataSource};
 use rustarrr_meta::{
-    AniDbConfig, AniDbProvider, AniListConfig, AniListProvider, InMemoryMetadataCache, MalConfig,
-    MalProvider, MetadataRouter, MetadataRouterConfig, RadarrProxyConfig, RadarrProxyProvider,
-    SkyHookConfig, SkyHookProvider, TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider, redact_url,
+    AniDbConfig, AniDbProvider, AniListConfig, AniListProvider, FribbClient, FribbEntry,
+    FribbEpisodeOffset, FribbSeasonRef, InMemoryMetadataCache, MalConfig, MalProvider,
+    MetadataRouter, MetadataRouterConfig, RadarrProxyConfig, RadarrProxyProvider, SkyHookConfig,
+    SkyHookProvider, TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider, XemClient,
+    http::MetaHttpResponse, redact_url,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -831,10 +833,385 @@ async fn secrets_are_redacted_in_debug_and_transport_errors() {
     let redacted = redact_url("https://alice:hunter2@proxy.example/v1/movie?api_key=XYZ#frag");
     assert_eq!(redacted, "https://proxy.example/v1/movie");
 
+    let proxy_skyhook_cfg =
+        SkyHookConfig::with_base_url("https://alice:skyhook_pass@proxy.example/sky?tok=SKY_Q");
+    let proxy_skyhook = SkyHookProvider::new(proxy_skyhook_cfg.clone()).unwrap();
+    let proxy_radarr_cfg =
+        RadarrProxyConfig::with_base_url("https://bob:radarr_pass@proxy.example/rad?key=RAD_Q");
+    let proxy_radarr = RadarrProxyProvider::new(proxy_radarr_cfg.clone()).unwrap();
+    let fribb_client = FribbClient::new(
+        "https://u:fribb_pass@proxy.example/fribb.json?sig=FRIBB_Q",
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let xem_client = XemClient::new(
+        "https://u:xem_pass@proxy.example/xem?sig=XEM_Q",
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    let proxy_debug = format!(
+        "{proxy_skyhook_cfg:?} {proxy_skyhook:?} {proxy_radarr_cfg:?} {proxy_radarr:?} {fribb_client:?} {xem_client:?}"
+    );
+    for secret in [
+        "skyhook_pass",
+        "SKY_Q",
+        "radarr_pass",
+        "RAD_Q",
+        "fribb_pass",
+        "FRIBB_Q",
+        "xem_pass",
+        "XEM_Q",
+    ] {
+        assert!(
+            !proxy_debug.contains(secret),
+            "Proxy/client Debug leaked secret: {secret}"
+        );
+    }
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer TOP_SECRET_JWT"),
+    );
+    resp_headers.insert(
+        header::SET_COOKIE,
+        HeaderValue::from_static("session=COOKIE_SECRET_VAL"),
+    );
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let resp = MetaHttpResponse {
+        status: 200,
+        headers: resp_headers,
+        body: r#"{"token":"BODY_SECRET_TOKEN"}"#.to_owned(),
+        redacted_url: "https://api.example/v4/login".to_owned(),
+    };
+    let resp_debug = format!("{resp:?}");
+    for secret in ["TOP_SECRET_JWT", "COOKIE_SECRET_VAL", "BODY_SECRET_TOKEN"] {
+        assert!(
+            !resp_debug.contains(secret),
+            "MetaHttpResponse Debug leaked secret: {secret}"
+        );
+    }
+
     let _: &dyn MetadataSource = &tmdb;
     let _: &dyn MetadataSource = &tvdb;
     let _: &dyn MetadataSource = &mal;
     let _: &dyn MetadataSource = &anilist;
     let _: &dyn MetadataSource = &anidb;
     assert!(matches!(tmdb_err, ExtensionError::Unavailable { .. }));
+}
+
+#[tokio::test]
+async fn tvdb_rejects_cross_origin_pagination_without_sending_bearer_token() {
+    let attacker_hits = Arc::new(AtomicUsize::new(0));
+    let attacker_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let attacker_addr = attacker_listener.local_addr().unwrap();
+    let attacker_app = Router::new().route(
+        "/steal",
+        get({
+            let hits = Arc::clone(&attacker_hits);
+            move || {
+                let hits = Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, Json(json!({"data": {"episodes": []}})))
+                }
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(attacker_listener, attacker_app).await.unwrap();
+    });
+
+    let tvdb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tvdb_addr = tvdb_listener.local_addr().unwrap();
+    let evil_next = format!("http://{attacker_addr}/steal");
+    let tvdb_app = Router::new()
+        .route(
+            "/v4/login",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({"data": {"token": "jwt-token-secret"}})),
+                )
+            }),
+        )
+        .route(
+            "/v4/series/{id}/extended",
+            get(|Path(id): Path<u64>| async move {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "data": {
+                            "id": id,
+                            "name": "Test Show",
+                            "firstAired": "2024-01-01"
+                        }
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/v4/series/{id}/episodes/default",
+            get({
+                let evil_next = evil_next.clone();
+                move || {
+                    let evil_next = evil_next.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "data": {"episodes": []},
+                                "links": {"next": evil_next}
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(tvdb_listener, tvdb_app).await.unwrap();
+    });
+
+    let tvdb = TvdbProvider::new(
+        TvdbConfig::new("tvdb-key").with_base_url(format!("http://{tvdb_addr}/v4")),
+    )
+    .unwrap();
+
+    let err = tvdb
+        .fetch_title(
+            &ExternalIds {
+                tvdb: Some(42),
+                ..ExternalIds::default()
+            },
+            MediaKind::Series,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExtensionError::Unavailable { .. }));
+    assert!(err.to_string().contains("cross-origin"));
+    assert_eq!(attacker_hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn tvdb_single_flight_login_and_generation_guarded_refresh() {
+    use tokio::sync::Barrier;
+
+    struct ConcurrentTvdbState {
+        login_calls: AtomicUsize,
+        active_generation: AtomicUsize,
+        unauthorized_barrier: Arc<Barrier>,
+    }
+
+    let state = Arc::new(ConcurrentTvdbState {
+        login_calls: AtomicUsize::new(0),
+        active_generation: AtomicUsize::new(1),
+        unauthorized_barrier: Arc::new(Barrier::new(2)),
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = Router::new()
+        .route(
+            "/v4/login",
+            post(|State(st): State<Arc<ConcurrentTvdbState>>| async move {
+                let n = st.login_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                (
+                    StatusCode::OK,
+                    Json(json!({"data": {"token": format!("jwt-gen-{n}")}})),
+                )
+            }),
+        )
+        .route(
+            "/v4/search",
+            get(
+                |State(st): State<Arc<ConcurrentTvdbState>>, headers: HeaderMap| async move {
+                    let expected = format!(
+                        "Bearer jwt-gen-{}",
+                        st.active_generation.load(Ordering::SeqCst)
+                    );
+                    let got = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if got != expected {
+                        if got == "Bearer jwt-gen-1" {
+                            st.unauthorized_barrier.wait().await;
+                        }
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"status": "expired"})));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "data": [{"tvdb_id": "100", "name": "Show", "type": "series"}]
+                        })),
+                    )
+                },
+            ),
+        )
+        .with_state(Arc::clone(&state));
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tvdb = Arc::new(
+        TvdbProvider::new(TvdbConfig::new("tvdb-key").with_base_url(format!("http://{addr}/v4")))
+            .unwrap(),
+    );
+    let q = MetadataQuery {
+        text: "Show".to_owned(),
+        kind: Some(MediaKind::Series),
+        year: None,
+    };
+
+    let (r1, r2, r3, r4) = tokio::join!(
+        tvdb.search(&q),
+        tvdb.search(&q),
+        tvdb.search(&q),
+        tvdb.search(&q),
+    );
+    assert!(r1.is_ok() && r2.is_ok() && r3.is_ok() && r4.is_ok());
+    assert_eq!(state.login_calls.load(Ordering::SeqCst), 1);
+
+    state.active_generation.store(2, Ordering::SeqCst);
+    let (u1, u2) = tokio::join!(tvdb.search(&q), tvdb.search(&q));
+    assert!(u1.is_ok() && u2.is_ok());
+    assert_eq!(state.login_calls.load(Ordering::SeqCst), 2);
+
+    let r_after = tvdb.search(&q).await.unwrap();
+    assert_eq!(r_after.len(), 1);
+    assert_eq!(state.login_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn split_cour_anime_entries_do_not_collide_in_router_cache() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = Router::new()
+        .route(
+            "/fribb/anime-list-full.json",
+            get(|| async {
+                let entries = vec![
+                    FribbEntry {
+                        media_type: Some("TV".to_owned()),
+                        tvdb_id: Some(267440),
+                        themoviedb_id: Some(1429),
+                        imdb_id: vec!["tt2560140".to_owned()],
+                        anidb_id: Some(13546),
+                        anilist_id: Some(99147),
+                        mal_id: Some(35760),
+                        season: Some(FribbSeasonRef {
+                            tvdb: Some(3),
+                            tmdb: Some(3),
+                        }),
+                        episode_offset: None,
+                    },
+                    FribbEntry {
+                        media_type: Some("TV".to_owned()),
+                        tvdb_id: Some(267440),
+                        themoviedb_id: Some(1429),
+                        imdb_id: vec!["tt2560140".to_owned()],
+                        anidb_id: Some(14444),
+                        anilist_id: Some(104578),
+                        mal_id: Some(38524),
+                        season: Some(FribbSeasonRef {
+                            tvdb: Some(3),
+                            tmdb: Some(3),
+                        }),
+                        episode_offset: Some(FribbEpisodeOffset {
+                            tvdb: Some(12),
+                            tmdb: Some(12),
+                        }),
+                    },
+                ];
+                (StatusCode::OK, Json(entries))
+            }),
+        )
+        .route(
+            "/anilist",
+            post(|Json(body): Json<Value>| async move {
+                let id = body
+                    .get("variables")
+                    .and_then(|v| v.get("id"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let (title, mal_id, eps) = if id == 99147 {
+                    ("Attack on Titan Season 3", 35760, 12)
+                } else {
+                    ("Attack on Titan Season 3 Part 2", 38524, 10)
+                };
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "data": {
+                            "Media": {
+                                "id": id,
+                                "idMal": mal_id,
+                                "title": {"english": title},
+                                "synonyms": [],
+                                "startDate": {"year": if id == 99147 { 2018 } else { 2019 }},
+                                "status": "FINISHED",
+                                "episodes": eps,
+                                "nextAiringEpisode": null,
+                                "airingSchedule": {"pageInfo": {"hasNextPage": false}, "nodes": []}
+                            }
+                        }
+                    })),
+                )
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let base = format!("http://{addr}");
+    let anilist = Arc::new(
+        AniListProvider::new(AniListConfig::with_endpoint(format!("{base}/anilist"))).unwrap(),
+    );
+    let config = MetadataRouterConfig::empty()
+        .with_sources_for(MediaKind::Anime, vec![anilist])
+        .with_fribb(
+            FribbClient::new(
+                format!("{base}/fribb/anime-list-full.json"),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        );
+    let router = MetadataRouter::new(config, Arc::new(InMemoryMetadataCache::new()));
+
+    let part1 = router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(99147),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(part1.title.name, "Attack on Titan Season 3");
+    assert_eq!(part1.title.aired_episode_count, Some(12));
+    assert_eq!(part1.title.external_ids.tvdb, Some(267440));
+    assert_eq!(part1.title.external_ids.anilist, Some(99147));
+
+    let part2 = router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(part2.title.name, "Attack on Titan Season 3 Part 2");
+    assert_eq!(part2.title.aired_episode_count, Some(10));
+    assert_eq!(part2.title.external_ids.tvdb, Some(267440));
+    assert_eq!(part2.title.external_ids.anilist, Some(104578));
 }

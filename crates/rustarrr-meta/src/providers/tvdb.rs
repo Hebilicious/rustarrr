@@ -10,9 +10,10 @@ use rustarrr_domain::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
+use url::Url;
 
-use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, trim_trailing_slash};
+use crate::http::{DEFAULT_HTTP_TIMEOUT, MetaHttpClient, redact_url, trim_trailing_slash};
 use crate::providers::{
     compute_aired_episode_count, dedup_strings, parse_date_ymd, parse_year_from_str, today_utc,
 };
@@ -22,13 +23,25 @@ pub const DEFAULT_TVDB_BASE_URL: &str = "https://api4.thetvdb.com/v4";
 const TVDB_TOKEN_LIFETIME_DAYS: i64 = 25;
 const MAX_EPISODE_PAGES: usize = 50;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TvdbConfig {
     pub id: String,
     pub base_url: String,
     pub api_key: SecretString,
     pub pin: Option<SecretString>,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for TvdbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TvdbConfig")
+            .field("id", &self.id)
+            .field("base_url", &redact_url(&self.base_url))
+            .field("api_key", &self.api_key)
+            .field("pin", &self.pin)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl TvdbConfig {
@@ -55,11 +68,24 @@ impl TvdbConfig {
 
 #[derive(Debug, Clone)]
 enum TvdbAuthState {
-    Unauthenticated,
+    Unauthenticated {
+        generation: u64,
+    },
     Authenticated {
         token: SecretString,
         expires_at: DateTime<Utc>,
+        generation: u64,
     },
+}
+
+impl TvdbAuthState {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Unauthenticated { generation } | Self::Authenticated { generation, .. } => {
+                *generation
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +93,7 @@ pub struct TvdbProvider {
     config: TvdbConfig,
     http: MetaHttpClient,
     auth: Arc<RwLock<TvdbAuthState>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl TvdbProvider {
@@ -75,7 +102,10 @@ impl TvdbProvider {
         Ok(Self {
             config,
             http,
-            auth: Arc::new(RwLock::new(TvdbAuthState::Unauthenticated)),
+            auth: Arc::new(RwLock::new(TvdbAuthState::Unauthenticated {
+                generation: 0,
+            })),
+            refresh_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -83,7 +113,7 @@ impl TvdbProvider {
         trim_trailing_slash(&self.config.base_url)
     }
 
-    async fn login(&self) -> Result<SecretString, ExtensionError> {
+    async fn login_locked(&self) -> Result<(SecretString, u64), ExtensionError> {
         let url = format!("{}/login", self.base_url());
         let body = match &self.config.pin {
             Some(pin) => json!({
@@ -105,28 +135,71 @@ impl TvdbProvider {
         let token = SecretString::new(resp.data.token);
         let expires_at = Utc::now() + ChronoDuration::days(TVDB_TOKEN_LIFETIME_DAYS);
         let mut guard = self.auth.write().await;
+        let next_gen = guard.generation().saturating_add(1);
         *guard = TvdbAuthState::Authenticated {
             token: token.clone(),
             expires_at,
+            generation: next_gen,
         };
-        Ok(token)
+        Ok((token, next_gen))
     }
 
-    async fn bearer_token(&self) -> Result<SecretString, ExtensionError> {
+    async fn bearer_token(&self) -> Result<(SecretString, u64), ExtensionError> {
         {
             let guard = self.auth.read().await;
-            if let TvdbAuthState::Authenticated { token, expires_at } = &*guard
+            if let TvdbAuthState::Authenticated {
+                token,
+                expires_at,
+                generation,
+            } = &*guard
                 && *expires_at > Utc::now()
             {
-                return Ok(token.clone());
+                return Ok((token.clone(), *generation));
             }
         }
-        self.login().await
+        let _refresh = self.refresh_lock.lock().await;
+        {
+            let guard = self.auth.read().await;
+            if let TvdbAuthState::Authenticated {
+                token,
+                expires_at,
+                generation,
+            } = &*guard
+                && *expires_at > Utc::now()
+            {
+                return Ok((token.clone(), *generation));
+            }
+        }
+        self.login_locked().await
     }
 
-    async fn invalidate_token(&self) {
-        let mut guard = self.auth.write().await;
-        *guard = TvdbAuthState::Unauthenticated;
+    async fn refresh_after_unauthorized(
+        &self,
+        rejected_generation: u64,
+    ) -> Result<(SecretString, u64), ExtensionError> {
+        let _refresh = self.refresh_lock.lock().await;
+        {
+            let guard = self.auth.read().await;
+            if let TvdbAuthState::Authenticated {
+                token,
+                expires_at,
+                generation,
+            } = &*guard
+                && *generation > rejected_generation
+                && *expires_at > Utc::now()
+            {
+                return Ok((token.clone(), *generation));
+            }
+        }
+        {
+            let mut guard = self.auth.write().await;
+            if guard.generation() == rejected_generation {
+                *guard = TvdbAuthState::Unauthenticated {
+                    generation: rejected_generation,
+                };
+            }
+        }
+        self.login_locked().await
     }
 
     async fn get_authed_json<T: serde::de::DeserializeOwned>(
@@ -135,8 +208,9 @@ impl TvdbProvider {
         query: &[(&str, &str)],
         context: &str,
     ) -> Result<T, ExtensionError> {
+        let mut token_and_gen = self.bearer_token().await?;
         for attempt in 0..2 {
-            let token = self.bearer_token().await?;
+            let (token, generation) = token_and_gen;
             let mut headers = HeaderMap::new();
             let header_val =
                 HeaderValue::from_str(&format!("Bearer {}", token.expose())).map_err(|_| {
@@ -158,7 +232,7 @@ impl TvdbProvider {
             {
                 Ok(parsed) => return Ok(parsed),
                 Err(ExtensionError::Unauthorized { .. }) if attempt == 0 => {
-                    self.invalidate_token().await;
+                    token_and_gen = self.refresh_after_unauthorized(generation).await?;
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -168,6 +242,34 @@ impl TvdbProvider {
             message: format!("tvdb authentication failed for {context}"),
         })
     }
+}
+
+fn validate_same_origin(base_url: &str, candidate: &str) -> Result<String, ExtensionError> {
+    let base = Url::parse(base_url).map_err(|_| ExtensionError::InvalidInput {
+        message: format!("invalid tvdb base url {}", redact_url(base_url)),
+    })?;
+    let resolved = base
+        .join(candidate.trim())
+        .map_err(|_| ExtensionError::Unavailable {
+            message: "tvdb pagination url is malformed".to_owned(),
+        })?;
+    if !resolved.username().is_empty() || resolved.password().is_some() {
+        return Err(ExtensionError::Unavailable {
+            message: format!(
+                "tvdb pagination url rejected: embedded credentials in {}",
+                redact_url(resolved.as_str())
+            ),
+        });
+    }
+    if resolved.origin() != base.origin() {
+        return Err(ExtensionError::Unavailable {
+            message: format!(
+                "tvdb pagination url rejected: cross-origin target {}",
+                redact_url(resolved.as_str())
+            ),
+        });
+    }
+    Ok(resolved.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,17 +473,15 @@ impl MetadataSource for TvdbProvider {
             });
         }
 
-        let series_url = format!("{}/series/{tvdb_id}/extended", self.base_url());
+        let base = self.base_url();
+        let series_url = format!("{base}/series/{tvdb_id}/extended");
         let series_resp: TvdbEnvelope<TvdbSeriesExtended> = self
             .get_authed_json(&series_url, &[], "tvdb-series")
             .await?;
         let detail = series_resp.data;
 
         let mut episodes = Vec::new();
-        let mut next_url = Some(format!(
-            "{}/series/{tvdb_id}/episodes/default",
-            self.base_url()
-        ));
+        let mut next_url = Some(format!("{base}/series/{tvdb_id}/episodes/default"));
         for _ in 0..MAX_EPISODE_PAGES {
             let Some(page_url) = next_url.take() else {
                 break;
@@ -399,10 +499,14 @@ impl MetadataSource for TvdbProvider {
                     canon_status: CanonStatus::Unknown,
                 });
             }
-            next_url = page
+            next_url = match page
                 .links
                 .and_then(|l| l.next)
-                .filter(|s| !s.trim().is_empty());
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(raw_next) => Some(validate_same_origin(&base, &raw_next)?),
+                None => None,
+            };
         }
 
         let aliases = dedup_strings(
