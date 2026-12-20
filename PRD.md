@@ -102,6 +102,7 @@ rustarrr embraces **SurrealDB 4.1** (`surrealdb::engine::any`, pure-Rust `kv-sur
 | 2026-12-20 | DTO-clean native Rust traits in v1; optional `wasmtime` plugin host post-public | Keeps Pi binary/RAM/startup lean while Cardigann YAML and Rego already handle the volatile parts; leaves a zero-rewrite seam for third-party WASM plugins later |
 | 2026-12-20 | Adopt Scryer's best ideas cleanly (`mediaprobe`, multi-source anime, crash-safe `crc-turbo` ops, durable-before-fanout, modern audio sync) | Pure-Rust bounded-I/O probing, stronger anime accuracy, crash safety, and drops unmaintained 2019 `alass-core`; strictly clean-room / Apache-2.0 crates only |
 | 2026-12-20 | Include production hardening (configurable move/no-seed default, subtitle guard/extract/translate, RD DMCA→BT fallback, anime guards, 4-place delete, readiness event); skip MP4→MKV remux | Covers real-world failure modes proven in daily use without legacy player workarounds |
+| 2026-12-20 | Trigger SQLite WAL + FTS5 storage fallback for Raspberry Pi 5 target after SurrealDB 4.1.2 ARM64 benchmark failed both gates | Both embedded `surrealkv://` (77.9 MiB idle RSS, 185.6 MB/day writes) and `ws://` server (230.6 MiB combined idle RSS, 187.7 MB/day writes) missed the `< 40 MiB` RSS and `< 50 MB/day` flash-write targets on Raspberry Pi 5 XFS storage (see Storage benchmark below) |
 
 ## Requirements
 
@@ -167,6 +168,51 @@ Publishes multi-arch (`linux/arm64` + `linux/amd64`) container images built in C
 | Agents | Catalog passes `acid-cat check --strict` with deterministic code-to-JSON parity; every capability and event passes `Session`, CLI, MCP (`checkMcpSkills`), HTTP, and Cap'n Proto client tests |
 | Data | No title, file, or history lost in the import from existing apps (counts compared) |
 | Storage | With a realistic library and a month of history: SurrealDB embedded (`surrealkv://`) under 40 MiB RSS and under 50 MB/day written to flash/SD. Above either, measure SurrealDB server (`ws://`); build a SQLite fallback only if both fail |
+
+### Storage benchmark (ARM64 Pi 5)
+
+**Verdict:** Both SurrealDB 4.1.2 modes (`surrealkv://` embedded — default and URI-tuned — and `surrealdb/surrealdb:v4.1.2` `ws://` server) fail both the `< 40 MiB` storage RSS gate and the `< 50 MB/day` flash-write gate on Raspberry Pi 5. Per the storage gate above, the **SQLite contingency is triggered** for production ARM64 deployment.
+
+**Hardware & methodology:** Measured on a Raspberry Pi 5 (ARM64, 4 cores, 8 GiB RAM, 4 KiB pages, Linux 6.18, `local-path` XFS storage; load average 1.22–2.15 during runs) with a stripped release `aarch64` build of [`store_bench`](crates/rustarrr-store/examples/store_bench.rs) (`surrealdb` 4.1.2 / `surrealkv` 1.4.0, 104 MiB stripped binary).
+
+- **Baseline + 30-day history (`--phase seed --scale full`):** 200 titles (100 movies, 70 series, 30 anime), 200 seasons, 2,000 episodes, 500 baseline media files + 500 subtitles, plus 30 days of synthetic activity (96 evaluated releases/day, 8 grabs/day, 32 download progress updates/day, 8 imports/day, 16 verified subtitle upserts/day triggering `DEFINE EVENT subtitle_readiness`, 8 operational events/day, 4 indexer updates/day → 2,880 releases, 240 downloads, 740 media files, 980 subtitles, 2,420 contiguous `event_log` rows; final on-disk DB size 9.23 MB logical).
+- **Idle RSS (`--phase idle --settle-ms 2000`):** 5 alternating fresh-process runs per mode with an open `LIVE SELECT * FROM event_log` subscription and 1 point lookup.
+- **Steady-state 5-day workload (`--phase steady --day-index 31 --days 5`):** 5 consecutive simulated days (days 31–35, 172 write transactions + 64 live events verified via `EventSubscription` + 24 FTS `search_titles` + 12 `missing_subtitles_for_aired_episodes` + 16 `grab_provenance` + 4 `delete_targets` + 24 `get_title` per day) inside a continuous daemon process, sampling `/proc/<pid>/status`, `/proc/<pid>/smaps_rollup`, `/proc/<pid>/io` (`write_bytes`, `wchar`, `syscw`) before and after `sync`, and directory sizes.
+- **Verification (`--phase verify --expected-days-total 35`):** Fresh-process restart check confirming 0 errors, FTS hits, latest-day grab provenance, missing-subtitle graph results, and 2,740/2,740 contiguous `event_log` sequences (`1..=2740`).
+
+**Reproducible commands:**
+
+```sh
+# Embedded (default)
+store_bench --mode embedded --phase seed   --scale full --data-dir /bench-data/embedded-default
+store_bench --mode embedded --phase idle   --scale full --settle-ms 2000 --data-dir /bench-data/embedded-default
+store_bench --mode embedded --phase steady --scale full --day-index 31 --days 5 --data-dir /bench-data/embedded-default
+store_bench --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/embedded-default
+
+# Embedded (URI-tuned; embedded surrealdb-engine-local 4.1.2 ignores SURREAL_* env vars)
+store_bench --mode embedded --phase steady --scale full --day-index 31 --days 5 \
+  --data-dir /bench-data/embedded-tuned \
+  --surrealkv-query "block_cache_capacity=16777216&max_memtable_size=8388608&vlog_max_file_size=16777216&sync=every"
+
+# Server (ws:// against surrealdb/surrealdb:v4.1.2 backed by surrealkv:// on the same XFS volume)
+store_bench --mode ws --phase steady --scale full --day-index 31 --days 1 \
+  --ws-url ws://127.0.0.1:8000 --user root --pass benchpass --data-dir /bench-data/ws-default
+```
+
+**Raw ARM64 Raspberry Pi 5 results (median and min–max range across `n = 5` runs/days; `errors = 0` on all runs):**
+
+| Mode | Idle VmRSS (Anon / File) | Active VmRSS (Peak VmHWM) | Flash `write_bytes`/day | Logical `wchar`/day | Day runtime | On-disk DB (35d) | Gate result |
+|---|---|---|---|---|---|---|---|
+| Embedded `surrealkv://` (default) | **77.91 MiB** (77.82–78.86)<br>22.62 / 55.29 MiB | **100.09 MiB** (92.36–104.03)<br>peak 104.03 MiB | **185.60 MB/day** (183.50–192.94) | 283.6 KB/day | 3,797 ms (3,681–4,027) | 9.74 MB | Fails RSS (>40 MiB) & writes (>50 MB/day) |
+| Embedded `surrealkv://` (URI-tuned `16M/8M/16M`, `sync=every`) | **80.73 MiB** (79.93–80.93)<br>25.38 / 55.35 MiB | **102.33 MiB** (94.28–106.42)<br>peak 106.48 MiB | **185.60 MB/day** (184.55–192.94) | 283.3 KB/day | 3,671 ms (3,588–3,790) | 9.74 MB | Fails RSS (>40 MiB) & writes (>50 MB/day) |
+| Server `ws://` (`surrealdb:v4.1.2` + client) | **230.59 MiB** combined (222.89–252.57)<br>client 17.13 (6.98 / 10.16) + server 213.46 (158.77 / 54.68) | **200.73 MiB** combined (197.93–204.15)<br>client 17.30 (peak 17.43) + server 183.36 | **187.70 MB/day** (95.42–188.74) | 1,541 KB/day | 3,575 ms (3,494–3,647) | 33.6 MB (active WAL) | Fails RSS (>40 MiB; exceeds 80 MiB app idle) & writes (>50 MB/day) |
+
+**Root-cause limiters:**
+
+1. **RSS limiter (executable `RssFile` + server baseline):** Linking embedded `surrealdb` 4.1.2 (`surrealdb-core`, `surrealdb-idx`, `surrealkv`, `object_store`, `lindera`) produces a 104 MiB stripped `aarch64` binary that demand-pages **55.3 MiB of read-only `RssFile`** at idle before heap allocations (`22.6 MiB` `RssAnon`), putting storage alone at **77.9 MiB** idle (`77.2 MiB` PSS) with almost no headroom inside the `< 80 MiB` whole-app idle goal. Isolating SurrealDB behind `ws://` reduces the client to 17.1 MiB, but `surrealdb/surrealdb:v4.1.2` starts at **77.0 MiB** on an empty DB and grows to **183–213 MiB** (`127–159 MiB` `RssAnon` + `55 MiB` `RssFile`) on the 30-day dataset.
+2. **Flash write-amplification limiter (655× amplification, exactly 1.00 MiB per `fdatasync()`):** `surrealdb-kvs-surrealkv` 4.1.2 hardcodes `.with_wal_preallocation(true)`, and `surrealkv` 1.4.0 preallocates 32 MiB WAL segments by writing zeros in **1 MiB (`1,048,576`-byte)** chunks (`PreallocFile::zeros()`). On Linux 6.18 XFS, those 1 MiB writes instantiate 1 MiB large page-cache folios, so every ~1.6 KB transaction commit followed by `fdatasync()` submits a full **1,048,576 bytes (1.00 MiB)** to flash (`175–184 syncs/day → 183.5–192.9 MB/day` for `283.6 KB/day` logical writes; seeding the 9.23 MB DB wrote 5.99 GB embedded / 4.30 GB server). A standalone 100-commit (1,600 B + `fsync`) control test on the exact same XFS volume confirmed the mechanism: plain append wrote **5.52 KiB/sync** (~0.95 MB/day for 172 commits), 64 KiB-chunk zero-preallocation wrote **65.28 KiB/sync**, and 1 MiB-chunk zero-preallocation wrote **1,024.00 KiB/sync** (`104,857,600` bytes). Interval sync (`?sync=1s` → 5.24 MB/day, `?sync=5s` → 2.10 MB/day) only hides this when a full day is compressed into 3.5 seconds; in real 24-hour operation where 96 RSS ticks occur 15 minutes apart, `sync=5s` still triggers ~120–172 separate `fdatasync()` calls/day (~126–180 MB/day).
+
+**Storage decision:** Build the **SQLite (`WAL` + `FTS5`) fallback backend** behind `rustarrr-store`'s public API as the default storage engine for the Raspberry Pi 5 target: atomic `BEGIN IMMEDIATE` transactions commit state and `event_log` together before in-process `tokio::sync::broadcast` fanout (preserving cursor-recoverable `EventSubscription` semantics with zero polling), avoiding both the 55.3 MiB `surrealdb-core` `RssFile` floor and SurrealKV's 1 MiB/sync XFS write amplification (~0.95 MB/day expected for plain WAL append + `fsync`). Keep the existing SurrealDB 4.1.2 implementation and `store_bench` harness intact until the SQLite backend replaces or sits beside it in a dedicated follow-up issue.
 
 ## Milestones
 
