@@ -8,8 +8,8 @@ use surrealdb::types::{Datetime, RecordId, RecordIdKey, SurrealValue};
 
 use crate::error::{StoreError, StoreResult};
 use crate::types::{
-    DownloadCheckpoint, EventRecord, IndexerRecord, MetadataCacheEntry, ProfileRecord, RecordRef,
-    RulePackRecord,
+    DownloadCheckpoint, EventRecord, ImportJournalMode, ImportJournalRecord, ImportJournalState,
+    IndexerRecord, MediaTarget, MetadataCacheEntry, ProfileRecord, RecordRef, RulePackRecord,
 };
 
 pub(crate) fn record_id_key_string(id: &RecordId) -> String {
@@ -543,5 +543,127 @@ impl MetadataCacheRow {
             cached_at: self.cached_at.into_inner(),
             expires_at: self.expires_at.into_inner(),
         }
+    }
+}
+
+pub(crate) fn import_journal_state_to_str(state: ImportJournalState) -> &'static str {
+    match state {
+        ImportJournalState::Planned => "planned",
+        ImportJournalState::Staging => "staging",
+        ImportJournalState::Verifying => "verifying",
+        ImportJournalState::Committing => "committing",
+        ImportJournalState::Committed => "committed",
+        ImportJournalState::Failed => "failed",
+        ImportJournalState::RolledBack => "rolled_back",
+    }
+}
+
+pub(crate) fn import_journal_state_from_str(value: &str) -> StoreResult<ImportJournalState> {
+    match value {
+        "planned" => Ok(ImportJournalState::Planned),
+        "staging" => Ok(ImportJournalState::Staging),
+        "verifying" => Ok(ImportJournalState::Verifying),
+        "committing" => Ok(ImportJournalState::Committing),
+        "committed" => Ok(ImportJournalState::Committed),
+        "failed" => Ok(ImportJournalState::Failed),
+        "rolled_back" => Ok(ImportJournalState::RolledBack),
+        other => Err(StoreError::Serialization(format!(
+            "unknown import_journal state: {other}"
+        ))),
+    }
+}
+
+pub(crate) fn import_journal_mode_to_str(mode: ImportJournalMode) -> &'static str {
+    match mode {
+        ImportJournalMode::MoveAndRemove => "move_and_remove",
+        ImportJournalMode::Hardlink => "hardlink",
+        ImportJournalMode::HardlinkOrCopy => "hardlink_or_copy",
+    }
+}
+
+pub(crate) fn import_journal_mode_from_str(value: &str) -> StoreResult<ImportJournalMode> {
+    match value {
+        "move_and_remove" => Ok(ImportJournalMode::MoveAndRemove),
+        "hardlink" => Ok(ImportJournalMode::Hardlink),
+        "hardlink_or_copy" => Ok(ImportJournalMode::HardlinkOrCopy),
+        other => Err(StoreError::Serialization(format!(
+            "unknown import_journal mode: {other}"
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct ImportJournalRow {
+    pub id: RecordId,
+    pub state: String,
+    pub target_table: String,
+    pub target_id: String,
+    pub download_id: Option<String>,
+    pub media_file_id: String,
+    pub source_path: String,
+    pub stage_path: String,
+    pub dest_path: String,
+    pub mode: String,
+    pub source_size_bytes: Option<i64>,
+    pub source_crc32: Option<i64>,
+    pub staged_crc32: Option<i64>,
+    pub required_subtitle_languages: Vec<String>,
+    pub error: Option<String>,
+    pub created_at: Datetime,
+    pub updated_at: Datetime,
+}
+
+impl ImportJournalRow {
+    pub(crate) fn into_record(self) -> StoreResult<ImportJournalRecord> {
+        let target = match self.target_table.as_str() {
+            "title" => MediaTarget::Title { id: self.target_id },
+            "episode" => MediaTarget::Episode { id: self.target_id },
+            other => {
+                return Err(StoreError::Serialization(format!(
+                    "unknown import target table: {other}"
+                )));
+            }
+        };
+        let source_size_bytes = self
+            .source_size_bytes
+            .map(|n| {
+                u64::try_from(n).map_err(|_| {
+                    StoreError::Serialization(format!("invalid source_size_bytes: {n}"))
+                })
+            })
+            .transpose()?;
+        let source_crc32 = self
+            .source_crc32
+            .map(|c| {
+                u32::try_from(c)
+                    .map_err(|_| StoreError::Serialization(format!("invalid source_crc32: {c}")))
+            })
+            .transpose()?;
+        let staged_crc32 = self
+            .staged_crc32
+            .map(|c| {
+                u32::try_from(c)
+                    .map_err(|_| StoreError::Serialization(format!("invalid staged_crc32: {c}")))
+            })
+            .transpose()?;
+        Ok(ImportJournalRecord {
+            id: record_id_key_string(&self.id),
+            state: import_journal_state_from_str(&self.state)?,
+            target,
+            download_id: self.download_id,
+            media_file_id: self.media_file_id,
+            source_path: self.source_path,
+            stage_path: self.stage_path,
+            dest_path: self.dest_path,
+            mode: import_journal_mode_from_str(&self.mode)?,
+            source_size_bytes,
+            source_crc32,
+            staged_crc32,
+            required_subtitle_languages: self.required_subtitle_languages,
+            error: self.error,
+            created_at: self.created_at.into_inner(),
+            updated_at: self.updated_at.into_inner(),
+        })
     }
 }

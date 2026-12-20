@@ -1,0 +1,56 @@
+use std::path::PathBuf;
+
+use rustarrr_domain::ExtensionError;
+use rustarrr_store::StoreError;
+use thiserror::Error;
+
+use crate::delete::DeleteReport;
+use crate::machine::TransitionError;
+
+#[derive(Debug, Error)]
+pub enum ImportError {
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    #[error("path `{path}` escapes configured roots")]
+    PathContainment { path: PathBuf },
+
+    #[error("media probe failed: {0}")]
+    Probe(String),
+
+    #[error(
+        "crc32 verification failed: expected {expected:#010x} ({expected_size} bytes), got {actual:#010x} ({actual_size} bytes)"
+    )]
+    ChecksumMismatch {
+        expected: u32,
+        actual: u32,
+        expected_size: u64,
+        actual_size: u64,
+    },
+
+    #[error("hardlink failed across devices from `{source_path}` to `{stage_path}`")]
+    CrossDeviceHardlink {
+        source_path: PathBuf,
+        stage_path: PathBuf,
+    },
+
+    #[error("invalid import state transition: {0}")]
+    Transition(#[from] TransitionError),
+
+    #[error("injected fault at `{stage}`")]
+    FaultInjected { stage: &'static str },
+
+    #[error("store error: {0}")]
+    Store(#[from] StoreError),
+
+    #[error("extension error: {0}")]
+    Extension(#[from] ExtensionError),
+
+    #[error("i/o error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("partial delete failure ({count} place(s) failed); database records preserved for retry", count = report.failures.len())]
+    PartialDelete { report: Box<DeleteReport> },
+}
+
+pub type ImportResult<T> = Result<T, ImportError>;
