@@ -938,4 +938,39 @@ fn sparse_ongoing_schedule_with_future_row_and_specials_only_pack_are_guarded() 
         !d_s00.allowed,
         "future S00 pack must not bypass date validation"
     );
+
+    let past_sparse_episodes = vec![
+        EpisodeMetadata {
+            season_number: 1,
+            episode_number: 2,
+            absolute_number: Some(2),
+            name: Some("Ep 2".to_owned()),
+            air_date: Some(NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()),
+            canon_status: CanonStatus::Canon,
+        },
+        EpisodeMetadata {
+            season_number: 1,
+            episode_number: 3,
+            absolute_number: Some(3),
+            name: Some("Ep 3".to_owned()),
+            air_date: Some(NaiveDate::from_ymd_opt(2026, 4, 8).unwrap()),
+            canon_status: CanonStatus::Canon,
+        },
+    ];
+    let past_sparse_title = TitleMetadata {
+        name: "Capped Sparse Anime".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        aired_episode_count: Some(1),
+        episodes: past_sparse_episodes.clone(),
+    };
+    let past_sparse_map = AnimeEpisodeMap::build(&past_sparse_episodes, None, &[], None);
+    let s01_pack = parse_release("Capped.Sparse.Anime.S01.1080p.WEB-DL", MediaKind::Series);
+    let d_s01 = evaluate_aired_guard(&s01_pack, &past_sparse_title, Some(&past_sparse_map), today);
+    assert!(
+        !d_s01.allowed,
+        "sparse pack exceeding authoritative aired_episode_count must be rejected"
+    );
 }

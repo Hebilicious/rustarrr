@@ -344,11 +344,18 @@ pub fn evaluate_aired_guard_with_completeness(
             let season_aired = count_aired_in_season(map, season, today);
             let total_in_season = eps.len() as u32;
             let capped_by_total = season > 0
-                && completeness == EpisodeListCompleteness::Complete
                 && total_aired.is_some_and(|cap| {
-                    eps.iter()
-                        .filter_map(|e| map.regular_ordinal(e.tvdb_season, e.tvdb_episode))
-                        .any(|ord| ord > cap)
+                    eps.iter().any(|e| {
+                        let rank = match completeness {
+                            EpisodeListCompleteness::Complete => {
+                                map.regular_ordinal(e.tvdb_season, e.tvdb_episode)
+                            }
+                            EpisodeListCompleteness::Partial => {
+                                e.tvdb_absolute.or(Some(e.tvdb_episode))
+                            }
+                        };
+                        rank.is_some_and(|position| position > cap)
+                    })
                 });
             if season_aired == 0 {
                 rejections.push(AiredGuardRejection::SeasonNotFound {
