@@ -51,14 +51,14 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     <item>
       <title>Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb</title>
       <guid>https://tracker.test/dl/passkey12345/file.torrent</guid>
-      <link>https://user:pass@tracker.invalid/dl/1?apikey=torzsecret123</link>
+      <link>https://user:pass@tracker.invalid/dl/torzpathpasskey/1?apikey=torzsecret123</link>
       <size>4200000000</size>
       <torznab:attr name="seeders" value="50"/>
     </item>
     <item>
       <title>[SubsPlease] Starlight Blade - 15 (1080p) [DEADBEEF].mkv</title>
       <guid>guid-anime-unaired</guid>
-      <link>magnet:?xt=urn:btih:1111111111111111111111111111111111111111&amp;tr=https%3A%2F%2Fu%3Apw%40tracker.invalid%2Fannounce%3Fpasskey%3Dmagsecret999</link>
+      <link>magnet:?xt=urn:btih:1111111111111111111111111111111111111111&amp;dn=Starlight.Blade.15&amp;tr=https%3A%2F%2Fu%3Apw%40tracker.invalid%2Fannounce%2Ftrpathpasskey99%3Fpasskey%3Dmagsecret999&amp;xs=https%3A%2F%2Fu%3Apw%40xs.invalid%2Fdl%2Fxspathpasskey99%2Ffile.torrent&amp;as=https%3A%2F%2Fu%3Apw%40as.invalid%2Fdl%2Faspathpasskey99%2Ffile.torrent</link>
       <size>1400000000</size>
       <torznab:attr name="seeders" value="80"/>
     </item>
@@ -429,7 +429,9 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         guid: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&xs=https://user:pass@example.test/secret&tr=https://u:p@t.invalid/ann?passkey=magguidsecret".to_owned(),
         indexer_id: "secondary-indexer".to_owned(),
         title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
-        download_url: Some("https://u2:p2@second.invalid/get?passkey=secpass456".to_owned()),
+        download_url: Some(
+            "https://u2:p2@second.invalid/dl/dlpathpasskey77/get?passkey=secpass456".to_owned(),
+        ),
         magnet_uri: None,
         info_hash: None,
         size_bytes: Some(4_300_000_000),
@@ -554,14 +556,35 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             "opaque guid digest must be hex: {}",
             persisted_rel.guid
         );
+        assert!(
+            persisted_rel.download_url.is_none(),
+            "shadow persistence must omit download_url: {:?}",
+            persisted_rel.download_url
+        );
         let serialized = serde_json::to_string(&persisted_rel).expect("serialize release");
         assert!(
             !serialized.contains("passkey12345"),
             "leaked path passkey: {serialized}"
         );
         assert!(
+            !serialized.contains("torzpathpasskey"),
+            "leaked torznab download_url path passkey: {serialized}"
+        );
+        assert!(
+            !serialized.contains("dlpathpasskey77"),
+            "leaked secondary download_url path passkey: {serialized}"
+        );
+        assert!(
             !serialized.contains("tracker.test"),
             "leaked guid host/path: {serialized}"
+        );
+        assert!(
+            !serialized.contains("tracker.invalid"),
+            "leaked torznab download_url host: {serialized}"
+        );
+        assert!(
+            !serialized.contains("second.invalid"),
+            "leaked secondary download_url host: {serialized}"
         );
         assert!(
             !serialized.contains("example.test"),
@@ -681,11 +704,36 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         .await
         .expect("get_release")
         .expect("persisted unaired release");
-    let unaired_json = serde_json::to_string(&persisted_unaired).expect("serialize");
     assert!(
-        !unaired_json.contains("magsecret999"),
-        "leaked magnet passkey: {unaired_json}"
+        persisted_unaired.download_url.is_none(),
+        "shadow persistence must omit download_url: {:?}",
+        persisted_unaired.download_url
     );
+    let persisted_magnet = persisted_unaired
+        .magnet_uri
+        .as_deref()
+        .expect("persisted magnet_uri");
+    assert!(
+        persisted_magnet.starts_with("magnet:?xt=")
+            && persisted_magnet.contains("1111111111111111111111111111111111111111")
+            && persisted_magnet.contains("dn=Starlight.Blade.15"),
+        "sanitized magnet_uri must retain xt/dn metadata: {persisted_magnet}"
+    );
+    let unaired_json = serde_json::to_string(&persisted_unaired).expect("serialize");
+    for leaked in [
+        "magsecret999",
+        "trpathpasskey99",
+        "xspathpasskey99",
+        "aspathpasskey99",
+        "tracker.invalid",
+        "xs.invalid",
+        "as.invalid",
+    ] {
+        assert!(
+            !unaired_json.contains(leaked),
+            "leaked magnet credential '{leaked}': {unaired_json}"
+        );
+    }
 
     let kinds: Vec<DivergenceKind> = cycle
         .evaluations

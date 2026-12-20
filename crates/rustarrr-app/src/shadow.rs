@@ -7,7 +7,7 @@ use rustarrr_domain::{
     TitleMetadata,
 };
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
-use rustarrr_meta::{evaluate_aired_guard, redact_url};
+use rustarrr_meta::evaluate_aired_guard;
 use rustarrr_parse::parse_release;
 use rustarrr_policy::{
     AppDialect, QualityProfile, QualityProfileItem, RegoModuleSource, ReleaseEvaluationInput,
@@ -896,34 +896,45 @@ fn sanitize_guid(raw: &str) -> String {
 fn sanitize_release_for_storage(release: &IndexerRelease) -> IndexerRelease {
     let mut clean = release.clone();
     clean.guid = sanitize_guid(&release.guid);
-    clean.download_url = release.download_url.as_deref().map(redact_url);
+    clean.download_url = None;
     clean.magnet_uri = release.magnet_uri.as_deref().map(sanitize_magnet_uri);
     clean
 }
 
 fn sanitize_magnet_uri(raw: &str) -> String {
-    let Ok(parsed) = Url::parse(raw) else {
-        return redact_inline_urls(raw);
+    let trimmed = raw.trim();
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return format!("redacted-magnet:sha256:{}", sha256_32_hex(trimmed));
     };
     if parsed.scheme() != "magnet" {
-        return redact_url(raw);
+        return format!("redacted-magnet:sha256:{}", sha256_32_hex(trimmed));
     }
     let mut rebuilt = Url::parse("magnet:?").expect("static magnet base");
+    let mut kept_any = false;
     {
         let mut pairs = rebuilt.query_pairs_mut();
         pairs.clear();
         for (k, v) in parsed.query_pairs() {
-            if k.eq_ignore_ascii_case("tr")
-                || k.eq_ignore_ascii_case("xs")
-                || k.eq_ignore_ascii_case("as")
-            {
-                pairs.append_pair(&k, &redact_url(&v));
+            let keep = if k.eq_ignore_ascii_case("xt") {
+                v.trim().to_ascii_lowercase().starts_with("urn:") && !v.contains("://")
+            } else if k.eq_ignore_ascii_case("dn") {
+                !v.contains("://")
+            } else if k.eq_ignore_ascii_case("xl") {
+                !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
             } else {
+                false
+            };
+            if keep {
                 pairs.append_pair(&k, &v);
+                kept_any = true;
             }
         }
     }
-    rebuilt.to_string()
+    if kept_any {
+        rebuilt.to_string()
+    } else {
+        format!("redacted-magnet:sha256:{}", sha256_32_hex(trimmed))
+    }
 }
 
 fn classify_divergence(
