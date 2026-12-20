@@ -427,12 +427,7 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         .await
         .expect("corrupt bus");
     corrupt_store
-        .append_event(
-            "library.ready",
-            Some("media_file"),
-            Some("missing"),
-            json!({}),
-        )
+        .append_event("episode.aired", None, json!({ "corrupt": true }), None)
         .await
         .expect("append malformed event");
     corrupt_bus
