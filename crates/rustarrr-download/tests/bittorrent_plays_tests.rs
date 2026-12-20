@@ -396,9 +396,57 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     drop(session1_b);
     wait_for_condition(
         || async { plays_cache.paused_background_torrents().await.is_empty() },
-        "RAII drop of last PlayStreamSession resumes paused background torrents",
+        "RAII drop of last PlayStreamSession should resume paused background torrents",
     )
     .await;
+
+    let session_m =
+        tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-2", 0, 1_004))
+            .await
+            .expect("begin_playback for manual-active test timed out")
+            .unwrap();
+    let manual_active_path = plays_dir.path().join("manual-active-flag.mkv");
+    tokio::fs::write(&manual_active_path, vec![0x33; 1_000])
+        .await
+        .unwrap();
+    plays_cache
+        .register_entry(PlayEntryRecord {
+            id: "manual-active".to_owned(),
+            torrent_id: None,
+            file_path: manual_active_path.clone(),
+            size_bytes: 1_000,
+            last_watched_at: 1_005,
+            kept: false,
+            actively_playing: true,
+        })
+        .await
+        .unwrap();
+
+    session_m.finish().await;
+    assert!(
+        plays_cache
+            .paused_background_torrents()
+            .await
+            .contains(&bg_item.id),
+        "background torrent stays paused while manual-active registration is still active"
+    );
+
+    plays_cache
+        .register_entry(PlayEntryRecord {
+            id: "manual-active".to_owned(),
+            torrent_id: None,
+            file_path: manual_active_path,
+            size_bytes: 1_000,
+            last_watched_at: 1_006,
+            kept: false,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        plays_cache.paused_background_torrents().await.is_empty(),
+        "clearing the last active registration via register_entry must resume paused background torrents"
+    );
 
     let play1_handle = bt.get_handle(&play1_item.id).unwrap();
     tokio::time::timeout(HANG_GUARD, play1_handle.wait_until_completed())
@@ -459,7 +507,11 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     let nested_dir = cache_dir.path().join("season-folder");
     tokio::fs::create_dir_all(&nested_dir).await.unwrap();
     let nested_retained_file = nested_dir.join("kept-episode.mkv");
+    let nested_evictable_sibling = nested_dir.join("evictable-sibling.mkv");
     tokio::fs::write(&nested_retained_file, vec![0x22; 2_000])
+        .await
+        .unwrap();
+    tokio::fs::write(&nested_evictable_sibling, vec![0x44; 2_000])
         .await
         .unwrap();
     eviction_mgr
@@ -660,6 +712,10 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     assert!(
         nested_retained_file.exists(),
         "evicting a parent directory containing a retained child file must NEVER delete the retained file"
+    );
+    assert!(
+        !nested_evictable_sibling.exists(),
+        "evicting a parent directory with a retained child must still delete eligible sibling files"
     );
     assert!(bt.get_handle(&ext_item.id).is_none());
     assert!(

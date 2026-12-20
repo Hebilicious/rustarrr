@@ -472,4 +472,98 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn seeding_progress_and_import_ordering_match_independent_model(
+        protocol in prop_oneof![Just(DownloadProtocol::BitTorrent), Just(DownloadProtocol::QBittorrent)],
+        target_ratio_bps in 1u32..=25_000,
+        max_seed_secs in prop::option::of(1u64..=3_600),
+        total_bytes in 100u64..=10_000,
+        seeding_actions in prop::collection::vec(
+            prop_oneof![
+                (0u64..=35_000, 0u64..=5_000).prop_map(|(uploaded, elapsed)| StepAction::SeedingProgress {
+                    uploaded,
+                    total: 0,
+                    elapsed,
+                }),
+                Just(StepAction::MarkImported),
+                any::<bool>().prop_map(|delete_files| StepAction::Cancel { delete_files }),
+            ],
+            1..20
+        ),
+    ) {
+        let policy = SeedingPolicy::HardlinkAndSeed {
+            target_ratio_bps,
+            max_seed_secs,
+        };
+        let mut machine = DownloadMachine::new(protocol, None, policy);
+        let mut model = IndependentModel::new(protocol, None, policy);
+
+        let prefix = [
+            StepAction::BeginSubmit,
+            StepAction::Submitted { waiting_cache: false },
+            StepAction::TransferCompleted { total: total_bytes },
+        ];
+        for (i, action) in prefix.iter().enumerate() {
+            let expected = model.advance(action);
+            let res = machine.apply(to_event(action, i));
+            prop_assert!(expected.accepted && res.is_ok());
+            prop_assert_eq!(machine.state(), model.state);
+        }
+        prop_assert_eq!(machine.state(), OrchestratorState::Seeding);
+
+        let mut hit_completed_from_seeding = false;
+        let mut steps: Vec<StepAction> = seeding_actions
+            .into_iter()
+            .map(|action| match action {
+                StepAction::SeedingProgress {
+                    uploaded, elapsed, ..
+                } => StepAction::SeedingProgress {
+                    uploaded,
+                    total: total_bytes,
+                    elapsed,
+                },
+                other => other,
+            })
+            .collect();
+        steps.push(StepAction::SeedingProgress {
+            uploaded: total_bytes.saturating_mul(u64::from(target_ratio_bps)).div_ceil(10_000) + 1,
+            total: total_bytes,
+            elapsed: max_seed_secs.unwrap_or(0),
+        });
+
+        for (offset, action) in steps.iter().enumerate() {
+            let before_state = machine.state();
+            let before_imported = machine.imported();
+            let expected = model.advance(action);
+            let res = machine.apply(to_event(action, offset + 10));
+
+            prop_assert_eq!(res.is_ok(), expected.accepted);
+            prop_assert_eq!(machine.state(), model.state);
+            prop_assert_eq!(machine.imported(), model.imported);
+
+            if let Ok(effects) = res {
+                let removed = effects
+                    .iter()
+                    .any(|e| matches!(e, MachineEffect::RemoveTorrentKeepFiles { .. }));
+                prop_assert_eq!(removed, expected.expect_remove_keep_files);
+
+                let cancelled = effects
+                    .iter()
+                    .any(|e| matches!(e, MachineEffect::CancelOnClient { .. }));
+                prop_assert_eq!(cancelled, expected.expect_cancel_client);
+
+                if before_state == OrchestratorState::Seeding
+                    && !before_imported
+                    && machine.state() == OrchestratorState::Completed
+                {
+                    hit_completed_from_seeding = true;
+                }
+            }
+        }
+
+        if !model.imported && model.state != OrchestratorState::Cancelled {
+            prop_assert!(hit_completed_from_seeding);
+        }
+    }
 }

@@ -215,8 +215,62 @@ impl PlayStreamSession {
     }
 }
 
-fn paths_overlap(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
+fn remove_unretained_children(
+    dir: &Path,
+    plays_dir: &Path,
+    retained_paths: &[PathBuf],
+    deleted_paths: &mut Vec<PathBuf>,
+) -> DownloadResult<()> {
+    let entries = std::fs::read_dir(dir).map_err(|e| {
+        DownloadError::Io(format!("failed reading directory `{}`: {e}", dir.display()))
+    })?;
+    for entry_res in entries {
+        let entry = entry_res
+            .map_err(|e| DownloadError::Io(format!("failed reading directory entry: {e}")))?;
+        let child_path = entry.path();
+        let meta = std::fs::symlink_metadata(&child_path)
+            .map_err(|e| DownloadError::Io(format!("failed inspecting child path: {e}")))?;
+        let safe_child = if meta.file_type().is_symlink() {
+            let parent = child_path.parent().ok_or_else(|| {
+                DownloadError::InvalidConfig("symlink child missing parent".to_owned())
+            })?;
+            let canon_parent = validate_contained_path(plays_dir, parent)?;
+            let name = child_path.file_name().ok_or_else(|| {
+                DownloadError::InvalidConfig("symlink child missing filename".to_owned())
+            })?;
+            canon_parent.join(name)
+        } else {
+            validate_contained_path(plays_dir, &child_path)?
+        };
+
+        if retained_paths.iter().any(|r| safe_child.starts_with(r)) {
+            continue;
+        }
+
+        if meta.file_type().is_dir() {
+            let contains_retained = retained_paths.iter().any(|r| r.starts_with(&safe_child));
+            if contains_retained {
+                remove_unretained_children(&safe_child, plays_dir, retained_paths, deleted_paths)?;
+                let is_empty = std::fs::read_dir(&safe_child)
+                    .map(|mut it| it.next().is_none())
+                    .unwrap_or(false);
+                if is_empty {
+                    let _ = std::fs::remove_dir(&safe_child);
+                }
+            } else {
+                std::fs::remove_dir_all(&safe_child).map_err(|e| {
+                    DownloadError::Io(format!("failed removing unretained subdirectory: {e}"))
+                })?;
+                deleted_paths.push(safe_child);
+            }
+        } else {
+            std::fs::remove_file(&safe_child).map_err(|e| {
+                DownloadError::Io(format!("failed removing unretained sibling file: {e}"))
+            })?;
+            deleted_paths.push(safe_child);
+        }
+    }
+    Ok(())
 }
 
 fn validate_contained_path(plays_dir: &Path, candidate: &Path) -> DownloadResult<PathBuf> {
@@ -333,18 +387,33 @@ impl PlaysCacheManager {
         let canonical = validate_contained_path(&self.inner.plays_dir, &record.file_path)?;
         record.file_path = canonical;
 
-        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let is_newer_watch = match &guard.last_watched_id {
-            None => true,
-            Some(prev_id) => guard
+        let to_resume = {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let was_active = guard
                 .entries
-                .get(prev_id)
-                .is_none_or(|prev| record.last_watched_at >= prev.last_watched_at),
+                .get(&record.id)
+                .is_some_and(|prev| prev.actively_playing);
+            let now_active = record.actively_playing;
+            let is_newer_watch = match &guard.last_watched_id {
+                None => true,
+                Some(prev_id) => guard
+                    .entries
+                    .get(prev_id)
+                    .is_none_or(|prev| record.last_watched_at >= prev.last_watched_at),
+            };
+            if is_newer_watch {
+                guard.last_watched_id = Some(record.id.clone());
+            }
+            guard.entries.insert(record.id.clone(), record);
+
+            if was_active && !now_active && !guard.has_any_active_play() {
+                guard.paused_background_torrents.iter().cloned().collect()
+            } else {
+                Vec::new()
+            }
         };
-        if is_newer_watch {
-            guard.last_watched_id = Some(record.id.clone());
-        }
-        guard.entries.insert(record.id.clone(), record);
+
+        self.inner.resume_background_torrents(to_resume).await;
         Ok(())
     }
 
@@ -547,23 +616,33 @@ impl PlaysCacheManager {
                 }
             }
 
-            let overlaps_retained = retained_paths
-                .iter()
-                .any(|retained| paths_overlap(retained, &safe_path));
-            if !overlaps_retained && tokio::fs::try_exists(&safe_path).await.unwrap_or(false) {
+            let covered_by_retained = retained_paths.iter().any(|r| safe_path.starts_with(r));
+            if !covered_by_retained && tokio::fs::try_exists(&safe_path).await.unwrap_or(false) {
                 let meta = tokio::fs::metadata(&safe_path)
                     .await
                     .map_err(|e| DownloadError::Io(format!("failed inspecting play path: {e}")))?;
                 if meta.is_dir() {
-                    tokio::fs::remove_dir_all(&safe_path).await.map_err(|e| {
-                        DownloadError::Io(format!("failed removing play directory: {e}"))
-                    })?;
+                    let contains_retained =
+                        retained_paths.iter().any(|r| r.starts_with(&safe_path));
+                    if contains_retained {
+                        remove_unretained_children(
+                            &safe_path,
+                            &self.inner.plays_dir,
+                            &retained_paths,
+                            &mut deleted_paths,
+                        )?;
+                    } else {
+                        tokio::fs::remove_dir_all(&safe_path).await.map_err(|e| {
+                            DownloadError::Io(format!("failed removing play directory: {e}"))
+                        })?;
+                        deleted_paths.push(safe_path);
+                    }
                 } else {
                     tokio::fs::remove_file(&safe_path).await.map_err(|e| {
                         DownloadError::Io(format!("failed removing play file: {e}"))
                     })?;
+                    deleted_paths.push(safe_path);
                 }
-                deleted_paths.push(safe_path);
             }
         }
 
