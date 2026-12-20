@@ -1432,6 +1432,11 @@ async fn run_seed(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
 }
 
 async fn run_idle(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let _ = args
+        .data_dir
+        .as_deref()
+        .map(|p| measure_disk_usage(p, false))
+        .transpose()?;
     let io_start = read_proc_io()?;
     let started = Instant::now();
 
@@ -1577,6 +1582,11 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
 }
 
 async fn run_verify(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let _ = args
+        .data_dir
+        .as_deref()
+        .map(|p| measure_disk_usage(p, false))
+        .transpose()?;
     let days_total = args
         .expected_days_total
         .unwrap_or(args.scale.history_days + args.days);
