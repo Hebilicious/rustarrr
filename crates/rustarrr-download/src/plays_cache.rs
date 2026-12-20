@@ -33,9 +33,19 @@ pub struct EvictionOutcome {
 struct PlaysCacheState {
     entries: BTreeMap<String, PlayEntryRecord>,
     last_watched_id: Option<String>,
-    active_play_ids: BTreeSet<String>,
-    active_play_torrents: BTreeSet<String>,
+    active_play_counts: BTreeMap<String, usize>,
+    active_torrent_counts: BTreeMap<String, usize>,
     paused_background_torrents: BTreeSet<String>,
+}
+
+impl PlaysCacheState {
+    fn has_any_active_play(&self) -> bool {
+        !self.active_play_counts.is_empty() || self.entries.values().any(|e| e.actively_playing)
+    }
+
+    fn is_entry_active(&self, id: &str, record: &PlayEntryRecord) -> bool {
+        record.actively_playing || self.active_play_counts.get(id).copied().unwrap_or(0) > 0
+    }
 }
 
 struct PlaysCacheInner {
@@ -48,25 +58,38 @@ struct PlaysCacheInner {
 }
 
 impl PlaysCacheInner {
-    fn release_active_play_locked(&self, play_id: &str) -> Vec<String> {
+    fn release_active_play_locked(&self, play_id: &str, torrent_id: Option<&str>) -> Vec<String> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let torrent_id = guard.entries.get_mut(play_id).and_then(|entry| {
-            entry.actively_playing = false;
+
+        let remaining_for_entry = if let Some(count) = guard.active_play_counts.get_mut(play_id) {
+            *count = count.saturating_sub(1);
+            let left = *count;
+            if left == 0 {
+                guard.active_play_counts.remove(play_id);
+            }
+            left
+        } else {
+            0
+        };
+
+        let entry_tid = guard.entries.get_mut(play_id).and_then(|entry| {
+            if remaining_for_entry == 0 {
+                entry.actively_playing = false;
+            }
             entry.torrent_id.clone()
         });
 
-        guard.active_play_ids.remove(play_id);
-
-        if let Some(tid) = torrent_id {
-            let still_playing_same_torrent = guard.entries.values().any(|entry| {
-                entry.actively_playing && entry.torrent_id.as_deref() == Some(tid.as_str())
-            });
-            if !still_playing_same_torrent {
-                guard.active_play_torrents.remove(&tid);
+        let effective_tid = torrent_id.map(str::to_owned).or(entry_tid);
+        if let Some(tid) = effective_tid
+            && let Some(count) = guard.active_torrent_counts.get_mut(&tid)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                guard.active_torrent_counts.remove(&tid);
             }
         }
 
-        if guard.active_play_ids.is_empty() && !guard.entries.values().any(|e| e.actively_playing) {
+        if !guard.has_any_active_play() {
             guard.paused_background_torrents.iter().cloned().collect()
         } else {
             Vec::new()
@@ -91,9 +114,9 @@ impl PlaysCacheInner {
         }
     }
 
-    async fn end_playback_internal(&self, play_id: &str) {
+    async fn end_playback_internal(&self, play_id: &str, torrent_id: Option<&str>) {
         let _op_guard = self.ops_lock.lock().await;
-        let to_resume = self.release_active_play_locked(play_id);
+        let to_resume = self.release_active_play_locked(play_id, torrent_id);
         self.resume_background_torrents(to_resume).await;
     }
 }
@@ -101,6 +124,7 @@ impl PlaysCacheInner {
 pub struct ActivePlayGuard {
     inner: Arc<PlaysCacheInner>,
     play_id: String,
+    torrent_id: String,
     finished: AtomicBool,
 }
 
@@ -111,7 +135,15 @@ impl ActivePlayGuard {
 
     pub async fn finish(self) {
         if !self.finished.swap(true, Ordering::SeqCst) {
-            self.inner.end_playback_internal(&self.play_id).await;
+            let inner = Arc::clone(&self.inner);
+            let play_id = self.play_id.clone();
+            let torrent_id = self.torrent_id.clone();
+            let _ = tokio::spawn(async move {
+                inner
+                    .end_playback_internal(&play_id, Some(torrent_id.as_str()))
+                    .await;
+            })
+            .await;
         }
     }
 }
@@ -119,19 +151,20 @@ impl ActivePlayGuard {
 impl Drop for ActivePlayGuard {
     fn drop(&mut self) {
         if !self.finished.swap(true, Ordering::SeqCst) {
-            let to_resume = self.inner.release_active_play_locked(&self.play_id);
+            let to_resume = self
+                .inner
+                .release_active_play_locked(&self.play_id, Some(&self.torrent_id));
             if !to_resume.is_empty()
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
             {
                 let inner = Arc::clone(&self.inner);
                 handle.spawn(async move {
                     let _op_guard = inner.ops_lock.lock().await;
-                    let still_empty = {
+                    let still_idle = {
                         let guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.active_play_ids.is_empty()
-                            && !guard.entries.values().any(|e| e.actively_playing)
+                        !guard.has_any_active_play()
                     };
-                    if still_empty {
+                    if still_idle {
                         inner.resume_background_torrents(to_resume).await;
                     }
                 });
@@ -267,8 +300,8 @@ impl PlaysCacheManager {
                 state: StdMutex::new(PlaysCacheState {
                     entries: BTreeMap::new(),
                     last_watched_id: None,
-                    active_play_ids: BTreeSet::new(),
-                    active_play_torrents: BTreeSet::new(),
+                    active_play_counts: BTreeMap::new(),
+                    active_torrent_counts: BTreeMap::new(),
                     paused_background_torrents: BTreeSet::new(),
                 }),
             }),
@@ -300,9 +333,12 @@ impl PlaysCacheManager {
             guard.last_watched_id = Some(record.id.clone());
         }
         if record.actively_playing {
-            guard.active_play_ids.insert(record.id.clone());
+            *guard
+                .active_play_counts
+                .entry(record.id.clone())
+                .or_insert(0) += 1;
             if let Some(tid) = &record.torrent_id {
-                guard.active_play_torrents.insert(tid.clone());
+                *guard.active_torrent_counts.entry(tid.clone()).or_insert(0) += 1;
             }
         }
         guard.entries.insert(record.id.clone(), record);
@@ -344,7 +380,7 @@ impl PlaysCacheManager {
 
     pub async fn active_play_ids(&self) -> Vec<String> {
         let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_play_ids.iter().cloned().collect()
+        guard.active_play_counts.keys().cloned().collect()
     }
 
     pub async fn begin_playback(
@@ -355,7 +391,7 @@ impl PlaysCacheManager {
     ) -> DownloadResult<PlayStreamSession> {
         let _op_guard = self.inner.ops_lock.lock().await;
 
-        let (torrent_id, protected_torrents) = {
+        let (torrent_id, protected_torrents, active_guard) = {
             let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let entry = guard
                 .entries
@@ -369,10 +405,20 @@ impl PlaysCacheManager {
             entry.actively_playing = true;
             entry.last_watched_at = watched_at;
             guard.last_watched_id = Some(play_id.to_owned());
-            guard.active_play_ids.insert(play_id.to_owned());
-            guard.active_play_torrents.insert(tid.clone());
+            *guard
+                .active_play_counts
+                .entry(play_id.to_owned())
+                .or_insert(0) += 1;
+            *guard.active_torrent_counts.entry(tid.clone()).or_insert(0) += 1;
             guard.paused_background_torrents.remove(&tid);
-            (tid, guard.active_play_torrents.clone())
+            let protected: BTreeSet<String> = guard.active_torrent_counts.keys().cloned().collect();
+            let active_guard = ActivePlayGuard {
+                inner: Arc::clone(&self.inner),
+                play_id: play_id.to_owned(),
+                torrent_id: tid.clone(),
+                finished: AtomicBool::new(false),
+            };
+            (tid, protected, active_guard)
         };
 
         let bg_to_pause: Vec<String> = self.inner.bt_client.session().with_torrents(|iter| {
@@ -412,36 +458,23 @@ impl PlaysCacheManager {
             let _ = self.inner.bt_client.unpause_torrent(&torrent_id).await;
         }
 
-        let stream = match self
+        let stream = self
             .inner
             .bt_client
             .open_file_stream(&torrent_id, file_id)
             .await
-        {
-            Ok(stream) => stream,
-            Err(err) => {
-                let to_resume = self.inner.release_active_play_locked(play_id);
-                self.inner.resume_background_torrents(to_resume).await;
-                return Err(DownloadError::Extension(err));
-            }
-        };
-
-        let guard = ActivePlayGuard {
-            inner: Arc::clone(&self.inner),
-            play_id: play_id.to_owned(),
-            finished: AtomicBool::new(false),
-        };
+            .map_err(DownloadError::Extension)?;
 
         Ok(PlayStreamSession {
             play_id: play_id.to_owned(),
             torrent_id,
             stream,
-            guard,
+            guard: active_guard,
         })
     }
 
     pub async fn end_playback(&self, play_id: &str) -> DownloadResult<()> {
-        self.inner.end_playback_internal(play_id).await;
+        self.inner.end_playback_internal(play_id, None).await;
         Ok(())
     }
 
@@ -459,22 +492,31 @@ impl PlaysCacheManager {
                     last_watched_at: record.last_watched_at,
                     is_last_watched: guard.last_watched_id.as_deref() == Some(record.id.as_str()),
                     kept: record.kept,
-                    actively_playing: record.actively_playing
-                        || guard.active_play_ids.contains(&record.id),
+                    actively_playing: guard.is_entry_active(&record.id, record),
                 })
                 .collect();
+            let active_torrents: BTreeSet<String> =
+                guard.active_torrent_counts.keys().cloned().collect();
             (
                 PlaysCacheInput {
                     cap_bytes: self.inner.cap_bytes,
                     entries,
                 },
                 guard.entries.clone(),
-                guard.active_play_torrents.clone(),
+                active_torrents,
             )
         };
 
         let plan = self.inner.policy.plan_evictions(&input)?;
         let evict_set: BTreeSet<&str> = plan.evict_ids.iter().map(String::as_str).collect();
+        let retained_paths: BTreeSet<PathBuf> = evict_candidates
+            .values()
+            .filter(|entry| !evict_set.contains(entry.id.as_str()))
+            .filter_map(|entry| {
+                validate_contained_path(&self.inner.plays_dir, &entry.file_path).ok()
+            })
+            .collect();
+
         let mut deleted_paths = Vec::new();
 
         for evict_id in &plan.evict_ids {
@@ -492,11 +534,13 @@ impl PlaysCacheManager {
                     && !active_torrents.contains(tid)
                     && self.inner.bt_client.get_handle(tid).is_some()
                 {
-                    self.inner.bt_client.remove_torrent(tid, true).await?;
+                    self.inner.bt_client.remove_torrent(tid, false).await?;
                 }
             }
 
-            if tokio::fs::try_exists(&safe_path).await.unwrap_or(false) {
+            if !retained_paths.contains(&safe_path)
+                && tokio::fs::try_exists(&safe_path).await.unwrap_or(false)
+            {
                 let meta = tokio::fs::metadata(&safe_path)
                     .await
                     .map_err(|e| DownloadError::Io(format!("failed inspecting play path: {e}")))?;
@@ -509,8 +553,8 @@ impl PlaysCacheManager {
                         DownloadError::Io(format!("failed removing play file: {e}"))
                     })?;
                 }
+                deleted_paths.push(safe_path);
             }
-            deleted_paths.push(safe_path);
         }
 
         if !plan.evict_ids.is_empty() {

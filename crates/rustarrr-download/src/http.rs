@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -137,6 +138,33 @@ pub fn sanitize_filename(raw: &str) -> String {
         "download.bin".to_owned()
     } else {
         cleaned
+    }
+}
+
+pub fn disambiguate_filename(used_lower: &mut HashSet<String>, raw: &str) -> String {
+    let safe = sanitize_filename(raw);
+    if used_lower.insert(safe.to_ascii_lowercase()) {
+        return safe;
+    }
+
+    let path = Path::new(&safe);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&safe);
+    let ext = path.extension().and_then(|s| s.to_str());
+
+    let mut suffix = 2usize;
+    loop {
+        let candidate = match ext {
+            Some(e) if !e.is_empty() => format!("{stem}_{suffix}.{e}"),
+            _ => format!("{stem}_{suffix}"),
+        };
+        if used_lower.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 

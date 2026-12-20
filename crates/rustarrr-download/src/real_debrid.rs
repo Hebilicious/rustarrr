@@ -644,11 +644,30 @@ impl RealDebridClient {
     where
         F: FnMut(u64, u64),
     {
+        self.download_unrestricted_file_as(
+            unrestricted,
+            dest_dir,
+            &unrestricted.filename,
+            on_progress,
+        )
+        .await
+    }
+
+    pub async fn download_unrestricted_file_as<F>(
+        &self,
+        unrestricted: &RdUnrestrictedLink,
+        dest_dir: &Path,
+        filename: &str,
+        on_progress: F,
+    ) -> Result<(PathBuf, u64), DownloadFailureCause>
+    where
+        F: FnMut(u64, u64),
+    {
         download_to_path_atomic(
             &self.download_http,
             &unrestricted.download,
             dest_dir,
-            &unrestricted.filename,
+            filename,
             self.config.allow_insecure_http_for_tests,
             on_progress,
         )

@@ -570,3 +570,199 @@ async fn surrealkv_recovery_adopts_submitting_job_and_propagates_transient_looku
     drop(orch);
     store.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn surrealkv_recovery_never_adopts_mismatched_hash_or_ambiguous_qbit_torrent() {
+    let db_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let add_calls = Arc::new(AtomicUsize::new(0));
+    let add_calls_srv = Arc::clone(&add_calls);
+
+    let app = Router::new()
+        .route(
+            "/api/v2/auth/login",
+            post(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert("set-cookie", "SID=strict-sid; Path=/".parse().unwrap());
+                (StatusCode::OK, headers, "Ok.")
+            }),
+        )
+        .route(
+            "/api/v2/torrents/add",
+            post(move || {
+                let c = Arc::clone(&add_calls_srv);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "Ok.")
+                }
+            }),
+        )
+        .route(
+            "/api/v2/torrents/info",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let all = vec![
+                    json!({
+                        "hash": "1212121212121212121212121212121212121212",
+                        "name": "Same.Title.mkv",
+                        "state": "downloading",
+                        "progress": 0.2,
+                        "size": 1000,
+                        "total_size": 1000,
+                        "downloaded": 200,
+                        "completed": 200,
+                        "amount_left": 800,
+                        "uploaded": 0,
+                        "ratio": 0.0,
+                        "seeding_time": 0,
+                    }),
+                    json!({
+                        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Ambiguous.Show.mkv",
+                        "state": "downloading",
+                        "progress": 0.1,
+                        "size": 1000,
+                        "total_size": 1000,
+                        "downloaded": 100,
+                        "completed": 100,
+                        "amount_left": 900,
+                        "uploaded": 0,
+                        "ratio": 0.0,
+                        "seeding_time": 0,
+                    }),
+                    json!({
+                        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "Ambiguous.Show.mkv",
+                        "state": "downloading",
+                        "progress": 0.3,
+                        "size": 1000,
+                        "total_size": 1000,
+                        "downloaded": 300,
+                        "completed": 300,
+                        "amount_left": 700,
+                        "uploaded": 0,
+                        "ratio": 0.0,
+                        "seeding_time": 0,
+                    }),
+                ];
+                let filtered: Vec<_> = match q.get("hashes") {
+                    Some(h) => all
+                        .into_iter()
+                        .filter(|v| v["hash"].as_str() == Some(h.as_str()))
+                        .collect(),
+                    None => all,
+                };
+                (StatusCode::OK, Json(serde_json::Value::Array(filtered)))
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let target_hash = "3434343434343434343434343434343434343434";
+    {
+        let store = Store::connect_surrealkv(db_dir.path()).await.unwrap();
+        let mismatch_cp = DownloadCheckpoint {
+            item: DownloadItem {
+                id: "dl_hash_mismatch".to_owned(),
+                protocol: DownloadProtocol::QBittorrent,
+                name: "Same.Title.mkv".to_owned(),
+                state: DownloadState::Resolving,
+                progress_bps: 0,
+                total_bytes: 0,
+                downloaded_bytes: 0,
+                output_path: None,
+                error: None,
+            },
+            imported: false,
+            external_id: None,
+            orchestrator_state: Some("submitting".to_owned()),
+            failure_cause: None,
+            request: Some(json!({
+                "request": {
+                    "release_guid": "rel-mismatch",
+                    "title": "Same.Title.mkv",
+                    "magnet_uri": format!("magnet:?xt=urn:btih:{target_hash}"),
+                    "torrent_url": null,
+                    "info_hash": target_hash,
+                    "save_dir": null,
+                    "sequential": false
+                },
+                "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+            })),
+            rerouted_from: None,
+        };
+        store
+            .upsert_download_checkpoint_atomic(&mismatch_cp, None, None)
+            .await
+            .unwrap();
+
+        let ambiguous_cp = DownloadCheckpoint {
+            item: DownloadItem {
+                id: "dl_ambiguous_title".to_owned(),
+                protocol: DownloadProtocol::QBittorrent,
+                name: "Ambiguous.Show.mkv".to_owned(),
+                state: DownloadState::Resolving,
+                progress_bps: 0,
+                total_bytes: 0,
+                downloaded_bytes: 0,
+                output_path: None,
+                error: None,
+            },
+            imported: false,
+            external_id: None,
+            orchestrator_state: Some("submitting".to_owned()),
+            failure_cause: None,
+            request: Some(json!({
+                "request": {
+                    "release_guid": "rel-ambiguous",
+                    "title": "Ambiguous.Show.mkv",
+                    "magnet_uri": "magnet:?dn=Ambiguous.Show.mkv",
+                    "torrent_url": null,
+                    "info_hash": null,
+                    "save_dir": null,
+                    "sequential": false
+                },
+                "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+            })),
+            rerouted_from: None,
+        };
+        store
+            .upsert_download_checkpoint_atomic(&ambiguous_cp, None, None)
+            .await
+            .unwrap();
+        store.shutdown().await.unwrap();
+    }
+
+    let store = Store::connect_surrealkv(db_dir.path()).await.unwrap();
+    let qb = Arc::new(
+        QBittorrentClient::new(QBittorrentConfig::new(format!("http://{addr}"), "u", "p")).unwrap(),
+    );
+    let orch = DownloadOrchestrator::new(store.clone(), out_dir.path()).with_qbittorrent(qb);
+
+    let recovered = orch.resume_from_store().await.unwrap();
+    assert_eq!(recovered.len(), 2);
+
+    let mismatch_snap = orch.get_snapshot("dl_hash_mismatch").await.unwrap();
+    assert_eq!(
+        mismatch_snap.external_id.as_deref(),
+        Some(target_hash),
+        "recovery must never adopt a same-title torrent with a different info-hash"
+    );
+
+    let ambiguous_snap = orch.get_snapshot("dl_ambiguous_title").await.unwrap();
+    assert_ne!(
+        ambiguous_snap.external_id.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_ne!(
+        ambiguous_snap.external_id.as_deref(),
+        Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    );
+    assert_eq!(add_calls.load(Ordering::SeqCst), 2);
+
+    drop(orch);
+    store.shutdown().await.unwrap();
+}

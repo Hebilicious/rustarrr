@@ -146,6 +146,33 @@ async fn rd_add_magnet(
                 Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
             );
         }
+        "duplicate_basenames" => {
+            let id = "RD_DUP_NAMES".to_owned();
+            let a_len = guard.cdn_files.get("dup_a.mkv").map_or(0, Vec::len) as u64;
+            let b_len = guard.cdn_files.get("dup_b.mkv").map_or(0, Vec::len) as u64;
+            guard.torrents.insert(
+                id.clone(),
+                MockRdTorrent {
+                    id: id.clone(),
+                    filename: "Colliding.Basenames".to_owned(),
+                    status: "downloaded".to_owned(),
+                    progress: 100.0,
+                    bytes: a_len + b_len,
+                    files: vec![],
+                    selected_files: Some("1,2".to_owned()),
+                    links: vec![
+                        format!("{base_url}/hoster/dup_a"),
+                        format!("{base_url}/hoster/dup_b"),
+                    ],
+                    error: None,
+                    error_code: None,
+                },
+            );
+            return (
+                StatusCode::CREATED,
+                Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
+            );
+        }
         "season_pack" => {
             let id = "RD_PACK_1".to_owned();
             let ep1_len = guard.cdn_files.get("ep1.mkv").map_or(0, Vec::len) as u64;
@@ -322,6 +349,10 @@ async fn rd_unrestrict(
         ("ep1.mkv", "Frieren.S01E01.mkv")
     } else if link.ends_with("/ep2") {
         ("ep2.mkv", "Frieren.S01E02.mkv")
+    } else if link.ends_with("/dup_a") {
+        ("dup_a.mkv", "Episode.mkv")
+    } else if link.ends_with("/dup_b") {
+        ("dup_b.mkv", "Episode.mkv")
     } else {
         ("frieren.mkv", "Frieren.S01E01.1080p.WEB-DL.mkv")
     };
@@ -607,6 +638,67 @@ async fn real_debrid_multi_file_season_pack_downloads_all_selected_links() {
             .await
             .unwrap(),
         ep2_bytes
+    );
+}
+
+#[tokio::test]
+async fn real_debrid_multi_file_duplicate_basenames_disambiguates_without_overwriting() {
+    let dir = TempDir::new().unwrap();
+    let a_bytes = b"disc-1-episode-bytes".to_vec();
+    let b_bytes = b"disc-2-episode-bytes-distinct".to_vec();
+
+    let (base_url, _) = spawn_mock_rd(
+        "rd-dup-token",
+        "duplicate_basenames",
+        HashMap::from([
+            ("dup_a.mkv".to_owned(), a_bytes.clone()),
+            ("dup_b.mkv".to_owned(), b_bytes.clone()),
+        ]),
+    )
+    .await;
+
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("rd-dup-token", dir.path())
+                .with_base_url(base_url)
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .unwrap(),
+    );
+    let store = Store::connect_memory().await.unwrap();
+    let orch = DownloadOrchestrator::new(store, dir.path()).with_real_debrid(rd);
+
+    orch.start_download(StartDownloadSpec::new(
+        "dl_rd_dup",
+        DownloadProtocol::RealDebrid,
+        DownloadRequest {
+            release_guid: "rel-dup-1".to_owned(),
+            title: "Colliding.Basenames".to_owned(),
+            magnet_uri: Some(
+                "magnet:?xt=urn:btih:5656565656565656565656565656565656565656".to_owned(),
+            ),
+            torrent_url: None,
+            info_hash: Some("5656565656565656565656565656565656565656".to_owned()),
+            save_dir: Some(dir.path().to_string_lossy().into_owned()),
+            sequential: false,
+        },
+    ))
+    .await
+    .unwrap();
+
+    let done = orch.poll_download("dl_rd_dup").await.unwrap();
+    assert_eq!(done.state, OrchestratorState::Completed);
+    assert_eq!(
+        tokio::fs::read(dir.path().join("Episode.mkv"))
+            .await
+            .unwrap(),
+        a_bytes
+    );
+    assert_eq!(
+        tokio::fs::read(dir.path().join("Episode_2.mkv"))
+            .await
+            .unwrap(),
+        b_bytes
     );
 }
 

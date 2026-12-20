@@ -669,21 +669,25 @@ fn map_qbit_state(state: &str) -> DownloadState {
     }
 }
 
-#[async_trait]
-impl DownloadClient for QBittorrentClient {
-    fn id(&self) -> &str {
-        &self.config.id
-    }
-
-    async fn submit(&self, request: &DownloadRequest) -> Result<DownloadItem, ExtensionError> {
+impl QBittorrentClient {
+    pub async fn submit_with_policy(
+        &self,
+        request: &DownloadRequest,
+        policy: SeedingPolicy,
+    ) -> Result<DownloadItem, ExtensionError> {
         let mut expected_hash = request.info_hash.as_ref().map(|h| h.to_ascii_lowercase());
 
         if let Some(magnet) = &request.magnet_uri {
             if expected_hash.is_none() {
                 expected_hash = extract_infohash_from_magnet(magnet);
             }
-            self.add_magnet(magnet, request.save_dir.as_deref(), request.sequential)
-                .await?;
+            self.add_magnet_with_policy(
+                magnet,
+                request.save_dir.as_deref(),
+                request.sequential,
+                policy,
+            )
+            .await?;
         } else if let Some(torrent_url) = &request.torrent_url {
             let bytes = self.fetch_torrent_bytes(torrent_url).await?;
             if expected_hash.is_none()
@@ -691,18 +695,20 @@ impl DownloadClient for QBittorrentClient {
             {
                 expected_hash = Some(parsed.info_hash.as_string());
             }
-            self.add_torrent_bytes(
+            self.add_torrent_bytes_with_policy(
                 &request.title,
                 bytes,
                 request.save_dir.as_deref(),
                 request.sequential,
+                policy,
             )
             .await?;
         } else if let Some(hash) = &request.info_hash {
-            self.add_magnet(
+            self.add_magnet_with_policy(
                 &magnet_from_infohash(hash),
                 request.save_dir.as_deref(),
                 request.sequential,
+                policy,
             )
             .await?;
         } else {
@@ -731,6 +737,18 @@ impl DownloadClient for QBittorrentClient {
             output_path: request.save_dir.clone(),
             error: None,
         })
+    }
+}
+
+#[async_trait]
+impl DownloadClient for QBittorrentClient {
+    fn id(&self) -> &str {
+        &self.config.id
+    }
+
+    async fn submit(&self, request: &DownloadRequest) -> Result<DownloadItem, ExtensionError> {
+        self.submit_with_policy(request, self.config.seeding_policy)
+            .await
     }
 
     async fn list(&self) -> Result<Vec<DownloadItem>, ExtensionError> {

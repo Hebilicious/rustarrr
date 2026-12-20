@@ -58,7 +58,7 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     let plays_dir = TempDir::new().unwrap();
     let outside_dir = TempDir::new().unwrap();
 
-    let play1_payload: Vec<u8> = (0..(128 * 1024))
+    let play1_payload: Vec<u8> = (0..(2 * 1024 * 1024))
         .map(|i| ((i * 31 + 17) % 251) as u8)
         .collect();
     let play2_payload: Vec<u8> = (0..(64 * 1024))
@@ -67,13 +67,20 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     let bg_payload: Vec<u8> = (0..(64 * 1024))
         .map(|i| ((i * 13 + 7) % 241) as u8)
         .collect();
+    let outside_torrent_payload: Vec<u8> = (0..(32 * 1024))
+        .map(|i| ((i * 7 + 11) % 229) as u8)
+        .collect();
 
     let play1_src = seeder_dir.path().join("Episode.01.mkv");
     let play2_src = seeder_dir.path().join("Episode.02.mkv");
     let bg_src = seeder_dir.path().join("Background.Episode.03.mkv");
+    let outside_src = seeder_dir.path().join("External.Library.File.mkv");
     tokio::fs::write(&play1_src, &play1_payload).await.unwrap();
     tokio::fs::write(&play2_src, &play2_payload).await.unwrap();
     tokio::fs::write(&bg_src, &bg_payload).await.unwrap();
+    tokio::fs::write(&outside_src, &outside_torrent_payload)
+        .await
+        .unwrap();
 
     let (seeder, seeder_addr) = make_loopback_seeder(seeder_dir.path()).await;
 
@@ -119,6 +126,20 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     h3.wait_until_initialized().await.unwrap();
     let bg_bytes = bg_created.as_bytes().unwrap();
 
+    let (ext_created, h4) = seeder
+        .create_and_serve_torrent(
+            &outside_src,
+            CreateTorrentOptions {
+                name: Some("External.Library.File.mkv"),
+                trackers: vec![],
+                piece_length: Some(16 * 1024),
+            },
+        )
+        .await
+        .unwrap();
+    h4.wait_until_initialized().await.unwrap();
+    let ext_bytes = ext_created.as_bytes().unwrap();
+
     let bt = Arc::new(
         BitTorrentClient::new(
             BitTorrentConfig::new(plays_dir.path())
@@ -126,6 +147,7 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
                 .with_disable_dht(true)
                 .with_disable_trackers(true)
                 .with_disable_lsd(true)
+                .with_speed_limits(Some(256 * 1024), None)
                 .with_seeding_policy(SeedingPolicy::MoveAndRemoveAtZero)
                 .with_initial_peers(vec![seeder_addr]),
         )
@@ -174,21 +196,36 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
         .await
         .unwrap();
 
-    let mut session1 =
+    let mut session1_a =
         tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-1", 0, 1_000))
             .await
-            .expect("begin_playback 1 timed out")
+            .expect("begin_playback 1a timed out")
             .unwrap();
 
-    let mut head = vec![0u8; 4096];
-    tokio::time::timeout(HANG_GUARD, session1.stream_mut().read_exact(&mut head))
+    let mut head = vec![0u8; 16 * 1024];
+    tokio::time::timeout(HANG_GUARD, session1_a.stream_mut().read_exact(&mut head))
         .await
-        .expect("initial sequential read timed out")
+        .expect("sequential head read timed out")
         .unwrap();
-    assert_eq!(&head[..], &play1_payload[..4096]);
+    assert_eq!(&head[..], &play1_payload[..16 * 1024]);
+
+    let mid_stream_snap = bt.inspect_torrent(&play1_item.id).await.unwrap();
+    assert!(
+        !mid_stream_snap.finished
+            && mid_stream_snap.item.downloaded_bytes < play1_payload.len() as u64,
+        "sequential FileStream must deliver head pieces before full torrent completion"
+    );
+
+    bt.set_speed_limits(None, None);
+
+    let session1_b =
+        tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-1", 0, 1_001))
+            .await
+            .expect("overlapping begin_playback 1b timed out")
+            .unwrap();
 
     let mut session2 =
-        tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-2", 0, 1_001))
+        tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-2", 0, 1_002))
             .await
             .expect("begin_playback 2 timed out")
             .unwrap();
@@ -204,13 +241,13 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
         "background torrent must stay paused while play streams are active"
     );
 
-    session1
+    session1_a
         .stream_mut()
         .seek(std::io::SeekFrom::Start(0))
         .await
         .unwrap();
     let mut full1 = Vec::with_capacity(play1_payload.len());
-    tokio::time::timeout(HANG_GUARD, session1.stream_mut().read_to_end(&mut full1))
+    tokio::time::timeout(HANG_GUARD, session1_a.stream_mut().read_to_end(&mut full1))
         .await
         .expect("full sequential stream read timed out")
         .unwrap();
@@ -223,14 +260,31 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
         .unwrap();
     assert_eq!(full2, play2_payload);
 
-    session1.finish().await;
+    session1_a.finish().await;
+    assert!(
+        plays_cache
+            .active_play_ids()
+            .await
+            .contains(&"play-1".to_owned()),
+        "play-1 must remain active while overlapping session1_b is still open"
+    );
+
+    session2.finish().await;
     assert_eq!(
         plays_cache.paused_background_torrents().await,
         vec![bg_item.id.clone()],
-        "background torrent remains paused while session2 is still active"
+        "background torrent stays paused until overlapping session1_b drops"
+    );
+    let cap_while_active = plays_cache.enforce_cap().await.unwrap();
+    assert!(
+        !cap_while_active
+            .plan
+            .evict_ids
+            .contains(&"play-1".to_owned()),
+        "overlapping refcounted session must keep play-1 protected from eviction"
     );
 
-    drop(session2);
+    drop(session1_b);
     wait_for_condition(
         || async { plays_cache.paused_background_torrents().await.is_empty() },
         "RAII drop of last PlayStreamSession resumes paused background torrents",
@@ -262,6 +316,42 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     let cache_dir = TempDir::new().unwrap();
     let eviction_mgr =
         PlaysCacheManager::new(cache_dir.path(), Arc::clone(&bt), Some(10_000)).unwrap();
+
+    let ext_out_str = outside_dir.path().to_string_lossy().into_owned();
+    let ext_item = bt
+        .submit_torrent_bytes(
+            Bytes::from(ext_bytes.to_vec()),
+            Some(ext_out_str.as_str()),
+            None,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        HANG_GUARD,
+        bt.get_handle(&ext_item.id).unwrap().wait_until_completed(),
+    )
+    .await
+    .expect("external torrent download timed out")
+    .unwrap();
+    let ext_downloaded_file = outside_dir.path().join("External.Library.File.mkv");
+    assert!(ext_downloaded_file.exists());
+
+    let local_marker = cache_dir.path().join("ext-linked-play.mkv");
+    tokio::fs::write(&local_marker, vec![0xBB; 6_000])
+        .await
+        .unwrap();
+    eviction_mgr
+        .register_entry(PlayEntryRecord {
+            id: "ext-linked-play".to_owned(),
+            torrent_id: Some(ext_item.id.clone()),
+            file_path: local_marker.clone(),
+            size_bytes: 6_000,
+            last_watched_at: 10,
+            kept: false,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
 
     let outside_file = outside_dir.path().join("do-not-delete.mkv");
     tokio::fs::write(&outside_file, b"precious-media-outside-plays-dir")
@@ -317,6 +407,35 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
         );
     }
 
+    let shared_path = cache_dir.path().join("shared-kept-file.mkv");
+    tokio::fs::write(&shared_path, vec![0xCC; 4_000])
+        .await
+        .unwrap();
+    eviction_mgr
+        .register_entry(PlayEntryRecord {
+            id: "shared-evictable".to_owned(),
+            torrent_id: None,
+            file_path: shared_path.clone(),
+            size_bytes: 4_000,
+            last_watched_at: 20,
+            kept: false,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
+    eviction_mgr
+        .register_entry(PlayEntryRecord {
+            id: "shared-kept".to_owned(),
+            torrent_id: None,
+            file_path: shared_path.clone(),
+            size_bytes: 4_000,
+            last_watched_at: 30,
+            kept: true,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
+
     let files = [
         ("oldest-evictable", 4_000u64, 100i64, false, false),
         ("second-oldest-evictable", 4_000u64, 200i64, false, false),
@@ -355,6 +474,16 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
             .evict_ids
             .contains(&"oldest-evictable".to_owned())
     );
+    assert!(bt.get_handle(&ext_item.id).is_none());
+    assert!(
+        ext_downloaded_file.exists(),
+        "detaching torrent during plays eviction must NEVER delete torrent files outside plays_dir"
+    );
+    assert!(
+        shared_path.exists(),
+        "evicting an entry sharing a path with a retained entry must NEVER delete that file"
+    );
+    assert!(!local_marker.exists());
     assert!(cache_dir.path().join("oldest-evictable.mkv").exists());
     assert!(
         !cache_dir

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::bittorrent::BitTorrentClient;
 use crate::error::{DownloadError, DownloadFailureCause, DownloadResult};
-use crate::http::{extract_infohash_from_magnet, magnet_from_infohash};
+use crate::http::{disambiguate_filename, extract_infohash_from_magnet, magnet_from_infohash};
 use crate::machine::{DownloadMachine, MachineEffect, OrchestratorEvent, OrchestratorState};
 use crate::qbittorrent::{QBittorrentClient, is_qbit_completed};
 use crate::real_debrid::{
@@ -432,40 +432,47 @@ impl DownloadOrchestrator {
     }
 
     pub async fn resume_from_store(&self) -> DownloadResult<Vec<DownloadSnapshot>> {
-        let checkpoints = self.store.list_download_checkpoints().await?;
+        let initial_ids: Vec<String> = self
+            .store
+            .list_download_checkpoints()
+            .await?
+            .into_iter()
+            .map(|cp| cp.item.id)
+            .collect();
         let mut recovered = Vec::new();
 
-        for cp in checkpoints {
-            let download_id = cp.item.id.clone();
+        for download_id in initial_ids {
             let lock = self.job_lock(&download_id).await;
             let _job_guard = lock.lock().await;
 
+            let Some(fresh_cp) = self.store.get_download_checkpoint(&download_id).await? else {
+                continue;
+            };
+
             let mut job = ManagedJob::from_checkpoint(
-                cp,
+                fresh_cp,
                 self.fallback_bt_protocol,
                 self.default_seeding_policy,
             )?;
 
-            if !job.machine.state().is_terminal() {
-                match job.machine.state() {
-                    OrchestratorState::Queued
-                    | OrchestratorState::Rerouted
-                    | OrchestratorState::Submitting => {
-                        if job.machine.external_id().is_none() {
-                            self.submit_active_protocol(&mut job, true).await?;
-                        }
+            match job.machine.state() {
+                OrchestratorState::Queued
+                | OrchestratorState::Rerouted
+                | OrchestratorState::Submitting => {
+                    if job.machine.external_id().is_none() {
+                        self.submit_active_protocol(&mut job, true).await?;
                     }
-                    OrchestratorState::Active
-                    | OrchestratorState::WaitingCache
-                    | OrchestratorState::Downloading
-                    | OrchestratorState::Seeding => {
-                        self.ensure_backend_attached(&mut job).await?;
-                    }
-                    OrchestratorState::Completed
-                    | OrchestratorState::Failed
-                    | OrchestratorState::Cancelled
-                    | OrchestratorState::Imported => {}
                 }
+                OrchestratorState::Active
+                | OrchestratorState::WaitingCache
+                | OrchestratorState::Downloading
+                | OrchestratorState::Seeding => {
+                    self.ensure_backend_attached(&mut job).await?;
+                }
+                OrchestratorState::Completed
+                | OrchestratorState::Failed
+                | OrchestratorState::Cancelled
+                | OrchestratorState::Imported => {}
             }
 
             let snap = job.to_snapshot();
@@ -493,15 +500,22 @@ impl DownloadOrchestrator {
                     .list_torrents()
                     .await
                     .map_err(|cause| DownloadError::Extension(cause.into_extension_error()))?;
-                let matched = existing.into_iter().find(|t| {
-                    if let Some(hash) = expected_hash.as_deref()
-                        && !t.hash.is_empty()
-                    {
-                        return t.hash.eq_ignore_ascii_case(hash);
-                    }
-                    !t.filename.is_empty() && t.filename == job.request.title
-                });
-                Ok(matched.map(|t| t.id))
+                if let Some(hash) = expected_hash.as_deref() {
+                    return Ok(existing
+                        .into_iter()
+                        .find(|t| !t.hash.is_empty() && t.hash.eq_ignore_ascii_case(hash))
+                        .map(|t| t.id));
+                }
+                let mut matches: Vec<String> = existing
+                    .into_iter()
+                    .filter(|t| !t.filename.is_empty() && t.filename == job.request.title)
+                    .map(|t| t.id)
+                    .collect();
+                if matches.len() == 1 {
+                    Ok(matches.pop())
+                } else {
+                    Ok(None)
+                }
             }
             DownloadProtocol::BitTorrent => {
                 let bt = self
@@ -510,19 +524,27 @@ impl DownloadOrchestrator {
                     .ok_or(DownloadError::ClientNotConfigured(
                         DownloadProtocol::BitTorrent,
                     ))?;
-                if let Some(hash) = expected_hash.as_deref()
-                    && let Some(handle) = bt.get_handle(hash)
-                {
-                    return Ok(Some(handle.info_hash().as_string()));
+                if let Some(hash) = expected_hash.as_deref() {
+                    if let Some(handle) = bt.get_handle(hash) {
+                        return Ok(Some(handle.info_hash().as_string()));
+                    }
+                    let items = bt.list().await?;
+                    return Ok(items
+                        .into_iter()
+                        .find(|item| item.id.eq_ignore_ascii_case(hash))
+                        .map(|item| item.id));
                 }
                 let items = bt.list().await?;
-                let matched = items.into_iter().find(|item| {
-                    expected_hash
-                        .as_deref()
-                        .is_some_and(|h| item.id.eq_ignore_ascii_case(h))
-                        || item.name == job.request.title
-                });
-                Ok(matched.map(|item| item.id))
+                let mut matches: Vec<String> = items
+                    .into_iter()
+                    .filter(|item| !item.name.is_empty() && item.name == job.request.title)
+                    .map(|item| item.id)
+                    .collect();
+                if matches.len() == 1 {
+                    Ok(matches.pop())
+                } else {
+                    Ok(None)
+                }
             }
             DownloadProtocol::QBittorrent => {
                 let qb = self
@@ -531,17 +553,24 @@ impl DownloadOrchestrator {
                     .ok_or(DownloadError::ClientNotConfigured(
                         DownloadProtocol::QBittorrent,
                     ))?;
-                let infos = qb.torrents_info(expected_hash.as_deref()).await?;
-                if let Some(found) = infos.into_iter().next() {
-                    return Ok(Some(found.hash));
+                if let Some(hash) = expected_hash.as_deref() {
+                    let infos = qb.torrents_info(Some(hash)).await?;
+                    return Ok(infos
+                        .into_iter()
+                        .find(|t| t.hash.eq_ignore_ascii_case(hash))
+                        .map(|t| t.hash));
                 }
-                if expected_hash.is_none() {
-                    let all = qb.torrents_info(None).await?;
-                    if let Some(found) = all.into_iter().find(|t| t.name == job.request.title) {
-                        return Ok(Some(found.hash));
-                    }
+                let all = qb.torrents_info(None).await?;
+                let mut matches: Vec<String> = all
+                    .into_iter()
+                    .filter(|t| !t.name.is_empty() && t.name == job.request.title)
+                    .map(|t| t.hash)
+                    .collect();
+                if matches.len() == 1 {
+                    Ok(matches.pop())
+                } else {
+                    Ok(None)
                 }
-                Ok(None)
             }
         }
     }
@@ -842,7 +871,7 @@ impl DownloadOrchestrator {
                 .await?;
             return Ok(expected_hash);
         }
-        let item = qb.submit(&job.request).await?;
+        let item = qb.submit_with_policy(&job.request, policy).await?;
         Ok(item.id)
     }
 
@@ -1045,11 +1074,19 @@ impl DownloadOrchestrator {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.default_output_dir.clone());
 
+                let mut used_filenames = HashSet::new();
                 let mut downloaded_files = Vec::with_capacity(unrestricted_links.len());
                 let mut total_written = 0u64;
                 for unrestricted in &unrestricted_links {
+                    let unique_name =
+                        disambiguate_filename(&mut used_filenames, &unrestricted.filename);
                     match rd
-                        .download_unrestricted_file(unrestricted, &dest_dir, |_, _| {})
+                        .download_unrestricted_file_as(
+                            unrestricted,
+                            &dest_dir,
+                            &unique_name,
+                            |_, _| {},
+                        )
                         .await
                     {
                         Ok((path, written)) => {

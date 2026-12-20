@@ -33,6 +33,7 @@ struct MockQbitInner {
     added_magnets: Vec<String>,
     added_torrent_bytes: Vec<(String, usize)>,
     last_ratio_limit: Option<String>,
+    last_seeding_time_limit: Option<String>,
     last_sequential: Option<String>,
     stopped_hashes: Vec<String>,
     deleted_requests: Vec<(String, bool)>,
@@ -88,6 +89,7 @@ async fn qbit_add(
     let mut urls: Option<String> = None;
     let mut torrent_file: Option<(String, Vec<u8>)> = None;
     let mut ratio_limit: Option<String> = None;
+    let mut seeding_time_limit: Option<String> = None;
     let mut sequential: Option<String> = None;
 
     while let Ok(Some(field)) = multipart.next_field().await {
@@ -101,6 +103,7 @@ async fn qbit_add(
                 }
             }
             "ratioLimit" => ratio_limit = field.text().await.ok(),
+            "seedingTimeLimit" => seeding_time_limit = field.text().await.ok(),
             "sequentialDownload" => sequential = field.text().await.ok(),
             _ => {
                 let _ = field.bytes().await;
@@ -110,6 +113,7 @@ async fn qbit_add(
 
     let mut guard = state.inner.lock().await;
     guard.last_ratio_limit = ratio_limit;
+    guard.last_seeding_time_limit = seeding_time_limit;
     guard.last_sequential = sequential;
 
     if let Some(magnet) = urls {
@@ -236,6 +240,7 @@ async fn spawn_mock_qbit(user: &str, pass: &str) -> (String, SharedQbit) {
             added_magnets: Vec::new(),
             added_torrent_bytes: Vec::new(),
             last_ratio_limit: None,
+            last_seeding_time_limit: None,
             last_sequential: None,
             stopped_hashes: Vec::new(),
             deleted_requests: Vec::new(),
@@ -434,4 +439,67 @@ async fn qbittorrent_redacts_secrets_and_rejects_embedded_credential_urls() {
 
     let bad_scheme = QBittorrentConfig::new("ftp://127.0.0.1:8080", user, pass);
     assert!(QBittorrentClient::new(bad_scheme).is_err());
+}
+
+#[tokio::test]
+async fn qbittorrent_submit_with_policy_overrides_client_default_on_all_sources() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let torrent_path = dir.path().join("sample.torrent");
+    tokio::fs::write(
+        &torrent_path,
+        b"d8:announce10:http://loc4:infod4:name4:testee",
+    )
+    .await
+    .unwrap();
+
+    let (base_url, mock) = spawn_mock_qbit("qbit_admin", "qbit_secret_pw").await;
+    let client = QBittorrentClient::new(
+        QBittorrentConfig::new(base_url, "qbit_admin", "qbit_secret_pw")
+            .with_seeding_policy(SeedingPolicy::MoveAndRemoveAtZero),
+    )
+    .unwrap();
+
+    let job_policy = SeedingPolicy::hardlink_and_seed(1.5, Some(3600));
+
+    client
+        .submit_with_policy(
+            &DownloadRequest {
+                release_guid: "p-url".to_owned(),
+                title: "TorrentUrl.Release".to_owned(),
+                magnet_uri: None,
+                torrent_url: Some(format!("file://{}", torrent_path.display())),
+                info_hash: None,
+                save_dir: None,
+                sequential: false,
+            },
+            job_policy,
+        )
+        .await
+        .unwrap();
+    {
+        let guard = mock.inner.lock().await;
+        assert_eq!(guard.last_ratio_limit.as_deref(), Some("1.5000"));
+        assert_eq!(guard.last_seeding_time_limit.as_deref(), Some("60"));
+    }
+
+    client
+        .submit_with_policy(
+            &DownloadRequest {
+                release_guid: "p-hash".to_owned(),
+                title: "HashOnly.Release".to_owned(),
+                magnet_uri: None,
+                torrent_url: None,
+                info_hash: Some("1111111111111111111111111111111111111111".to_owned()),
+                save_dir: None,
+                sequential: false,
+            },
+            job_policy,
+        )
+        .await
+        .unwrap();
+    {
+        let guard = mock.inner.lock().await;
+        assert_eq!(guard.last_ratio_limit.as_deref(), Some("1.5000"));
+        assert_eq!(guard.last_seeding_time_limit.as_deref(), Some("60"));
+    }
 }
