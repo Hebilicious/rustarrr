@@ -1,2 +1,4 @@
 dependsOn:
   - "rustarrr-domain"
+  - "rustarrr-policy"
+  - "rustarrr-store"

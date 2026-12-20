@@ -9,8 +9,9 @@ use surrealdb::types::{Datetime, RecordId, RecordIdKey, SurrealValue};
 
 use crate::error::{StoreError, StoreResult};
 use crate::types::{
-    BlocklistEntryRecord, EventRecord, HistoryEntryRecord, IndexerRecord, MetadataCacheEntry,
-    ProfileRecord, RecordRef, RulePackRecord, ShadowDivergenceRecord, ShadowRunRecord,
+    BlocklistEntryRecord, DownloadCheckpoint, EventRecord, HistoryEntryRecord, IndexerRecord,
+    MetadataCacheEntry, ProfileRecord, RecordRef, RulePackRecord, ShadowDivergenceRecord,
+    ShadowRunRecord,
 };
 
 pub(crate) fn record_id_key_string(id: &RecordId) -> String {
@@ -277,6 +278,57 @@ impl DownloadRow {
             })?,
             output_path: self.output_path,
             error: self.error,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct DownloadCheckpointRow {
+    pub id: RecordId,
+    pub protocol: String,
+    pub name: String,
+    pub state: String,
+    pub progress_bps: i64,
+    pub total_bytes: i64,
+    pub downloaded_bytes: i64,
+    pub output_path: Option<String>,
+    pub error: Option<String>,
+    pub imported: bool,
+    pub external_id: Option<String>,
+    pub orchestrator_state: Option<String>,
+    pub failure_cause: Option<JsonValue>,
+    pub request: Option<JsonValue>,
+    pub rerouted_from: Option<String>,
+}
+
+impl DownloadCheckpointRow {
+    pub(crate) fn into_checkpoint(self) -> StoreResult<DownloadCheckpoint> {
+        let rerouted_from = self
+            .rerouted_from
+            .as_deref()
+            .map(download_protocol_from_str)
+            .transpose()?;
+        let item = DownloadRow {
+            id: self.id,
+            protocol: self.protocol,
+            name: self.name,
+            state: self.state,
+            progress_bps: self.progress_bps,
+            total_bytes: self.total_bytes,
+            downloaded_bytes: self.downloaded_bytes,
+            output_path: self.output_path,
+            error: self.error,
+        }
+        .into_domain()?;
+        Ok(DownloadCheckpoint {
+            item,
+            imported: self.imported,
+            external_id: self.external_id,
+            orchestrator_state: self.orchestrator_state,
+            failure_cause: self.failure_cause,
+            request: self.request,
+            rerouted_from,
         })
     }
 }
