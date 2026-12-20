@@ -17,8 +17,7 @@ rustarrr-domain.workspace = true
 rustarrr-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-tokio = { version = "1.54.2", features = ["sync", "time"] }
+tokio = { version = "1.54.2", features = ["sync"] }
 url = "2.5.9"
 
 [dev-dependencies]

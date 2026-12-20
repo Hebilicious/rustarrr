@@ -102,10 +102,6 @@ impl SurrealMetadataCache {
     pub fn new(store: Store) -> Self {
         Self { store }
     }
-
-    pub fn store(&self) -> &Store {
-        &self.store
-    }
 }
 
 #[async_trait]

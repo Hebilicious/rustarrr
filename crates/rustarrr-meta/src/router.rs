@@ -183,10 +183,6 @@ impl MetadataRouter {
         self
     }
 
-    pub fn config(&self) -> &MetadataRouterConfig {
-        &self.config
-    }
-
     pub async fn purge_expired_cache(&self) -> Result<u64, ExtensionError> {
         self.cache.purge_expired(self.clock.now()).await
     }

@@ -64,18 +64,6 @@ impl FribbEntry {
             .and_then(|o| o.tvdb)
             .unwrap_or(0)
     }
-
-    pub fn to_external_ids(&self) -> ExternalIds {
-        ExternalIds {
-            tmdb: self.themoviedb_id,
-            imdb: self.imdb_id.first().cloned(),
-            tvdb: self.tvdb_id,
-            anidb: self.anidb_id,
-            anilist: self.anilist_id,
-            mal: self.mal_id,
-            jellyfin: None,
-        }
-    }
 }
 
 #[derive(Deserialize)]
