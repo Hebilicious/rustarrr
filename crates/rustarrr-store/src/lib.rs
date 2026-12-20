@@ -40,6 +40,8 @@ pub use crate::types::{
 pub use rustarrr_domain;
 
 const SCHEMA_0001_INIT: &str = include_str!("../schema/0001_init.surql");
+const SCHEMA_0003_DOWNLOAD_CHECKPOINTS: &str =
+    include_str!("../schema/0003_download_checkpoints.surql");
 
 // SurrealDB 4.1 reserves the final result slot of a BEGIN..COMMIT batch for COMMIT (NONE),
 // so the preceding RETURN statement sits at `num_statements() - 2`.
@@ -107,6 +109,7 @@ impl Store {
             .use_db(&config.database)
             .await?;
         db.query(SCHEMA_0001_INIT).await?.check()?;
+        db.query(SCHEMA_0003_DOWNLOAD_CHECKPOINTS).await?.check()?;
         Ok(Self {
             db,
             write_lock: Arc::new(Mutex::new(())),

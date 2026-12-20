@@ -13,8 +13,9 @@ use url::Url;
 
 use crate::error::DownloadFailureCause;
 use crate::http::{
-    SecretString, download_to_path_atomic, join_same_origin, magnet_from_infohash,
-    parse_retry_after, progress_bps, redact_url, sanitize_reqwest_error, validate_http_base_url,
+    SecretString, build_media_redirect_policy, download_to_path_atomic, join_same_origin,
+    magnet_from_infohash, parse_retry_after, progress_bps, redact_url, sanitize_reqwest_error,
+    validate_http_base_url,
 };
 
 pub const DEFAULT_REAL_DEBRID_BASE_URL: &str = "https://api.real-debrid.com/rest/1.0";
@@ -38,6 +39,9 @@ pub struct RealDebridConfig {
     pub api_token: SecretString,
     pub download_dir: PathBuf,
     pub timeout: Duration,
+    pub connect_timeout: Duration,
+    pub read_idle_timeout: Duration,
+    pub allow_insecure_http_for_tests: bool,
     pub max_magnet_conversion_polls: u32,
     pub min_video_bytes_for_large_pack: u64,
 }
@@ -50,6 +54,9 @@ impl RealDebridConfig {
             api_token: SecretString::new(api_token),
             download_dir: download_dir.into(),
             timeout: Duration::from_secs(60),
+            connect_timeout: Duration::from_secs(30),
+            read_idle_timeout: Duration::from_secs(60),
+            allow_insecure_http_for_tests: false,
             max_magnet_conversion_polls: 10,
             min_video_bytes_for_large_pack: 25 * 1024 * 1024,
         }
@@ -69,6 +76,11 @@ impl RealDebridConfig {
         self.max_magnet_conversion_polls = polls;
         self
     }
+
+    pub fn with_allow_insecure_http_for_tests(mut self, allow: bool) -> Self {
+        self.allow_insecure_http_for_tests = allow;
+        self
+    }
 }
 
 impl fmt::Debug for RealDebridConfig {
@@ -79,6 +91,12 @@ impl fmt::Debug for RealDebridConfig {
             .field("api_token", &self.api_token)
             .field("download_dir", &self.download_dir)
             .field("timeout", &self.timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("read_idle_timeout", &self.read_idle_timeout)
+            .field(
+                "allow_insecure_http_for_tests",
+                &self.allow_insecure_http_for_tests,
+            )
             .field(
                 "max_magnet_conversion_polls",
                 &self.max_magnet_conversion_polls,
@@ -126,7 +144,7 @@ pub struct RdTorrentInfo {
     pub error_code: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RdUnrestrictedLink {
     #[serde(default)]
     pub id: String,
@@ -134,6 +152,17 @@ pub struct RdUnrestrictedLink {
     #[serde(default)]
     pub filesize: u64,
     pub download: String,
+}
+
+impl fmt::Debug for RdUnrestrictedLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RdUnrestrictedLink")
+            .field("id", &self.id)
+            .field("filename", &self.filename)
+            .field("filesize", &self.filesize)
+            .field("download", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +185,16 @@ pub enum RdTorrentPhase {
 pub fn classify_rd_info(info: &RdTorrentInfo) -> RdTorrentPhase {
     let status = info.status.trim().to_ascii_lowercase();
     let error_text = info.error.as_deref().unwrap_or_default();
+
+    if status == "virus" {
+        return RdTorrentPhase::Failed(DownloadFailureCause::ClientError {
+            detail: if error_text.is_empty() {
+                "real-debrid torrent flagged as virus".to_owned()
+            } else {
+                format!("real-debrid torrent flagged as virus: {error_text}")
+            },
+        });
+    }
 
     if is_infringing_signal(None, info.error_code, Some(&status), Some(error_text)) {
         return RdTorrentPhase::Failed(DownloadFailureCause::Infringing {
@@ -215,7 +254,7 @@ pub fn is_infringing_signal(
     }
     if let Some(status) = torrent_status {
         let lower = status.trim().to_ascii_lowercase();
-        if lower == "virus" || lower == "infringing" {
+        if lower == "infringing" {
             return true;
         }
     }
@@ -365,7 +404,11 @@ impl RealDebridClient {
 
         let download_http = Client::builder()
             .user_agent(DEFAULT_USER_AGENT)
-            .timeout(config.timeout)
+            .connect_timeout(config.connect_timeout)
+            .read_timeout(config.read_idle_timeout)
+            .redirect(build_media_redirect_policy(
+                config.allow_insecure_http_for_tests,
+            ))
             .build()
             .map_err(|e| ExtensionError::Internal {
                 message: format!(
@@ -606,6 +649,7 @@ impl RealDebridClient {
             &unrestricted.download,
             dest_dir,
             &unrestricted.filename,
+            self.config.allow_insecure_http_for_tests,
             on_progress,
         )
         .await

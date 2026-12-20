@@ -18,6 +18,7 @@ struct MockQbitTorrent {
     state: String,
     progress: f64,
     size: u64,
+    amount_left: u64,
     uploaded: u64,
     seeding_time: u64,
     content_path: String,
@@ -112,7 +113,7 @@ async fn qbit_add(
     guard.last_sequential = sequential;
 
     if let Some(magnet) = urls {
-        guard.added_magnets.push(magnet.clone());
+        guard.added_magnets.push(magnet);
         let hash = "1111111111111111111111111111111111111111".to_owned();
         guard.torrents.insert(
             hash.clone(),
@@ -122,6 +123,7 @@ async fn qbit_add(
                 state: "downloading".to_owned(),
                 progress: 0.5,
                 size: 2_000,
+                amount_left: 1_000,
                 uploaded: 0,
                 seeding_time: 0,
                 content_path: "/downloads/Magnet.Movie.1080p.mkv".to_owned(),
@@ -140,6 +142,7 @@ async fn qbit_add(
                 state: "uploading".to_owned(),
                 progress: 1.0,
                 size: 1_000,
+                amount_left: 0,
                 uploaded: 200,
                 seeding_time: 10,
                 content_path: "/downloads/Bytes.Episode.S01E01.mkv".to_owned(),
@@ -175,6 +178,7 @@ async fn qbit_info(
                 "total_size": t.size,
                 "downloaded": (t.size as f64 * t.progress) as u64,
                 "completed": (t.size as f64 * t.progress) as u64,
+                "amount_left": t.amount_left,
                 "uploaded": t.uploaded,
                 "ratio": if t.size > 0 { t.uploaded as f64 / t.size as f64 } else { 0.0 },
                 "seeding_time": t.seeding_time,
@@ -337,6 +341,47 @@ async fn qbittorrent_login_add_magnet_and_bytes_poll_and_seeding_policies() {
                 .contains(&(hash_bytes.to_owned(), false))
         );
     }
+}
+
+#[tokio::test]
+async fn qbittorrent_99_99_percent_downloading_is_not_treated_as_completed_or_removed() {
+    let (base_url, mock) = spawn_mock_qbit("qbit_admin", "qbit_secret_pw").await;
+    let hash = "3333333333333333333333333333333333333333".to_owned();
+    mock.inner.lock().await.torrents.insert(
+        hash.clone(),
+        MockQbitTorrent {
+            hash: hash.clone(),
+            name: "AlmostDone.Movie.2160p.mkv".to_owned(),
+            state: "downloading".to_owned(),
+            progress: 0.9999,
+            size: 10_000_000,
+            amount_left: 1_024,
+            uploaded: 0,
+            seeding_time: 0,
+            content_path: "/downloads/AlmostDone.Movie.2160p.mkv".to_owned(),
+        },
+    );
+
+    let client = QBittorrentClient::new(QBittorrentConfig::new(
+        base_url,
+        "qbit_admin",
+        "qbit_secret_pw",
+    ))
+    .unwrap();
+
+    let list = client.list().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, DownloadState::Downloading);
+
+    let outcome = client
+        .enforce_seeding_policy(&hash, SeedingPolicy::MoveAndRemoveAtZero)
+        .await
+        .unwrap();
+    assert_eq!(outcome, QBitSeedingOutcome::InProgress);
+
+    let guard = mock.inner.lock().await;
+    assert!(guard.stopped_hashes.is_empty());
+    assert!(guard.deleted_requests.is_empty());
 }
 
 #[tokio::test]

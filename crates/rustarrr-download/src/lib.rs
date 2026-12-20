@@ -16,7 +16,9 @@ pub use error::{DownloadError, DownloadFailureCause, DownloadResult};
 pub use http::SecretString;
 pub use machine::{DownloadMachine, MachineEffect, OrchestratorEvent, OrchestratorState};
 pub use orchestrator::{DownloadOrchestrator, DownloadSnapshot, StartDownloadSpec};
-pub use plays_cache::{EvictionOutcome, PlayEntryRecord, PlayStreamSession, PlaysCacheManager};
+pub use plays_cache::{
+    ActivePlayGuard, EvictionOutcome, PlayEntryRecord, PlayStreamSession, PlaysCacheManager,
+};
 pub use qbittorrent::{QBitSeedingOutcome, QBitTorrentInfo, QBittorrentClient, QBittorrentConfig};
 pub use real_debrid::{
     DEFAULT_REAL_DEBRID_BASE_URL, RdAddTorrentResponse, RdTorrentFile, RdTorrentInfo,

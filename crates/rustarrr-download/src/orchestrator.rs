@@ -5,11 +5,13 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
-use rustarrr_domain::{DownloadClient, DownloadItem, DownloadProtocol, DownloadRequest};
+use rustarrr_domain::{
+    DownloadClient, DownloadItem, DownloadProtocol, DownloadRequest, ExtensionError,
+};
 use rustarrr_store::{DownloadCheckpoint, MediaTarget, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::bittorrent::BitTorrentClient;
 use crate::error::{DownloadError, DownloadFailureCause, DownloadResult};
@@ -101,6 +103,27 @@ struct ManagedJob {
 }
 
 impl ManagedJob {
+    fn expected_info_hash(&self) -> Option<String> {
+        self.request
+            .info_hash
+            .as_ref()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .or_else(|| {
+                self.request
+                    .magnet_uri
+                    .as_deref()
+                    .and_then(extract_infohash_from_magnet)
+            })
+            .or_else(|| {
+                self.torrent_bytes.as_deref().and_then(|bytes| {
+                    librqbit::torrent_from_bytes(bytes)
+                        .ok()
+                        .map(|t| t.info_hash.as_string())
+                })
+            })
+    }
+
     fn to_snapshot(&self) -> DownloadSnapshot {
         DownloadSnapshot {
             download_id: self.download_id.clone(),
@@ -249,6 +272,7 @@ pub struct DownloadOrchestrator {
     default_seeding_policy: SeedingPolicy,
     default_output_dir: PathBuf,
     jobs: RwLock<HashMap<String, ManagedJob>>,
+    job_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl DownloadOrchestrator {
@@ -262,6 +286,7 @@ impl DownloadOrchestrator {
             default_seeding_policy: SeedingPolicy::default(),
             default_output_dir: default_output_dir.into(),
             jobs: RwLock::new(HashMap::new()),
+            job_locks: RwLock::new(HashMap::new()),
         }
     }
 
@@ -305,6 +330,18 @@ impl DownloadOrchestrator {
         &self.store
     }
 
+    async fn job_lock(&self, download_id: &str) -> Arc<Mutex<()>> {
+        if let Some(lock) = self.job_locks.read().await.get(download_id) {
+            return Arc::clone(lock);
+        }
+        let mut guard = self.job_locks.write().await;
+        Arc::clone(
+            guard
+                .entry(download_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     async fn persist_job(
         &self,
         job: &ManagedJob,
@@ -339,6 +376,9 @@ impl DownloadOrchestrator {
         &self,
         spec: StartDownloadSpec,
     ) -> DownloadResult<DownloadSnapshot> {
+        let lock = self.job_lock(&spec.download_id).await;
+        let _job_guard = lock.lock().await;
+
         if let Some(existing) = self.jobs.read().await.get(&spec.download_id) {
             return Ok(existing.to_snapshot());
         }
@@ -385,7 +425,7 @@ impl DownloadOrchestrator {
         )
         .await?;
 
-        self.submit_active_protocol(&mut job).await?;
+        self.submit_active_protocol(&mut job, false).await?;
         let snapshot = job.to_snapshot();
         self.jobs.write().await.insert(job.download_id.clone(), job);
         Ok(snapshot)
@@ -396,6 +436,10 @@ impl DownloadOrchestrator {
         let mut recovered = Vec::new();
 
         for cp in checkpoints {
+            let download_id = cp.item.id.clone();
+            let lock = self.job_lock(&download_id).await;
+            let _job_guard = lock.lock().await;
+
             let mut job = ManagedJob::from_checkpoint(
                 cp,
                 self.fallback_bt_protocol,
@@ -408,7 +452,7 @@ impl DownloadOrchestrator {
                     | OrchestratorState::Rerouted
                     | OrchestratorState::Submitting => {
                         if job.machine.external_id().is_none() {
-                            self.submit_active_protocol(&mut job).await?;
+                            self.submit_active_protocol(&mut job, true).await?;
                         }
                     }
                     OrchestratorState::Active
@@ -430,6 +474,76 @@ impl DownloadOrchestrator {
         }
 
         Ok(recovered)
+    }
+
+    async fn reconcile_existing_on_backend(
+        &self,
+        job: &ManagedJob,
+    ) -> DownloadResult<Option<String>> {
+        let expected_hash = job.expected_info_hash();
+        match job.machine.protocol() {
+            DownloadProtocol::RealDebrid => {
+                let rd = self
+                    .real_debrid
+                    .as_ref()
+                    .ok_or(DownloadError::ClientNotConfigured(
+                        DownloadProtocol::RealDebrid,
+                    ))?;
+                let existing = rd
+                    .list_torrents()
+                    .await
+                    .map_err(|cause| DownloadError::Extension(cause.into_extension_error()))?;
+                let matched = existing.into_iter().find(|t| {
+                    if let Some(hash) = expected_hash.as_deref()
+                        && !t.hash.is_empty()
+                    {
+                        return t.hash.eq_ignore_ascii_case(hash);
+                    }
+                    !t.filename.is_empty() && t.filename == job.request.title
+                });
+                Ok(matched.map(|t| t.id))
+            }
+            DownloadProtocol::BitTorrent => {
+                let bt = self
+                    .bittorrent
+                    .as_ref()
+                    .ok_or(DownloadError::ClientNotConfigured(
+                        DownloadProtocol::BitTorrent,
+                    ))?;
+                if let Some(hash) = expected_hash.as_deref()
+                    && let Some(handle) = bt.get_handle(hash)
+                {
+                    return Ok(Some(handle.info_hash().as_string()));
+                }
+                let items = bt.list().await?;
+                let matched = items.into_iter().find(|item| {
+                    expected_hash
+                        .as_deref()
+                        .is_some_and(|h| item.id.eq_ignore_ascii_case(h))
+                        || item.name == job.request.title
+                });
+                Ok(matched.map(|item| item.id))
+            }
+            DownloadProtocol::QBittorrent => {
+                let qb = self
+                    .qbittorrent
+                    .as_ref()
+                    .ok_or(DownloadError::ClientNotConfigured(
+                        DownloadProtocol::QBittorrent,
+                    ))?;
+                let infos = qb.torrents_info(expected_hash.as_deref()).await?;
+                if let Some(found) = infos.into_iter().next() {
+                    return Ok(Some(found.hash));
+                }
+                if expected_hash.is_none() {
+                    let all = qb.torrents_info(None).await?;
+                    if let Some(found) = all.into_iter().find(|t| t.name == job.request.title) {
+                        return Ok(Some(found.hash));
+                    }
+                }
+                Ok(None)
+            }
+        }
     }
 
     async fn ensure_backend_attached(&self, job: &mut ManagedJob) -> DownloadResult<()> {
@@ -464,11 +578,11 @@ impl DownloadOrchestrator {
                     .ok_or(DownloadError::ClientNotConfigured(
                         DownloadProtocol::QBittorrent,
                     ))?;
-                if let Some(ext_id) = job.machine.external_id()
-                    && let Ok(infos) = qb.torrents_info(Some(ext_id)).await
-                    && !infos.is_empty()
-                {
-                    return Ok(());
+                if let Some(ext_id) = job.machine.external_id() {
+                    let infos = qb.torrents_info(Some(ext_id)).await?;
+                    if !infos.is_empty() {
+                        return Ok(());
+                    }
                 }
                 let _ = self.submit_to_qbittorrent(qb, job).await?;
                 Ok(())
@@ -476,9 +590,14 @@ impl DownloadOrchestrator {
         }
     }
 
-    async fn submit_active_protocol(&self, job: &mut ManagedJob) -> DownloadResult<()> {
-        for _ in 0..2 {
-            let rerouted = self.submit_once(job).await?;
+    async fn submit_active_protocol(
+        &self,
+        job: &mut ManagedJob,
+        reconcile_first: bool,
+    ) -> DownloadResult<()> {
+        for attempt in 0..2 {
+            let should_reconcile = reconcile_first && attempt == 0;
+            let rerouted = self.submit_once(job, should_reconcile).await?;
             if !rerouted {
                 break;
             }
@@ -486,13 +605,45 @@ impl DownloadOrchestrator {
         Ok(())
     }
 
-    async fn submit_once(&self, job: &mut ManagedJob) -> DownloadResult<bool> {
+    async fn submit_once(
+        &self,
+        job: &mut ManagedJob,
+        reconcile_first: bool,
+    ) -> DownloadResult<bool> {
+        let was_submitting = job.machine.state() == OrchestratorState::Submitting;
         if matches!(
             job.machine.state(),
             OrchestratorState::Queued | OrchestratorState::Rerouted
         ) {
             let _ = job.machine.apply(OrchestratorEvent::BeginSubmit)?;
             self.persist_job(job, None, None).await?;
+        }
+
+        if (reconcile_first || was_submitting)
+            && job.machine.external_id().is_none()
+            && let Some(adopted_id) = self.reconcile_existing_on_backend(job).await?
+        {
+            let waiting_cache = job.machine.protocol() == DownloadProtocol::RealDebrid;
+            let _ = job.machine.apply(OrchestratorEvent::Submitted {
+                external_id: adopted_id.clone(),
+                waiting_cache,
+            })?;
+            self.persist_job(
+                job,
+                None,
+                Some((
+                    "download.progressed",
+                    json!({
+                        "download_id": job.download_id,
+                        "state": job.machine.state(),
+                        "protocol": job.machine.protocol(),
+                        "external_id": adopted_id,
+                        "reconciled": true,
+                    }),
+                )),
+            )
+            .await?;
+            return Ok(false);
         }
 
         match job.machine.protocol() {
@@ -668,36 +819,26 @@ impl DownloadOrchestrator {
         job: &ManagedJob,
     ) -> DownloadResult<String> {
         let save_dir = job.request.save_dir.as_deref();
+        let policy = job.machine.seeding_policy();
         if let Some(bytes) = &job.torrent_bytes {
             let expected_hash = job
-                .request
-                .info_hash
-                .as_ref()
-                .map(|h| h.to_ascii_lowercase())
-                .or_else(|| {
-                    librqbit::torrent_from_bytes(bytes)
-                        .ok()
-                        .map(|t| t.info_hash.as_string())
-                })
+                .expected_info_hash()
                 .unwrap_or_else(|| job.download_id.clone());
-            qb.add_torrent_bytes(
+            qb.add_torrent_bytes_with_policy(
                 &job.request.title,
                 bytes.clone(),
                 save_dir,
                 job.request.sequential,
+                policy,
             )
             .await?;
             return Ok(expected_hash);
         }
         if let Some(magnet) = &job.request.magnet_uri {
             let expected_hash = job
-                .request
-                .info_hash
-                .as_ref()
-                .map(|h| h.to_ascii_lowercase())
-                .or_else(|| extract_infohash_from_magnet(magnet))
+                .expected_info_hash()
                 .unwrap_or_else(|| job.download_id.clone());
-            qb.add_magnet(magnet, save_dir, job.request.sequential)
+            qb.add_magnet_with_policy(magnet, save_dir, job.request.sequential, policy)
                 .await?;
             return Ok(expected_hash);
         }
@@ -751,12 +892,15 @@ impl DownloadOrchestrator {
         cause: DownloadFailureCause,
     ) -> DownloadResult<()> {
         if self.record_client_failure(job, cause).await? {
-            self.submit_active_protocol(job).await?;
+            self.submit_active_protocol(job, false).await?;
         }
         Ok(())
     }
 
     pub async fn poll_download(&self, download_id: &str) -> DownloadResult<DownloadSnapshot> {
+        let lock = self.job_lock(download_id).await;
+        let _job_guard = lock.lock().await;
+
         let mut job = self
             .jobs
             .read()
@@ -775,7 +919,7 @@ impl DownloadOrchestrator {
             OrchestratorState::Queued | OrchestratorState::Rerouted | OrchestratorState::Submitting
         ) && job.machine.external_id().is_none()
         {
-            self.submit_active_protocol(&mut job).await?;
+            self.submit_active_protocol(&mut job, true).await?;
             let snap = job.to_snapshot();
             self.jobs.write().await.insert(job.download_id.clone(), job);
             return Ok(snap);
@@ -850,7 +994,7 @@ impl DownloadOrchestrator {
                 self.persist_job(job, None, None).await?;
             }
             RdTorrentPhase::ReadyToDownload { links } => {
-                let Some(first_link) = links.first() else {
+                if links.is_empty() {
                     self.handle_client_failure(
                         job,
                         DownloadFailureCause::ClientError {
@@ -859,16 +1003,26 @@ impl DownloadOrchestrator {
                     )
                     .await?;
                     return Ok(());
-                };
-                let unrestricted = match rd.unrestrict_link(first_link).await {
-                    Ok(link) => link,
-                    Err(cause) => {
-                        self.handle_client_failure(job, cause).await?;
-                        return Ok(());
+                }
+
+                let mut unrestricted_links = Vec::with_capacity(links.len());
+                let mut total_expected_bytes = 0u64;
+                for raw_link in &links {
+                    match rd.unrestrict_link(raw_link).await {
+                        Ok(link) => {
+                            total_expected_bytes =
+                                total_expected_bytes.saturating_add(link.filesize);
+                            unrestricted_links.push(link);
+                        }
+                        Err(cause) => {
+                            self.handle_client_failure(job, cause).await?;
+                            return Ok(());
+                        }
                     }
-                };
+                }
+
                 let _ = job.machine.apply(OrchestratorEvent::DownloadStarted {
-                    total_bytes: unrestricted.filesize.max(info.bytes),
+                    total_bytes: total_expected_bytes.max(info.bytes),
                 })?;
                 self.persist_job(
                     job,
@@ -878,7 +1032,7 @@ impl DownloadOrchestrator {
                         json!({
                             "download_id": job.download_id,
                             "state": job.machine.state(),
-                            "filename": unrestricted.filename,
+                            "file_count": unrestricted_links.len(),
                         }),
                     )),
                 )
@@ -891,34 +1045,48 @@ impl DownloadOrchestrator {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.default_output_dir.clone());
 
-                match rd
-                    .download_unrestricted_file(&unrestricted, &dest_dir, |_, _| {})
-                    .await
-                {
-                    Ok((path, written)) => {
-                        let output_path = path.to_string_lossy().into_owned();
-                        let _ = job.machine.apply(OrchestratorEvent::TransferCompleted {
-                            output_path: output_path.clone(),
-                            total_bytes: written.max(unrestricted.filesize),
-                        })?;
-                        self.persist_job(
-                            job,
-                            None,
-                            Some((
-                                "download.completed",
-                                json!({
-                                    "download_id": job.download_id,
-                                    "protocol": job.machine.protocol(),
-                                    "output_path": output_path,
-                                }),
-                            )),
-                        )
-                        .await?;
-                    }
-                    Err(cause) => {
-                        self.handle_client_failure(job, cause).await?;
+                let mut downloaded_files = Vec::with_capacity(unrestricted_links.len());
+                let mut total_written = 0u64;
+                for unrestricted in &unrestricted_links {
+                    match rd
+                        .download_unrestricted_file(unrestricted, &dest_dir, |_, _| {})
+                        .await
+                    {
+                        Ok((path, written)) => {
+                            total_written = total_written.saturating_add(written);
+                            downloaded_files.push(path.to_string_lossy().into_owned());
+                        }
+                        Err(cause) => {
+                            self.handle_client_failure(job, cause).await?;
+                            return Ok(());
+                        }
                     }
                 }
+
+                let output_path = if downloaded_files.len() == 1 {
+                    downloaded_files[0].clone()
+                } else {
+                    dest_dir.to_string_lossy().into_owned()
+                };
+
+                let _ = job.machine.apply(OrchestratorEvent::TransferCompleted {
+                    output_path: output_path.clone(),
+                    total_bytes: total_written.max(total_expected_bytes),
+                })?;
+                self.persist_job(
+                    job,
+                    None,
+                    Some((
+                        "download.completed",
+                        json!({
+                            "download_id": job.download_id,
+                            "protocol": job.machine.protocol(),
+                            "output_path": output_path,
+                            "downloaded_files": downloaded_files,
+                        }),
+                    )),
+                )
+                .await?;
             }
             RdTorrentPhase::Failed(cause) => {
                 self.handle_client_failure(job, cause).await?;
@@ -957,12 +1125,15 @@ impl DownloadOrchestrator {
         }
 
         if job.machine.state() == OrchestratorState::Seeding {
-            let effects = job.machine.apply(OrchestratorEvent::SeedingProgress {
+            let mut candidate = job.machine.clone();
+            let effects = candidate.apply(OrchestratorEvent::SeedingProgress {
                 uploaded_bytes: snap.uploaded_bytes,
                 total_bytes: snap.total_bytes,
                 seed_elapsed_secs: snap.seeding_elapsed_secs,
             })?;
-            self.execute_bt_effects(&effects).await;
+            self.execute_bt_effects(&effects).await?;
+            job.machine = candidate;
+
             let event = (job.machine.state() == OrchestratorState::Completed
                 || job.machine.state() == OrchestratorState::Imported)
                 .then(|| {
@@ -984,11 +1155,14 @@ impl DownloadOrchestrator {
                 .item
                 .output_path
                 .unwrap_or_else(|| snap.output_folder.to_string_lossy().into_owned());
-            let effects = job.machine.apply(OrchestratorEvent::TransferCompleted {
+            let mut candidate = job.machine.clone();
+            let effects = candidate.apply(OrchestratorEvent::TransferCompleted {
                 output_path: output_path.clone(),
                 total_bytes: snap.total_bytes,
             })?;
-            self.execute_bt_effects(&effects).await;
+            self.execute_bt_effects(&effects).await?;
+            job.machine = candidate;
+
             self.persist_job(
                 job,
                 None,
@@ -1048,23 +1222,28 @@ impl DownloadOrchestrator {
         }
 
         if job.machine.state() == OrchestratorState::Seeding {
-            let effects = job.machine.apply(OrchestratorEvent::SeedingProgress {
+            let mut candidate = job.machine.clone();
+            let effects = candidate.apply(OrchestratorEvent::SeedingProgress {
                 uploaded_bytes: info.uploaded,
                 total_bytes: item.total_bytes,
                 seed_elapsed_secs: info.seeding_time,
             })?;
-            self.execute_bt_effects(&effects).await;
+            self.execute_bt_effects(&effects).await?;
+            job.machine = candidate;
             self.persist_job(job, None, None).await?;
             return Ok(());
         }
 
         if is_qbit_completed(&info) {
             let output_path = item.output_path.unwrap_or_default();
-            let effects = job.machine.apply(OrchestratorEvent::TransferCompleted {
+            let mut candidate = job.machine.clone();
+            let effects = candidate.apply(OrchestratorEvent::TransferCompleted {
                 output_path: output_path.clone(),
                 total_bytes: item.total_bytes,
             })?;
-            self.execute_bt_effects(&effects).await;
+            self.execute_bt_effects(&effects).await?;
+            job.machine = candidate;
+
             self.persist_job(
                 job,
                 None,
@@ -1090,54 +1269,94 @@ impl DownloadOrchestrator {
         Ok(())
     }
 
-    async fn execute_bt_effects(&self, effects: &[MachineEffect]) {
+    async fn execute_bt_effects(&self, effects: &[MachineEffect]) -> DownloadResult<()> {
         for effect in effects {
             match effect {
                 MachineEffect::RemoveTorrentKeepFiles {
                     protocol: DownloadProtocol::BitTorrent,
                     external_id,
                 } => {
-                    if let Some(bt) = &self.bittorrent {
-                        let _ = bt.remove_torrent(external_id, false).await;
+                    let bt = self
+                        .bittorrent
+                        .as_ref()
+                        .ok_or(DownloadError::ClientNotConfigured(
+                            DownloadProtocol::BitTorrent,
+                        ))?;
+                    match bt.remove_torrent(external_id, false).await {
+                        Ok(()) | Err(ExtensionError::NotFound { .. }) => {}
+                        Err(err) => return Err(DownloadError::Extension(err)),
                     }
                 }
                 MachineEffect::RemoveTorrentKeepFiles {
                     protocol: DownloadProtocol::QBittorrent,
                     external_id,
                 } => {
-                    if let Some(qb) = &self.qbittorrent {
-                        let _ = qb.stop_torrent(external_id).await;
-                        let _ = qb.delete_torrent(external_id, false).await;
+                    let qb =
+                        self.qbittorrent
+                            .as_ref()
+                            .ok_or(DownloadError::ClientNotConfigured(
+                                DownloadProtocol::QBittorrent,
+                            ))?;
+                    match qb.stop_torrent(external_id).await {
+                        Ok(()) | Err(ExtensionError::NotFound { .. }) => {}
+                        Err(err) => return Err(DownloadError::Extension(err)),
+                    }
+                    match qb.delete_torrent(external_id, false).await {
+                        Ok(()) | Err(ExtensionError::NotFound { .. }) => {}
+                        Err(err) => return Err(DownloadError::Extension(err)),
                     }
                 }
                 MachineEffect::CancelOnClient {
                     protocol,
                     external_id,
                     delete_files,
-                } => match protocol {
-                    DownloadProtocol::RealDebrid => {
-                        if let Some(rd) = &self.real_debrid {
-                            let _ = rd.delete_torrent(external_id).await;
+                } => {
+                    match protocol {
+                        DownloadProtocol::RealDebrid => {
+                            let rd = self.real_debrid.as_ref().ok_or(
+                                DownloadError::ClientNotConfigured(DownloadProtocol::RealDebrid),
+                            )?;
+                            if let Err(cause) = rd.delete_torrent(external_id).await {
+                                let ext = cause.into_extension_error();
+                                if !matches!(ext, ExtensionError::NotFound { .. }) {
+                                    return Err(DownloadError::Extension(ext));
+                                }
+                            }
+                        }
+                        DownloadProtocol::BitTorrent => {
+                            let bt = self.bittorrent.as_ref().ok_or(
+                                DownloadError::ClientNotConfigured(DownloadProtocol::BitTorrent),
+                            )?;
+                            match bt.remove_torrent(external_id, *delete_files).await {
+                                Ok(()) | Err(ExtensionError::NotFound { .. }) => {}
+                                Err(err) => return Err(DownloadError::Extension(err)),
+                            }
+                        }
+                        DownloadProtocol::QBittorrent => {
+                            let qb = self.qbittorrent.as_ref().ok_or(
+                                DownloadError::ClientNotConfigured(DownloadProtocol::QBittorrent),
+                            )?;
+                            match qb.stop_torrent(external_id).await {
+                                Ok(()) | Err(ExtensionError::NotFound { .. }) => {}
+                                Err(err) => return Err(DownloadError::Extension(err)),
+                            }
+                            match qb.delete_torrent(external_id, *delete_files).await {
+                                Ok(()) | Err(ExtensionError::NotFound { .. }) => {}
+                                Err(err) => return Err(DownloadError::Extension(err)),
+                            }
                         }
                     }
-                    DownloadProtocol::BitTorrent => {
-                        if let Some(bt) = &self.bittorrent {
-                            let _ = bt.remove_torrent(external_id, *delete_files).await;
-                        }
-                    }
-                    DownloadProtocol::QBittorrent => {
-                        if let Some(qb) = &self.qbittorrent {
-                            let _ = qb.stop_torrent(external_id).await;
-                            let _ = qb.delete_torrent(external_id, *delete_files).await;
-                        }
-                    }
-                },
+                }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     pub async fn mark_imported(&self, download_id: &str) -> DownloadResult<DownloadSnapshot> {
+        let lock = self.job_lock(download_id).await;
+        let _job_guard = lock.lock().await;
+
         let mut job = self
             .jobs
             .read()
@@ -1145,8 +1364,12 @@ impl DownloadOrchestrator {
             .get(download_id)
             .cloned()
             .ok_or_else(|| DownloadError::NotFound(download_id.to_owned()))?;
-        let effects = job.machine.apply(OrchestratorEvent::MarkImported)?;
-        self.execute_bt_effects(&effects).await;
+
+        let mut candidate = job.machine.clone();
+        let effects = candidate.apply(OrchestratorEvent::MarkImported)?;
+        self.execute_bt_effects(&effects).await?;
+        job.machine = candidate;
+
         self.persist_job(&job, None, None).await?;
         let snap = job.to_snapshot();
         self.jobs.write().await.insert(job.download_id.clone(), job);
@@ -1159,6 +1382,9 @@ impl DownloadOrchestrator {
         delete_files: bool,
         reason: Option<String>,
     ) -> DownloadResult<DownloadSnapshot> {
+        let lock = self.job_lock(download_id).await;
+        let _job_guard = lock.lock().await;
+
         let mut job = self
             .jobs
             .read()
@@ -1166,11 +1392,15 @@ impl DownloadOrchestrator {
             .get(download_id)
             .cloned()
             .ok_or_else(|| DownloadError::NotFound(download_id.to_owned()))?;
-        let effects = job.machine.apply(OrchestratorEvent::Cancel {
+
+        let mut candidate = job.machine.clone();
+        let effects = candidate.apply(OrchestratorEvent::Cancel {
             delete_files,
             reason,
         })?;
-        self.execute_bt_effects(&effects).await;
+        self.execute_bt_effects(&effects).await?;
+        job.machine = candidate;
+
         self.persist_job(
             &job,
             None,

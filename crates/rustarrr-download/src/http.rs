@@ -1,5 +1,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt;
 use reqwest::Client;
@@ -7,6 +8,9 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use rustarrr_domain::ExtensionError;
 use tokio::io::AsyncWriteExt;
 use url::Url;
+
+static STAGING_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_MEDIA_REDIRECTS: usize = 5;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretString(String);
@@ -153,16 +157,42 @@ pub fn magnet_from_infohash(info_hash: &str) -> String {
     format!("magnet:?xt=urn:btih:{}", info_hash.trim())
 }
 
+pub fn build_media_redirect_policy(allow_insecure_http: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_MEDIA_REDIRECTS {
+            return attempt.error("too many media redirects");
+        }
+        let scheme = attempt.url().scheme();
+        if scheme == "https" || (allow_insecure_http && scheme == "http") {
+            attempt.follow()
+        } else {
+            let msg = format!("blocked redirect to disallowed scheme `{scheme}`");
+            attempt.error(msg)
+        }
+    })
+}
+
 pub async fn download_to_path_atomic<F>(
     client: &Client,
     url: &str,
     dest_dir: &Path,
     filename: &str,
+    allow_insecure_http: bool,
     mut on_progress: F,
 ) -> Result<(PathBuf, u64), ExtensionError>
 where
     F: FnMut(u64, u64),
 {
+    let parsed = Url::parse(url).map_err(|_| ExtensionError::InvalidInput {
+        message: "invalid download url".to_owned(),
+    })?;
+    let scheme = parsed.scheme();
+    if !(scheme == "https" || (allow_insecure_http && scheme == "http")) {
+        return Err(ExtensionError::InvalidInput {
+            message: format!("refusing non-HTTPS media download scheme `{scheme}`"),
+        });
+    }
+
     tokio::fs::create_dir_all(dest_dir)
         .await
         .map_err(|e| ExtensionError::Internal {
@@ -171,33 +201,34 @@ where
 
     let safe_name = sanitize_filename(filename);
     let final_path = dest_dir.join(&safe_name);
-    let temp_path = dest_dir.join(format!(".{safe_name}.{}.part", std::process::id()));
+    let seq = STAGING_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path = dest_dir.join(format!(".{safe_name}.{}.{seq}.part", std::process::id()));
 
     let resp = client
-        .get(url)
+        .get(parsed)
         .send()
         .await
         .map_err(sanitize_reqwest_error)?;
     let status = resp.status();
     if status == reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS {
         return Err(ExtensionError::DmcaInfringing {
-            message: format!("HTTP 451 downloading {}", redact_url(url)),
+            message: "HTTP 451 downloading media file".to_owned(),
         });
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(ExtensionError::RateLimited {
-            message: format!("HTTP 429 downloading {}", redact_url(url)),
+            message: "HTTP 429 downloading media file".to_owned(),
             retry_after_secs: parse_retry_after(resp.headers()),
         });
     }
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(ExtensionError::Unauthorized {
-            message: format!("HTTP {} downloading {}", status.as_u16(), redact_url(url)),
+            message: format!("HTTP {} downloading media file", status.as_u16()),
         });
     }
     if !status.is_success() {
         return Err(ExtensionError::Unavailable {
-            message: format!("HTTP {} downloading {}", status.as_u16(), redact_url(url)),
+            message: format!("HTTP {} downloading media file", status.as_u16()),
         });
     }
 

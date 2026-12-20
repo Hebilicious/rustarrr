@@ -10,7 +10,7 @@ use axum::{Form, Json, Router};
 use rustarrr_domain::{DownloadClient, DownloadProtocol, DownloadRequest, ExtensionError};
 use rustarrr_download::{
     DownloadFailureCause, DownloadOrchestrator, OrchestratorState, QBittorrentClient,
-    QBittorrentConfig, RealDebridClient, RealDebridConfig, StartDownloadSpec,
+    QBittorrentConfig, RdUnrestrictedLink, RealDebridClient, RealDebridConfig, StartDownloadSpec,
 };
 use rustarrr_store::Store;
 use serde_json::{Value, json};
@@ -38,8 +38,7 @@ struct MockRdState {
     add_magnet_mode: String,
     torrents: HashMap<String, MockRdTorrent>,
     deleted_ids: Vec<String>,
-    unrestrict_mode: String,
-    payload_bytes: Vec<u8>,
+    cdn_files: HashMap<String, Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -73,6 +72,7 @@ async fn rd_add_magnet(
         );
     }
 
+    let base_url = guard.base_url.clone();
     match guard.add_magnet_mode.as_str() {
         "infringing_35" => {
             return (
@@ -99,19 +99,17 @@ async fn rd_add_magnet(
             );
             return (
                 StatusCode::CREATED,
-                Json(
-                    json!({ "id": id, "uri": format!("{}/torrents/info/{}", guard.base_url, id) }),
-                ),
+                Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
             );
         }
-        "virus_on_info" => {
-            let id = "RD_VIRUS_1".to_owned();
+        "infringing_on_info" => {
+            let id = "RD_DMCA_1".to_owned();
             guard.torrents.insert(
                 id.clone(),
                 MockRdTorrent {
                     id: id.clone(),
                     filename: "Dmca.Movie.2025.1080p.mkv".to_owned(),
-                    status: "virus".to_owned(),
+                    status: "infringing".to_owned(),
                     progress: 0.0,
                     bytes: 1_500_000_000,
                     files: vec![],
@@ -123,9 +121,61 @@ async fn rd_add_magnet(
             );
             return (
                 StatusCode::CREATED,
-                Json(
-                    json!({ "id": id, "uri": format!("{}/torrents/info/{}", guard.base_url, id) }),
-                ),
+                Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
+            );
+        }
+        "virus_on_info" => {
+            let id = "RD_VIRUS_1".to_owned();
+            guard.torrents.insert(
+                id.clone(),
+                MockRdTorrent {
+                    id: id.clone(),
+                    filename: "Malware.Flagged.Release.mkv".to_owned(),
+                    status: "virus".to_owned(),
+                    progress: 0.0,
+                    bytes: 1_500_000_000,
+                    files: vec![],
+                    selected_files: None,
+                    links: vec![],
+                    error: None,
+                    error_code: None,
+                },
+            );
+            return (
+                StatusCode::CREATED,
+                Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
+            );
+        }
+        "season_pack" => {
+            let id = "RD_PACK_1".to_owned();
+            let ep1_len = guard.cdn_files.get("ep1.mkv").map_or(0, Vec::len) as u64;
+            let ep2_len = guard.cdn_files.get("ep2.mkv").map_or(0, Vec::len) as u64;
+            guard.torrents.insert(
+                id.clone(),
+                MockRdTorrent {
+                    id: id.clone(),
+                    filename: "Frieren.S01.1080p.WEB-DL".to_owned(),
+                    status: "waiting_files_selection".to_owned(),
+                    progress: 0.0,
+                    bytes: ep1_len + ep2_len,
+                    files: vec![
+                        json!({ "id": 1, "path": "/pack.nfo", "bytes": 512, "selected": 0 }),
+                        json!({ "id": 2, "path": "/Sample/sample.mkv", "bytes": 10_000_000, "selected": 0 }),
+                        json!({ "id": 3, "path": "/Frieren.S01E01.mkv", "bytes": 1_200_000_000u64, "selected": 0 }),
+                        json!({ "id": 4, "path": "/Frieren.S01E02.mkv", "bytes": 1_250_000_000u64, "selected": 0 }),
+                    ],
+                    selected_files: None,
+                    links: vec![
+                        format!("{base_url}/hoster/ep1"),
+                        format!("{base_url}/hoster/ep2"),
+                    ],
+                    error: None,
+                    error_code: None,
+                },
+            );
+            return (
+                StatusCode::CREATED,
+                Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
             );
         }
         _ => {}
@@ -133,8 +183,7 @@ async fn rd_add_magnet(
 
     let _magnet = form.get("magnet").cloned().unwrap_or_default();
     let id = "RD_OK_1".to_owned();
-    let payload_len = guard.payload_bytes.len() as u64;
-    let base_url = guard.base_url.clone();
+    let payload_len = guard.cdn_files.get("frieren.mkv").map_or(0, Vec::len) as u64;
     guard.torrents.insert(
         id.clone(),
         MockRdTorrent {
@@ -177,7 +226,7 @@ async fn rd_add_torrent(
     assert!(!body.is_empty());
     let id = "RD_TORRENT_BYTES_1".to_owned();
     let base_url = guard.base_url.clone();
-    let payload_len = guard.payload_bytes.len() as u64;
+    let payload_len = guard.cdn_files.get("frieren.mkv").map_or(0, Vec::len) as u64;
     guard.torrents.insert(
         id.clone(),
         MockRdTorrent {
@@ -259,7 +308,7 @@ async fn rd_select_files(
 async fn rd_unrestrict(
     State(state): State<SharedRdState>,
     headers: HeaderMap,
-    Form(_form): Form<HashMap<String, String>>,
+    Form(form): Form<HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
     let guard = state.inner.lock().await;
     if !check_bearer(&headers, &guard.expected_token) {
@@ -268,19 +317,22 @@ async fn rd_unrestrict(
             Json(json!({ "error": "bad_token", "error_code": 8 })),
         );
     }
-    if guard.unrestrict_mode == "infringing" {
-        return (
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-            Json(json!({ "error": "infringing_file", "error_code": 35 })),
-        );
-    }
+    let link = form.get("link").map(String::as_str).unwrap_or("");
+    let (key, fname) = if link.ends_with("/ep1") {
+        ("ep1.mkv", "Frieren.S01E01.mkv")
+    } else if link.ends_with("/ep2") {
+        ("ep2.mkv", "Frieren.S01E02.mkv")
+    } else {
+        ("frieren.mkv", "Frieren.S01E01.1080p.WEB-DL.mkv")
+    };
+    let size = guard.cdn_files.get(key).map_or(0, Vec::len);
     (
         StatusCode::OK,
         Json(json!({
-            "id": "UNRESTRICT_1",
-            "filename": "Frieren.S01E01.1080p.WEB-DL.mkv",
-            "filesize": guard.payload_bytes.len(),
-            "download": format!("{}/cdn/frieren.mkv", guard.base_url),
+            "id": format!("UN_{key}"),
+            "filename": fname,
+            "filesize": size,
+            "download": format!("{}/cdn/{key}", guard.base_url),
         })),
     )
 }
@@ -299,15 +351,21 @@ async fn rd_delete(
     StatusCode::NO_CONTENT
 }
 
-async fn rd_cdn_download(State(state): State<SharedRdState>) -> (StatusCode, Bytes) {
+async fn rd_cdn_download(
+    State(state): State<SharedRdState>,
+    AxumPath(key): AxumPath<String>,
+) -> (StatusCode, Bytes) {
     let guard = state.inner.lock().await;
-    (StatusCode::OK, Bytes::from(guard.payload_bytes.clone()))
+    match guard.cdn_files.get(&key) {
+        Some(bytes) => (StatusCode::OK, Bytes::from(bytes.clone())),
+        None => (StatusCode::NOT_FOUND, Bytes::new()),
+    }
 }
 
 async fn spawn_mock_rd(
     token: &str,
     add_magnet_mode: &str,
-    payload: Vec<u8>,
+    cdn_files: HashMap<String, Vec<u8>>,
 ) -> (String, SharedRdState) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -320,8 +378,7 @@ async fn spawn_mock_rd(
             add_magnet_mode: add_magnet_mode.to_owned(),
             torrents: HashMap::new(),
             deleted_ids: Vec::new(),
-            unrestrict_mode: "ok".to_owned(),
-            payload_bytes: payload,
+            cdn_files,
         })),
         add_magnet_calls: Arc::new(AtomicUsize::new(0)),
         add_torrent_calls: Arc::new(AtomicUsize::new(0)),
@@ -335,7 +392,7 @@ async fn spawn_mock_rd(
         .route("/torrents/selectFiles/{id}", post(rd_select_files))
         .route("/torrents/delete/{id}", delete(rd_delete))
         .route("/unrestrict/link", post(rd_unrestrict))
-        .route("/cdn/frieren.mkv", get(rd_cdn_download))
+        .route("/cdn/{key}", get(rd_cdn_download))
         .with_state(state.clone());
 
     tokio::spawn(async move {
@@ -391,6 +448,7 @@ async fn spawn_mock_qbit_fallback() -> (String, MockQbitFallbackState) {
                     "total_size": 1000,
                     "downloaded": 400,
                     "completed": 400,
+                    "amount_left": 600,
                     "uploaded": 0,
                     "ratio": 0.0,
                     "seeding_time": 0,
@@ -411,11 +469,18 @@ async fn spawn_mock_qbit_fallback() -> (String, MockQbitFallbackState) {
 async fn real_debrid_full_lifecycle_selects_only_video_and_downloads_atomically() {
     let dir = TempDir::new().unwrap();
     let payload = b"synthetic-mkv-video-stream-payload-0123456789".to_vec();
-    let (base_url, rd_state) = spawn_mock_rd("rd-secret-token-xyz", "ok", payload.clone()).await;
+    let (base_url, rd_state) = spawn_mock_rd(
+        "rd-secret-token-xyz",
+        "ok",
+        HashMap::from([("frieren.mkv".to_owned(), payload.clone())]),
+    )
+    .await;
 
     let rd = Arc::new(
         RealDebridClient::new(
-            RealDebridConfig::new("rd-secret-token-xyz", dir.path()).with_base_url(base_url),
+            RealDebridConfig::new("rd-secret-token-xyz", dir.path())
+                .with_base_url(base_url)
+                .with_allow_insecure_http_for_tests(true),
         )
         .unwrap(),
     );
@@ -471,14 +536,92 @@ async fn real_debrid_full_lifecycle_selects_only_video_and_downloads_atomically(
 }
 
 #[tokio::test]
+async fn real_debrid_multi_file_season_pack_downloads_all_selected_links() {
+    let dir = TempDir::new().unwrap();
+    let ep1_bytes = b"frieren-episode-01-video-bytes".to_vec();
+    let ep2_bytes = b"frieren-episode-02-video-bytes-longer".to_vec();
+
+    let (base_url, rd_state) = spawn_mock_rd(
+        "rd-pack-token",
+        "season_pack",
+        HashMap::from([
+            ("ep1.mkv".to_owned(), ep1_bytes.clone()),
+            ("ep2.mkv".to_owned(), ep2_bytes.clone()),
+        ]),
+    )
+    .await;
+
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("rd-pack-token", dir.path())
+                .with_base_url(base_url)
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .unwrap(),
+    );
+    let store = Store::connect_memory().await.unwrap();
+    let orch = DownloadOrchestrator::new(store, dir.path()).with_real_debrid(rd);
+
+    let req = DownloadRequest {
+        release_guid: "rel-pack-1".to_owned(),
+        title: "Frieren.S01.1080p.WEB-DL".to_owned(),
+        magnet_uri: Some("magnet:?xt=urn:btih:1234567890123456789012345678901234567890".to_owned()),
+        torrent_url: None,
+        info_hash: Some("1234567890123456789012345678901234567890".to_owned()),
+        save_dir: Some(dir.path().to_string_lossy().into_owned()),
+        sequential: false,
+    };
+
+    orch.start_download(StartDownloadSpec::new(
+        "dl_rd_pack",
+        DownloadProtocol::RealDebrid,
+        req,
+    ))
+    .await
+    .unwrap();
+
+    let _ = orch.poll_download("dl_rd_pack").await.unwrap();
+    {
+        let guard = rd_state.inner.lock().await;
+        assert_eq!(
+            guard.torrents["RD_PACK_1"].selected_files.as_deref(),
+            Some("3,4")
+        );
+    }
+
+    let _ = orch.poll_download("dl_rd_pack").await.unwrap();
+    let done = orch.poll_download("dl_rd_pack").await.unwrap();
+    assert_eq!(done.state, OrchestratorState::Completed);
+    assert_eq!(
+        done.output_path.as_deref(),
+        Some(dir.path().to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        tokio::fs::read(dir.path().join("Frieren.S01E01.mkv"))
+            .await
+            .unwrap(),
+        ep1_bytes
+    );
+    assert_eq!(
+        tokio::fs::read(dir.path().join("Frieren.S01E02.mkv"))
+            .await
+            .unwrap(),
+        ep2_bytes
+    );
+}
+
+#[tokio::test]
 async fn real_debrid_infringing_automatically_reroutes_to_bittorrent_and_persists() {
     let dir = TempDir::new().unwrap();
-    let (rd_url, rd_state) = spawn_mock_rd("rd-token-reroute", "virus_on_info", vec![]).await;
+    let (rd_url, rd_state) =
+        spawn_mock_rd("rd-token-reroute", "infringing_on_info", HashMap::new()).await;
     let (qbit_url, qbit_state) = spawn_mock_qbit_fallback().await;
 
     let rd = Arc::new(
         RealDebridClient::new(
-            RealDebridConfig::new("rd-token-reroute", dir.path()).with_base_url(rd_url),
+            RealDebridConfig::new("rd-token-reroute", dir.path())
+                .with_base_url(rd_url)
+                .with_allow_insecure_http_for_tests(true),
         )
         .unwrap(),
     );
@@ -529,7 +672,7 @@ async fn real_debrid_infringing_automatically_reroutes_to_bittorrent_and_persist
             .lock()
             .await
             .deleted_ids
-            .contains(&"RD_VIRUS_1".to_owned())
+            .contains(&"RD_DMCA_1".to_owned())
     );
 
     let persisted = store
@@ -542,15 +685,74 @@ async fn real_debrid_infringing_automatically_reroutes_to_bittorrent_and_persist
 }
 
 #[tokio::test]
+async fn real_debrid_virus_fails_as_client_error_and_never_reroutes_to_bittorrent() {
+    let dir = TempDir::new().unwrap();
+    let (rd_url, _rd_state) =
+        spawn_mock_rd("rd-token-virus", "virus_on_info", HashMap::new()).await;
+    let (qbit_url, qbit_state) = spawn_mock_qbit_fallback().await;
+
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("rd-token-virus", dir.path())
+                .with_base_url(rd_url)
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .unwrap(),
+    );
+    let qbit = Arc::new(
+        QBittorrentClient::new(QBittorrentConfig::new(qbit_url, "admin", "pass")).unwrap(),
+    );
+
+    let store = Store::connect_memory().await.unwrap();
+    let orch = DownloadOrchestrator::new(store, dir.path())
+        .with_real_debrid(rd)
+        .with_qbittorrent(qbit)
+        .with_fallback_protocol(Some(DownloadProtocol::QBittorrent));
+
+    let req = DownloadRequest {
+        release_guid: "rel-virus-1".to_owned(),
+        title: "Malware.Flagged.Release.mkv".to_owned(),
+        magnet_uri: Some("magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff".to_owned()),
+        torrent_url: None,
+        info_hash: Some("ffffffffffffffffffffffffffffffffffffffff".to_owned()),
+        save_dir: None,
+        sequential: false,
+    };
+
+    orch.start_download(StartDownloadSpec::new(
+        "dl_virus_1",
+        DownloadProtocol::RealDebrid,
+        req,
+    ))
+    .await
+    .unwrap();
+
+    let failed = orch.poll_download("dl_virus_1").await.unwrap();
+    assert_eq!(failed.state, OrchestratorState::Failed);
+    assert_eq!(failed.protocol, DownloadProtocol::RealDebrid);
+    assert_eq!(failed.rerouted_from, None);
+    assert!(matches!(
+        failed.failure_cause,
+        Some(DownloadFailureCause::ClientError { .. })
+    ));
+    assert!(
+        qbit_state.added_magnets.lock().await.is_empty(),
+        "virus-flagged torrent must NEVER auto-reroute to BitTorrent"
+    );
+}
+
+#[tokio::test]
 async fn real_debrid_magnet_conversion_stalled_never_reroutes_to_bittorrent() {
     let dir = TempDir::new().unwrap();
-    let (rd_url, _rd_state) = spawn_mock_rd("rd-token-stall", "magnet_conversion", vec![]).await;
+    let (rd_url, _rd_state) =
+        spawn_mock_rd("rd-token-stall", "magnet_conversion", HashMap::new()).await;
     let (qbit_url, qbit_state) = spawn_mock_qbit_fallback().await;
 
     let rd = Arc::new(
         RealDebridClient::new(
             RealDebridConfig::new("rd-token-stall", dir.path())
                 .with_base_url(rd_url)
+                .with_allow_insecure_http_for_tests(true)
                 .with_max_magnet_conversion_polls(3),
         )
         .unwrap(),
@@ -560,7 +762,7 @@ async fn real_debrid_magnet_conversion_stalled_never_reroutes_to_bittorrent() {
     );
 
     let store = Store::connect_memory().await.unwrap();
-    let orch = DownloadOrchestrator::new(store.clone(), dir.path())
+    let orch = DownloadOrchestrator::new(store, dir.path())
         .with_real_debrid(rd)
         .with_qbittorrent(qbit)
         .with_fallback_protocol(Some(DownloadProtocol::QBittorrent));
@@ -607,10 +809,10 @@ async fn real_debrid_magnet_conversion_stalled_never_reroutes_to_bittorrent() {
 }
 
 #[tokio::test]
-async fn real_debrid_redacts_api_token_in_debug_and_errors() {
+async fn real_debrid_redacts_secrets_and_enforces_https_by_default() {
     let dir = TempDir::new().unwrap();
     let secret = "super-secret-rd-bearer-9999";
-    let (rd_url, _rd_state) = spawn_mock_rd("different-valid-token", "ok", vec![]).await;
+    let (rd_url, _rd_state) = spawn_mock_rd("different-valid-token", "ok", HashMap::new()).await;
 
     let cfg = RealDebridConfig::new(secret, dir.path()).with_base_url(rd_url);
     let cfg_debug = format!("{cfg:?}");
@@ -620,6 +822,26 @@ async fn real_debrid_redacts_api_token_in_debug_and_errors() {
     let client = RealDebridClient::new(cfg).unwrap();
     let client_debug = format!("{client:?}");
     assert!(!client_debug.contains(secret));
+
+    let unrestricted = RdUnrestrictedLink {
+        id: "u1".to_owned(),
+        filename: "movie.mkv".to_owned(),
+        filesize: 100,
+        download: "http://cdn.example/secret-download-token-123/movie.mkv".to_owned(),
+    };
+    let link_dbg = format!("{unrestricted:?}");
+    assert!(!link_dbg.contains("secret-download-token-123"));
+    assert!(link_dbg.contains("[REDACTED]"));
+
+    let https_err = client
+        .download_unrestricted_file(&unrestricted, dir.path(), |_, _| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        https_err,
+        DownloadFailureCause::ClientError { .. }
+    ));
+    assert!(https_err.detail().contains("non-HTTPS"));
 
     let err = client
         .submit(&DownloadRequest {

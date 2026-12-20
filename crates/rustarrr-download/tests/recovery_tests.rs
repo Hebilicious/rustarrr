@@ -5,17 +5,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, State};
-use axum::http::StatusCode;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use librqbit::{CreateTorrentOptions, ListenerMode, ListenerOptions, Session, SessionOptions};
-use rustarrr_domain::{DownloadProtocol, DownloadRequest};
+use rustarrr_domain::{DownloadItem, DownloadProtocol, DownloadRequest, DownloadState};
 use rustarrr_download::{
-    BitTorrentClient, BitTorrentConfig, DownloadOrchestrator, OrchestratorState, RealDebridClient,
-    RealDebridConfig, SeedingPolicy, StartDownloadSpec,
+    BitTorrentClient, BitTorrentConfig, DownloadOrchestrator, OrchestratorState, QBittorrentClient,
+    QBittorrentConfig, RealDebridClient, RealDebridConfig, SeedingPolicy, StartDownloadSpec,
 };
-use rustarrr_store::Store;
+use rustarrr_store::{DownloadCheckpoint, Store};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -27,20 +27,47 @@ struct RestartMockRd {
     base_url: String,
     add_calls: Arc<AtomicUsize>,
     ready: Arc<AtomicBool>,
+    preexisting_hash: Option<String>,
     payload: Vec<u8>,
 }
 
-async fn spawn_restart_mock_rd(payload: Vec<u8>) -> RestartMockRd {
+async fn spawn_restart_mock_rd(
+    payload: Vec<u8>,
+    preexisting_hash: Option<String>,
+) -> RestartMockRd {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let state = RestartMockRd {
         base_url: format!("http://{addr}"),
         add_calls: Arc::new(AtomicUsize::new(0)),
         ready: Arc::new(AtomicBool::new(false)),
+        preexisting_hash,
         payload,
     };
 
     let app = Router::new()
+        .route(
+            "/torrents",
+            get(|State(st): State<RestartMockRd>| async move {
+                if let Some(hash) = &st.preexisting_hash {
+                    let is_ready = st.ready.load(Ordering::SeqCst);
+                    return (
+                        StatusCode::OK,
+                        Json(json!([{
+                            "id": "RD_PREEXIST_1",
+                            "filename": "Preexisting.RD.Show.S01E01.mkv",
+                            "hash": hash,
+                            "bytes": st.payload.len(),
+                            "status": if is_ready { "downloaded" } else { "downloading" },
+                            "progress": if is_ready { 100.0 } else { 50.0 },
+                            "files": [],
+                            "links": [format!("{}/hoster/recovered", st.base_url)],
+                        }])),
+                    );
+                }
+                (StatusCode::OK, Json(json!([])))
+            }),
+        )
         .route(
             "/torrents/addMagnet",
             post(|State(st): State<RestartMockRd>, Form(_f): Form<HashMap<String, String>>| async move {
@@ -62,7 +89,7 @@ async fn spawn_restart_mock_rd(payload: Vec<u8>) -> RestartMockRd {
                     Json(json!({
                         "id": id,
                         "filename": "Recovered.RD.Show.S01E01.mkv",
-                        "hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "hash": st.preexisting_hash.clone().unwrap_or_else(|| "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".to_owned()),
                         "bytes": st.payload.len(),
                         "status": status,
                         "progress": progress,
@@ -93,6 +120,81 @@ async fn spawn_restart_mock_rd(payload: Vec<u8>) -> RestartMockRd {
             }),
         )
         .with_state(state.clone());
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    state
+}
+
+#[derive(Clone)]
+struct ReconcileMockQbit {
+    base_url: String,
+    add_calls: Arc<AtomicUsize>,
+    fail_info_503: Arc<AtomicBool>,
+    preexisting_hash: String,
+}
+
+async fn spawn_reconcile_mock_qbit(preexisting_hash: &str) -> ReconcileMockQbit {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = ReconcileMockQbit {
+        base_url: format!("http://{addr}"),
+        add_calls: Arc::new(AtomicUsize::new(0)),
+        fail_info_503: Arc::new(AtomicBool::new(false)),
+        preexisting_hash: preexisting_hash.to_owned(),
+    };
+
+    let app =
+        Router::new()
+            .route(
+                "/api/v2/auth/login",
+                post(|| async {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("set-cookie", "SID=rec-sid-1; Path=/".parse().unwrap());
+                    (StatusCode::OK, headers, "Ok.")
+                }),
+            )
+            .route(
+                "/api/v2/torrents/add",
+                post(|State(st): State<ReconcileMockQbit>| async move {
+                    st.add_calls.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "Ok.")
+                }),
+            )
+            .route(
+                "/api/v2/torrents/info",
+                get(
+                    |State(st): State<ReconcileMockQbit>,
+                     Query(_q): Query<HashMap<String, String>>| async move {
+                        if st.fail_info_503.load(Ordering::SeqCst) {
+                            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!("transient")));
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!([{
+                                "hash": st.preexisting_hash,
+                                "name": "Preexisting.QBit.Show.mkv",
+                                "state": "uploading",
+                                "progress": 1.0,
+                                "size": 1024,
+                                "total_size": 1024,
+                                "downloaded": 1024,
+                                "completed": 1024,
+                                "amount_left": 0,
+                                "uploaded": 0,
+                                "ratio": 0.0,
+                                "seeding_time": 0,
+                                "content_path": "/downloads/Preexisting.QBit.Show.mkv"
+                            }])),
+                        )
+                    },
+                ),
+            )
+            .route("/api/v2/torrents/stop", post(|| async { StatusCode::OK }))
+            .route("/api/v2/torrents/delete", post(|| async { StatusCode::OK }))
+            .with_state(state.clone());
 
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -134,7 +236,7 @@ async fn surrealkv_restart_resumes_rd_and_bt_downloads_without_duplicate_submiss
         .map(|i| ((i * 29 + 3) % 239) as u8)
         .collect();
 
-    let rd_mock = spawn_restart_mock_rd(rd_payload.clone()).await;
+    let rd_mock = spawn_restart_mock_rd(rd_payload.clone(), None).await;
 
     let bt_src = seeder_dir.path().join("Recovered.BT.Movie.mkv");
     tokio::fs::write(&bt_src, &bt_payload).await.unwrap();
@@ -158,7 +260,8 @@ async fn surrealkv_restart_resumes_rd_and_bt_downloads_without_duplicate_submiss
         let rd = Arc::new(
             RealDebridClient::new(
                 RealDebridConfig::new("tok-restart", out_dir.path())
-                    .with_base_url(&rd_mock.base_url),
+                    .with_base_url(&rd_mock.base_url)
+                    .with_allow_insecure_http_for_tests(true),
             )
             .unwrap(),
         );
@@ -236,7 +339,9 @@ async fn surrealkv_restart_resumes_rd_and_bt_downloads_without_duplicate_submiss
     let store2 = Store::connect_surrealkv(db_dir.path()).await.unwrap();
     let rd2 = Arc::new(
         RealDebridClient::new(
-            RealDebridConfig::new("tok-restart", out_dir.path()).with_base_url(&rd_mock.base_url),
+            RealDebridConfig::new("tok-restart", out_dir.path())
+                .with_base_url(&rd_mock.base_url)
+                .with_allow_insecure_http_for_tests(true),
         )
         .unwrap(),
     );
@@ -327,4 +432,141 @@ async fn surrealkv_restart_resumes_rd_and_bt_downloads_without_duplicate_submiss
     seeder.cancellation_token().cancel();
     drop(orch2);
     store2.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn surrealkv_recovery_adopts_submitting_job_and_propagates_transient_lookup_errors() {
+    let db_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+    let rd_hash = "9999999999999999999999999999999999999999";
+    let qb_hash = "8888888888888888888888888888888888888888";
+
+    let rd_payload = b"adopted-rd-after-crash-before-checkpoint".to_vec();
+    let rd_mock = spawn_restart_mock_rd(rd_payload.clone(), Some(rd_hash.to_owned())).await;
+    rd_mock.ready.store(true, Ordering::SeqCst);
+    let qb_mock = spawn_reconcile_mock_qbit(qb_hash).await;
+
+    {
+        let store = Store::connect_surrealkv(db_dir.path()).await.unwrap();
+        let rd_cp = DownloadCheckpoint {
+            item: DownloadItem {
+                id: "dl_crash_rd".to_owned(),
+                protocol: DownloadProtocol::RealDebrid,
+                name: "Preexisting.RD.Show.S01E01.mkv".to_owned(),
+                state: DownloadState::Resolving,
+                progress_bps: 0,
+                total_bytes: 0,
+                downloaded_bytes: 0,
+                output_path: None,
+                error: None,
+            },
+            imported: false,
+            external_id: None,
+            orchestrator_state: Some("submitting".to_owned()),
+            failure_cause: None,
+            request: Some(json!({
+                "request": {
+                    "release_guid": "rel-crash-rd",
+                    "title": "Preexisting.RD.Show.S01E01.mkv",
+                    "magnet_uri": format!("magnet:?xt=urn:btih:{rd_hash}"),
+                    "torrent_url": null,
+                    "info_hash": rd_hash,
+                    "save_dir": out_dir.path().to_string_lossy(),
+                    "sequential": false
+                },
+                "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+            })),
+            rerouted_from: None,
+        };
+        store
+            .upsert_download_checkpoint_atomic(&rd_cp, None, None)
+            .await
+            .unwrap();
+
+        let qb_cp = DownloadCheckpoint {
+            item: DownloadItem {
+                id: "dl_crash_qb".to_owned(),
+                protocol: DownloadProtocol::QBittorrent,
+                name: "Preexisting.QBit.Show.mkv".to_owned(),
+                state: DownloadState::Resolving,
+                progress_bps: 0,
+                total_bytes: 0,
+                downloaded_bytes: 0,
+                output_path: None,
+                error: None,
+            },
+            imported: false,
+            external_id: None,
+            orchestrator_state: Some("submitting".to_owned()),
+            failure_cause: None,
+            request: Some(json!({
+                "request": {
+                    "release_guid": "rel-crash-qb",
+                    "title": "Preexisting.QBit.Show.mkv",
+                    "magnet_uri": format!("magnet:?xt=urn:btih:{qb_hash}"),
+                    "torrent_url": null,
+                    "info_hash": qb_hash,
+                    "save_dir": out_dir.path().to_string_lossy(),
+                    "sequential": false
+                },
+                "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+            })),
+            rerouted_from: None,
+        };
+        store
+            .upsert_download_checkpoint_atomic(&qb_cp, None, None)
+            .await
+            .unwrap();
+        store.shutdown().await.unwrap();
+    }
+
+    let store = Store::connect_surrealkv(db_dir.path()).await.unwrap();
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("tok", out_dir.path())
+                .with_base_url(&rd_mock.base_url)
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .unwrap(),
+    );
+    let qb = Arc::new(
+        QBittorrentClient::new(QBittorrentConfig::new(&qb_mock.base_url, "u", "p")).unwrap(),
+    );
+    let orch = DownloadOrchestrator::new(store.clone(), out_dir.path())
+        .with_real_debrid(rd)
+        .with_qbittorrent(qb);
+
+    qb_mock.fail_info_503.store(true, Ordering::SeqCst);
+    assert!(
+        orch.resume_from_store().await.is_err(),
+        "transient qBittorrent lookup failure must propagate instead of blindly resubmitting"
+    );
+    assert_eq!(qb_mock.add_calls.load(Ordering::SeqCst), 0);
+
+    qb_mock.fail_info_503.store(false, Ordering::SeqCst);
+    let recovered = orch.resume_from_store().await.unwrap();
+    assert_eq!(recovered.len(), 2);
+
+    assert_eq!(rd_mock.add_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(qb_mock.add_calls.load(Ordering::SeqCst), 0);
+
+    let rd_snap = orch.get_snapshot("dl_crash_rd").await.unwrap();
+    assert_eq!(rd_snap.external_id.as_deref(), Some("RD_PREEXIST_1"));
+    let qb_snap = orch.get_snapshot("dl_crash_qb").await.unwrap();
+    assert_eq!(qb_snap.external_id.as_deref(), Some(qb_hash));
+
+    let rd_done = orch.poll_download("dl_crash_rd").await.unwrap();
+    assert_eq!(rd_done.state, OrchestratorState::Completed);
+    assert_eq!(
+        tokio::fs::read(rd_done.output_path.unwrap()).await.unwrap(),
+        rd_payload
+    );
+
+    let qb_done = orch.poll_download("dl_crash_qb").await.unwrap();
+    assert_eq!(qb_done.state, OrchestratorState::Completed);
+    assert_eq!(rd_mock.add_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(qb_mock.add_calls.load(Ordering::SeqCst), 0);
+
+    drop(orch);
+    store.shutdown().await.unwrap();
 }

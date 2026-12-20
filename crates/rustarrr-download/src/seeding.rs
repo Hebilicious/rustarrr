@@ -38,6 +38,14 @@ impl SeedingPolicy {
         }
     }
 
+    pub fn leaves_files_for_import_move(self) -> bool {
+        !self.should_seed_after_complete()
+    }
+
+    pub fn requires_hardlink_for_seeding(self) -> bool {
+        self.should_seed_after_complete()
+    }
+
     pub fn is_seeding_complete(
         self,
         uploaded_bytes: u64,

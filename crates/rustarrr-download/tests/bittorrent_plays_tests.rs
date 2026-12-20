@@ -35,29 +35,51 @@ async fn make_loopback_seeder(dir: &std::path::Path) -> (Arc<Session>, SocketAdd
     (session, listen_addr)
 }
 
-#[tokio::test]
-async fn librqbit_loopback_stream_priority_ratio_zero_and_plays_cache_eviction() {
-    let seeder_dir = TempDir::new().unwrap();
-    let leecher_dir = TempDir::new().unwrap();
-    let plays_dir = TempDir::new().unwrap();
+async fn wait_for_condition<F, Fut>(mut check: F, context: &str)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    tokio::time::timeout(HANG_GUARD, async {
+        loop {
+            if check().await {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for condition: {context}"));
+}
 
-    let play_payload: Vec<u8> = (0..(128 * 1024))
+#[tokio::test]
+async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_eviction() {
+    let seeder_dir = TempDir::new().unwrap();
+    let plays_dir = TempDir::new().unwrap();
+    let outside_dir = TempDir::new().unwrap();
+
+    let play1_payload: Vec<u8> = (0..(128 * 1024))
         .map(|i| ((i * 31 + 17) % 251) as u8)
+        .collect();
+    let play2_payload: Vec<u8> = (0..(64 * 1024))
+        .map(|i| ((i * 19 + 5) % 233) as u8)
         .collect();
     let bg_payload: Vec<u8> = (0..(64 * 1024))
         .map(|i| ((i * 13 + 7) % 241) as u8)
         .collect();
 
-    let play_src = seeder_dir.path().join("Episode.01.mkv");
-    let bg_src = seeder_dir.path().join("Background.Episode.02.mkv");
-    tokio::fs::write(&play_src, &play_payload).await.unwrap();
+    let play1_src = seeder_dir.path().join("Episode.01.mkv");
+    let play2_src = seeder_dir.path().join("Episode.02.mkv");
+    let bg_src = seeder_dir.path().join("Background.Episode.03.mkv");
+    tokio::fs::write(&play1_src, &play1_payload).await.unwrap();
+    tokio::fs::write(&play2_src, &play2_payload).await.unwrap();
     tokio::fs::write(&bg_src, &bg_payload).await.unwrap();
 
     let (seeder, seeder_addr) = make_loopback_seeder(seeder_dir.path()).await;
 
-    let (play_created, play_seeder_handle) = seeder
+    let (play1_created, h1) = seeder
         .create_and_serve_torrent(
-            &play_src,
+            &play1_src,
             CreateTorrentOptions {
                 name: Some("Episode.01.mkv"),
                 trackers: vec![],
@@ -66,26 +88,40 @@ async fn librqbit_loopback_stream_priority_ratio_zero_and_plays_cache_eviction()
         )
         .await
         .unwrap();
-    play_seeder_handle.wait_until_initialized().await.unwrap();
-    let play_torrent_bytes = play_created.as_bytes().unwrap();
+    h1.wait_until_initialized().await.unwrap();
+    let play1_bytes = play1_created.as_bytes().unwrap();
 
-    let (bg_created, bg_seeder_handle) = seeder
+    let (play2_created, h2) = seeder
         .create_and_serve_torrent(
-            &bg_src,
+            &play2_src,
             CreateTorrentOptions {
-                name: Some("Background.Episode.02.mkv"),
+                name: Some("Episode.02.mkv"),
                 trackers: vec![],
                 piece_length: Some(16 * 1024),
             },
         )
         .await
         .unwrap();
-    bg_seeder_handle.wait_until_initialized().await.unwrap();
-    let bg_torrent_bytes = bg_created.as_bytes().unwrap();
+    h2.wait_until_initialized().await.unwrap();
+    let play2_bytes = play2_created.as_bytes().unwrap();
+
+    let (bg_created, h3) = seeder
+        .create_and_serve_torrent(
+            &bg_src,
+            CreateTorrentOptions {
+                name: Some("Background.Episode.03.mkv"),
+                trackers: vec![],
+                piece_length: Some(16 * 1024),
+            },
+        )
+        .await
+        .unwrap();
+    h3.wait_until_initialized().await.unwrap();
+    let bg_bytes = bg_created.as_bytes().unwrap();
 
     let bt = Arc::new(
         BitTorrentClient::new(
-            BitTorrentConfig::new(leecher_dir.path())
+            BitTorrentConfig::new(plays_dir.path())
                 .with_listen_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                 .with_disable_dht(true)
                 .with_disable_trackers(true)
@@ -97,12 +133,16 @@ async fn librqbit_loopback_stream_priority_ratio_zero_and_plays_cache_eviction()
         .unwrap(),
     );
 
-    let play_item = bt
-        .submit_torrent_bytes(Bytes::from(play_torrent_bytes.to_vec()), None, None)
+    let play1_item = bt
+        .submit_torrent_bytes(Bytes::from(play1_bytes.to_vec()), None, None)
+        .await
+        .unwrap();
+    let play2_item = bt
+        .submit_torrent_bytes(Bytes::from(play2_bytes.to_vec()), None, None)
         .await
         .unwrap();
     let bg_item = bt
-        .submit_torrent_bytes(Bytes::from(bg_torrent_bytes.to_vec()), None, None)
+        .submit_torrent_bytes(Bytes::from(bg_bytes.to_vec()), None, None)
         .await
         .unwrap();
 
@@ -111,79 +151,171 @@ async fn librqbit_loopback_stream_priority_ratio_zero_and_plays_cache_eviction()
 
     plays_cache
         .register_entry(PlayEntryRecord {
-            id: "play-live".to_owned(),
-            torrent_id: Some(play_item.id.clone()),
-            file_path: leecher_dir.path().join("Episode.01.mkv"),
-            size_bytes: play_payload.len() as u64,
+            id: "play-1".to_owned(),
+            torrent_id: Some(play1_item.id.clone()),
+            file_path: plays_dir.path().join("Episode.01.mkv"),
+            size_bytes: play1_payload.len() as u64,
             last_watched_at: 500,
             kept: false,
             actively_playing: false,
         })
-        .await;
+        .await
+        .unwrap();
+    plays_cache
+        .register_entry(PlayEntryRecord {
+            id: "play-2".to_owned(),
+            torrent_id: Some(play2_item.id.clone()),
+            file_path: plays_dir.path().join("Episode.02.mkv"),
+            size_bytes: play2_payload.len() as u64,
+            last_watched_at: 510,
+            kept: false,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
 
-    let mut session = tokio::time::timeout(
-        HANG_GUARD,
-        plays_cache.begin_playback("play-live", 0, 1_000),
-    )
-    .await
-    .expect("begin_playback timed out")
-    .unwrap();
+    let mut session1 =
+        tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-1", 0, 1_000))
+            .await
+            .expect("begin_playback 1 timed out")
+            .unwrap();
 
-    let paused_bg = plays_cache.paused_background_torrents().await;
-    assert_eq!(paused_bg, vec![bg_item.id.clone()]);
+    let mut head = vec![0u8; 4096];
+    tokio::time::timeout(HANG_GUARD, session1.stream_mut().read_exact(&mut head))
+        .await
+        .expect("initial sequential read timed out")
+        .unwrap();
+    assert_eq!(&head[..], &play1_payload[..4096]);
+
+    let mut session2 =
+        tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-2", 0, 1_001))
+            .await
+            .expect("begin_playback 2 timed out")
+            .unwrap();
+
+    let play1_snap = bt.inspect_torrent(&play1_item.id).await.unwrap();
+    assert!(
+        !play1_snap.paused,
+        "starting a second play must never pause an already active play"
+    );
     let bg_snap = bt.inspect_torrent(&bg_item.id).await.unwrap();
     assert!(
         bg_snap.paused,
-        "background download must be paused while play stream is active"
+        "background torrent must stay paused while play streams are active"
     );
 
-    let mut streamed = Vec::with_capacity(play_payload.len());
-    tokio::time::timeout(HANG_GUARD, session.stream_mut().read_to_end(&mut streamed))
-        .await
-        .expect("sequential stream read timed out")
-        .unwrap();
-    assert_eq!(streamed, play_payload);
-
-    session
+    session1
         .stream_mut()
-        .seek(std::io::SeekFrom::Start(32 * 1024))
+        .seek(std::io::SeekFrom::Start(0))
         .await
         .unwrap();
-    let mut slice = vec![0u8; 4096];
-    session.stream_mut().read_exact(&mut slice).await.unwrap();
-    assert_eq!(&slice[..], &play_payload[32 * 1024..36 * 1024]);
-    drop(session);
+    let mut full1 = Vec::with_capacity(play1_payload.len());
+    tokio::time::timeout(HANG_GUARD, session1.stream_mut().read_to_end(&mut full1))
+        .await
+        .expect("full sequential stream read timed out")
+        .unwrap();
+    assert_eq!(full1, play1_payload);
 
-    plays_cache.end_playback("play-live").await.unwrap();
-    assert!(plays_cache.paused_background_torrents().await.is_empty());
+    let mut full2 = Vec::with_capacity(play2_payload.len());
+    tokio::time::timeout(HANG_GUARD, session2.stream_mut().read_to_end(&mut full2))
+        .await
+        .expect("second stream read timed out")
+        .unwrap();
+    assert_eq!(full2, play2_payload);
 
-    let play_handle = bt.get_handle(&play_item.id).unwrap();
-    tokio::time::timeout(HANG_GUARD, play_handle.wait_until_completed())
+    session1.finish().await;
+    assert_eq!(
+        plays_cache.paused_background_torrents().await,
+        vec![bg_item.id.clone()],
+        "background torrent remains paused while session2 is still active"
+    );
+
+    drop(session2);
+    wait_for_condition(
+        || async { plays_cache.paused_background_torrents().await.is_empty() },
+        "RAII drop of last PlayStreamSession resumes paused background torrents",
+    )
+    .await;
+
+    let play1_handle = bt.get_handle(&play1_item.id).unwrap();
+    tokio::time::timeout(HANG_GUARD, play1_handle.wait_until_completed())
         .await
         .expect("wait_until_completed timed out")
         .unwrap();
 
     let ratio_res = bt
-        .enforce_seeding_policy(&play_item.id, SeedingPolicy::MoveAndRemoveAtZero)
+        .enforce_seeding_policy(&play1_item.id, SeedingPolicy::MoveAndRemoveAtZero)
         .await
         .unwrap();
     assert!(matches!(
         ratio_res,
         SeedingEnforcementResult::RemovedForMove { .. }
     ));
-    assert!(
-        bt.get_handle(&play_item.id).is_none(),
-        "ratio-0 torrent must be removed from session after completion"
-    );
-    let completed_file = leecher_dir.path().join("Episode.01.mkv");
+    assert!(bt.get_handle(&play1_item.id).is_none());
     assert_eq!(
-        tokio::fs::read(&completed_file).await.unwrap(),
-        play_payload
+        tokio::fs::read(plays_dir.path().join("Episode.01.mkv"))
+            .await
+            .unwrap(),
+        play1_payload
     );
 
     let cache_dir = TempDir::new().unwrap();
     let eviction_mgr =
         PlaysCacheManager::new(cache_dir.path(), Arc::clone(&bt), Some(10_000)).unwrap();
+
+    let outside_file = outside_dir.path().join("do-not-delete.mkv");
+    tokio::fs::write(&outside_file, b"precious-media-outside-plays-dir")
+        .await
+        .unwrap();
+
+    assert!(
+        eviction_mgr
+            .register_entry(PlayEntryRecord {
+                id: "outside-abs".to_owned(),
+                torrent_id: None,
+                file_path: outside_file.clone(),
+                size_bytes: 5_000,
+                last_watched_at: 1,
+                kept: false,
+                actively_playing: false,
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        eviction_mgr
+            .register_entry(PlayEntryRecord {
+                id: "outside-traversal".to_owned(),
+                torrent_id: None,
+                file_path: cache_dir.path().join("../escape.mkv"),
+                size_bytes: 5_000,
+                last_watched_at: 2,
+                kept: false,
+                actively_playing: false,
+            })
+            .await
+            .is_err()
+    );
+
+    #[cfg(unix)]
+    {
+        let symlink_path = cache_dir.path().join("symlink-escape.mkv");
+        std::os::unix::fs::symlink(&outside_file, &symlink_path).unwrap();
+        assert!(
+            eviction_mgr
+                .register_entry(PlayEntryRecord {
+                    id: "outside-symlink".to_owned(),
+                    torrent_id: None,
+                    file_path: symlink_path,
+                    size_bytes: 5_000,
+                    last_watched_at: 3,
+                    kept: false,
+                    actively_playing: false,
+                })
+                .await
+                .is_err()
+        );
+    }
 
     let files = [
         ("oldest-evictable", 4_000u64, 100i64, false, false),
@@ -208,30 +340,43 @@ async fn librqbit_loopback_stream_priority_ratio_zero_and_plays_cache_eviction()
                 kept,
                 actively_playing,
             })
-            .await;
+            .await
+            .unwrap();
     }
 
-    let outcome = eviction_mgr.enforce_cap().await.unwrap();
-    assert_eq!(
-        outcome.plan.evict_ids,
-        vec![
-            "oldest-evictable".to_owned(),
-            "second-oldest-evictable".to_owned()
-        ]
+    eviction_mgr
+        .set_kept("oldest-evictable", true)
+        .await
+        .unwrap();
+    let keep_outcome = eviction_mgr.enforce_cap().await.unwrap();
+    assert!(
+        !keep_outcome
+            .plan
+            .evict_ids
+            .contains(&"oldest-evictable".to_owned())
     );
-    assert_eq!(outcome.plan.freed_bytes, 8_000);
-    assert!(outcome.plan.over_cap_after_eviction);
-
-    assert!(!cache_dir.path().join("oldest-evictable.mkv").exists());
+    assert!(cache_dir.path().join("oldest-evictable.mkv").exists());
     assert!(
         !cache_dir
             .path()
             .join("second-oldest-evictable.mkv")
             .exists()
     );
+
+    eviction_mgr
+        .set_kept("oldest-evictable", false)
+        .await
+        .unwrap();
+    let second_outcome = eviction_mgr.enforce_cap().await.unwrap();
+    assert_eq!(
+        second_outcome.plan.evict_ids,
+        vec!["oldest-evictable".to_owned()]
+    );
+    assert!(!cache_dir.path().join("oldest-evictable.mkv").exists());
     assert!(cache_dir.path().join("kept-old-title.mkv").exists());
     assert!(cache_dir.path().join("actively-playing-title.mkv").exists());
     assert!(cache_dir.path().join("last-watched-title.mkv").exists());
+    assert!(outside_file.exists());
 
     bt.shutdown_now();
     seeder.cancellation_token().cancel();

@@ -105,6 +105,8 @@ pub struct QBitTorrentInfo {
     #[serde(default)]
     pub completed: u64,
     #[serde(default)]
+    pub amount_left: Option<u64>,
+    #[serde(default)]
     pub uploaded: u64,
     #[serde(default)]
     pub ratio: f64,
@@ -349,16 +351,22 @@ impl QBittorrentClient {
         save_dir: Option<&str>,
         sequential: bool,
     ) -> Result<(), ExtensionError> {
+        self.add_magnet_with_policy(magnet_uri, save_dir, sequential, self.config.seeding_policy)
+            .await
+    }
+
+    pub async fn add_magnet_with_policy(
+        &self,
+        magnet_uri: &str,
+        save_dir: Option<&str>,
+        sequential: bool,
+        policy: SeedingPolicy,
+    ) -> Result<(), ExtensionError> {
         let url = self.endpoint("api/v2/torrents/add")?;
         let (status, body) = self
             .execute_with_reauth(|| {
                 let form = Form::new().text("urls", magnet_uri.to_owned());
-                let form = self.apply_common_add_fields(
-                    form,
-                    save_dir,
-                    sequential,
-                    self.config.seeding_policy,
-                );
+                let form = self.apply_common_add_fields(form, save_dir, sequential, policy);
                 Ok(self.http.request(Method::POST, url.clone()).multipart(form))
             })
             .await?;
@@ -383,6 +391,24 @@ impl QBittorrentClient {
         save_dir: Option<&str>,
         sequential: bool,
     ) -> Result<(), ExtensionError> {
+        self.add_torrent_bytes_with_policy(
+            filename,
+            torrent_bytes,
+            save_dir,
+            sequential,
+            self.config.seeding_policy,
+        )
+        .await
+    }
+
+    pub async fn add_torrent_bytes_with_policy(
+        &self,
+        filename: &str,
+        torrent_bytes: Vec<u8>,
+        save_dir: Option<&str>,
+        sequential: bool,
+        policy: SeedingPolicy,
+    ) -> Result<(), ExtensionError> {
         let url = self.endpoint("api/v2/torrents/add")?;
         let file_name = if filename.ends_with(".torrent") {
             filename.to_owned()
@@ -399,12 +425,7 @@ impl QBittorrentClient {
                         message: format!("invalid torrent multipart mime: {e}"),
                     })?;
                 let form = Form::new().part("torrents", part);
-                let form = self.apply_common_add_fields(
-                    form,
-                    save_dir,
-                    sequential,
-                    self.config.seeding_policy,
-                );
+                let form = self.apply_common_add_fields(form, save_dir, sequential, policy);
                 Ok(self.http.request(Method::POST, url.clone()).multipart(form))
             })
             .await?;
@@ -604,7 +625,7 @@ impl QBittorrentClient {
         } else {
             progress_bps(downloaded_bytes, total_bytes)
         };
-        let state = map_qbit_state(&info.state, info.progress);
+        let state = map_qbit_state(&info.state);
         let error = matches!(state, DownloadState::Failed)
             .then(|| format!("qbittorrent state `{}`", info.state));
 
@@ -623,16 +644,17 @@ impl QBittorrentClient {
 }
 
 pub fn is_qbit_completed(info: &QBitTorrentInfo) -> bool {
-    if info.progress >= 0.9999 {
-        return true;
-    }
-    matches!(
+    let in_completed_state = matches!(
         info.state.as_str(),
         "uploading" | "stalledUP" | "queuedUP" | "forcedUP" | "pausedUP" | "stoppedUP"
-    )
+    );
+    if !in_completed_state {
+        return false;
+    }
+    info.progress >= 1.0 || info.amount_left == Some(0)
 }
 
-fn map_qbit_state(state: &str, progress: f64) -> DownloadState {
+fn map_qbit_state(state: &str) -> DownloadState {
     match state {
         "error" | "missingFiles" => DownloadState::Failed,
         "metaDL" | "allocating" | "checkingDL" | "checkingUP" | "checkingResumeData" | "moving" => {
@@ -643,7 +665,6 @@ fn map_qbit_state(state: &str, progress: f64) -> DownloadState {
         "pausedDL" | "stoppedDL" => DownloadState::Paused,
         "uploading" | "stalledUP" | "queuedUP" | "forcedUP" => DownloadState::Seeding,
         "pausedUP" | "stoppedUP" => DownloadState::Completed,
-        _ if progress >= 0.9999 => DownloadState::Completed,
         _ => DownloadState::Downloading,
     }
 }
