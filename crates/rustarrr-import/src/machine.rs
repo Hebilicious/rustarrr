@@ -59,6 +59,12 @@ pub enum ImportState {
         source_crc32: u32,
         staged_crc32: u32,
     },
+    Aborting {
+        reason: String,
+    },
+    RollingBack {
+        reason: String,
+    },
     Committed {
         size_bytes: u64,
         crc32: u32,
@@ -78,6 +84,8 @@ impl ImportState {
             Self::Staging { .. } => ImportJournalState::Staging,
             Self::Verifying { .. } => ImportJournalState::Verifying,
             Self::Committing { .. } => ImportJournalState::Committing,
+            Self::Aborting { .. } => ImportJournalState::Aborting,
+            Self::RollingBack { .. } => ImportJournalState::RollingBack,
             Self::Committed { .. } => ImportJournalState::Committed,
             Self::Failed { .. } => ImportJournalState::Failed,
             Self::RolledBack { .. } => ImportJournalState::RolledBack,
@@ -112,8 +120,10 @@ pub enum ImportEvent {
         staged_crc32: u32,
     },
     Committed,
+    CleanupComplete,
     StepFailed {
         reason: String,
+        stage_owned: bool,
     },
     Recover(RecoveryObservation),
 }
@@ -198,6 +208,14 @@ impl ImportMachine {
                 source_crc32: record.source_crc32.unwrap_or(0),
                 staged_crc32: record.staged_crc32.or(record.source_crc32).unwrap_or(0),
             },
+            ImportJournalState::Aborting => ImportState::Aborting {
+                reason: record.error.unwrap_or_else(|| "import failed".to_owned()),
+            },
+            ImportJournalState::RollingBack => ImportState::RollingBack {
+                reason: record
+                    .error
+                    .unwrap_or_else(|| "rolled back after interruption".to_owned()),
+            },
             ImportJournalState::Committed => ImportState::Committed {
                 size_bytes: record.source_size_bytes.unwrap_or(0),
                 crc32: record.staged_crc32.or(record.source_crc32).unwrap_or(0),
@@ -251,9 +269,10 @@ impl ImportMachine {
             ImportState::Committed { size_bytes, crc32 } => {
                 (Some(*size_bytes), Some(*crc32), Some(*crc32), None)
             }
-            ImportState::Failed { reason } | ImportState::RolledBack { reason } => {
-                (None, None, None, Some(reason.clone()))
-            }
+            ImportState::Aborting { reason }
+            | ImportState::RollingBack { reason }
+            | ImportState::Failed { reason }
+            | ImportState::RolledBack { reason } => (None, None, None, Some(reason.clone())),
         };
 
         ImportJournalRecord {
@@ -340,7 +359,7 @@ impl ImportMachine {
                         ImportEffect::CommitAtomic,
                     ])
                 } else {
-                    self.state = ImportState::Failed {
+                    self.state = ImportState::Aborting {
                         reason: format!(
                             "crc32/size mismatch: expected {expected_crc:#010x} ({expected_size} B), got {staged_crc32:#010x} ({staged_size_bytes} B)"
                         ),
@@ -366,7 +385,21 @@ impl ImportMachine {
                 self.updated_at = now;
                 Ok(vec![ImportEffect::PersistJournal])
             }
-            (ImportState::Planned, ImportEvent::StepFailed { reason }) => {
+            (ImportState::Aborting { reason }, ImportEvent::CleanupComplete) => {
+                self.state = ImportState::Failed {
+                    reason: reason.clone(),
+                };
+                self.updated_at = now;
+                Ok(vec![ImportEffect::PersistJournal])
+            }
+            (ImportState::RollingBack { reason }, ImportEvent::CleanupComplete) => {
+                self.state = ImportState::RolledBack {
+                    reason: reason.clone(),
+                };
+                self.updated_at = now;
+                Ok(vec![ImportEffect::PersistJournal])
+            }
+            (ImportState::Planned, ImportEvent::StepFailed { reason, .. }) => {
                 self.state = ImportState::Failed { reason };
                 self.updated_at = now;
                 Ok(vec![ImportEffect::PersistJournal])
@@ -375,28 +408,39 @@ impl ImportMachine {
                 ImportState::Staging { .. }
                 | ImportState::Verifying { .. }
                 | ImportState::Committing { .. },
-                ImportEvent::StepFailed { reason },
+                ImportEvent::StepFailed {
+                    reason,
+                    stage_owned,
+                },
             ) => {
-                self.state = ImportState::Failed { reason };
                 self.updated_at = now;
-                Ok(vec![
-                    ImportEffect::PersistJournal,
-                    ImportEffect::CleanupStageFile,
-                ])
+                if stage_owned {
+                    self.state = ImportState::Aborting { reason };
+                    Ok(vec![
+                        ImportEffect::PersistJournal,
+                        ImportEffect::CleanupStageFile,
+                    ])
+                } else {
+                    self.state = ImportState::Failed { reason };
+                    Ok(vec![ImportEffect::PersistJournal])
+                }
             }
             (
                 ImportState::Planned | ImportState::Staging { .. } | ImportState::Verifying { .. },
                 ImportEvent::Recover(obs),
             ) => {
-                self.state = ImportState::RolledBack {
-                    reason: format!("rolled back interrupted import from {state_label}"),
-                };
+                let reason = format!("rolled back interrupted import from {state_label}");
                 self.updated_at = now;
-                let mut effects = vec![ImportEffect::PersistJournal];
                 if obs.stage_exists {
-                    effects.push(ImportEffect::CleanupStageFile);
+                    self.state = ImportState::RollingBack { reason };
+                    Ok(vec![
+                        ImportEffect::PersistJournal,
+                        ImportEffect::CleanupStageFile,
+                    ])
+                } else {
+                    self.state = ImportState::RolledBack { reason };
+                    Ok(vec![ImportEffect::PersistJournal])
                 }
-                Ok(effects)
             }
             (
                 ImportState::Committing {
@@ -421,15 +465,18 @@ impl ImportMachine {
                     effects.push(ImportEffect::PersistJournal);
                     Ok(effects)
                 } else if obs.db_committed_this_job && !obs.dest_verified_this_job {
-                    self.state = ImportState::Failed {
-                        reason: "committed record disagrees with destination file during recovery"
-                            .to_owned(),
-                    };
-                    let mut effects = vec![ImportEffect::PersistJournal];
+                    let reason = "committed record disagrees with destination file during recovery"
+                        .to_owned();
                     if obs.stage_exists {
-                        effects.push(ImportEffect::CleanupStageFile);
+                        self.state = ImportState::Aborting { reason };
+                        Ok(vec![
+                            ImportEffect::PersistJournal,
+                            ImportEffect::CleanupStageFile,
+                        ])
+                    } else {
+                        self.state = ImportState::Failed { reason };
+                        Ok(vec![ImportEffect::PersistJournal])
                     }
-                    Ok(effects)
                 } else if obs.dest_exists && obs.dest_verified_this_job {
                     let mut effects = Vec::new();
                     if obs.stage_exists {
@@ -438,24 +485,52 @@ impl ImportMachine {
                     effects.push(ImportEffect::ResumeDbCommitAndCleanup);
                     Ok(effects)
                 } else if obs.dest_exists && !obs.dest_verified_this_job {
-                    self.state = ImportState::Failed {
-                        reason: "destination file does not match this import job during recovery"
-                            .to_owned(),
-                    };
-                    let mut effects = vec![ImportEffect::PersistJournal];
+                    let reason = "destination file does not match this import job during recovery"
+                        .to_owned();
                     if obs.stage_exists {
-                        effects.push(ImportEffect::CleanupStageFile);
+                        self.state = ImportState::Aborting { reason };
+                        Ok(vec![
+                            ImportEffect::PersistJournal,
+                            ImportEffect::CleanupStageFile,
+                        ])
+                    } else {
+                        self.state = ImportState::Failed { reason };
+                        Ok(vec![ImportEffect::PersistJournal])
                     }
-                    Ok(effects)
+                } else {
+                    let reason = "rolled back interrupted commit before atomic rename".to_owned();
+                    if obs.stage_exists {
+                        self.state = ImportState::RollingBack { reason };
+                        Ok(vec![
+                            ImportEffect::PersistJournal,
+                            ImportEffect::CleanupStageFile,
+                        ])
+                    } else {
+                        self.state = ImportState::RolledBack { reason };
+                        Ok(vec![ImportEffect::PersistJournal])
+                    }
+                }
+            }
+            (ImportState::Aborting { reason }, ImportEvent::Recover(obs)) => {
+                self.updated_at = now;
+                if obs.stage_exists {
+                    Ok(vec![ImportEffect::CleanupStageFile])
+                } else {
+                    self.state = ImportState::Failed {
+                        reason: reason.clone(),
+                    };
+                    Ok(vec![ImportEffect::PersistJournal])
+                }
+            }
+            (ImportState::RollingBack { reason }, ImportEvent::Recover(obs)) => {
+                self.updated_at = now;
+                if obs.stage_exists {
+                    Ok(vec![ImportEffect::CleanupStageFile])
                 } else {
                     self.state = ImportState::RolledBack {
-                        reason: "rolled back interrupted commit before atomic rename".to_owned(),
+                        reason: reason.clone(),
                     };
-                    let mut effects = vec![ImportEffect::PersistJournal];
-                    if obs.stage_exists {
-                        effects.push(ImportEffect::CleanupStageFile);
-                    }
-                    Ok(effects)
+                    Ok(vec![ImportEffect::PersistJournal])
                 }
             }
             (
@@ -478,6 +553,8 @@ fn state_name(state: &ImportState) -> &'static str {
         ImportState::Staging { .. } => "staging",
         ImportState::Verifying { .. } => "verifying",
         ImportState::Committing { .. } => "committing",
+        ImportState::Aborting { .. } => "aborting",
+        ImportState::RollingBack { .. } => "rolling_back",
         ImportState::Committed { .. } => "committed",
         ImportState::Failed { .. } => "failed",
         ImportState::RolledBack { .. } => "rolled_back",
@@ -490,6 +567,7 @@ fn event_name(event: &ImportEvent) -> &'static str {
         ImportEvent::Staged => "staged",
         ImportEvent::Verified { .. } => "verified",
         ImportEvent::Committed => "committed",
+        ImportEvent::CleanupComplete => "cleanup_complete",
         ImportEvent::StepFailed { .. } => "step_failed",
         ImportEvent::Recover(_) => "recover",
     }

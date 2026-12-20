@@ -299,6 +299,8 @@ pub enum ImportJournalState {
     Staging,
     Verifying,
     Committing,
+    Aborting,
+    RollingBack,
     Committed,
     Failed,
     RolledBack,

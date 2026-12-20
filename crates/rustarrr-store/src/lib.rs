@@ -1402,7 +1402,7 @@ impl Store {
             .db
             .query(
                 "SELECT * FROM import_journal \
-                 WHERE state IN ['planned', 'staging', 'verifying', 'committing'] \
+                 WHERE state IN ['planned', 'staging', 'verifying', 'committing', 'aborting', 'rolling_back'] \
                  ORDER BY created_at ASC",
             )
             .await?

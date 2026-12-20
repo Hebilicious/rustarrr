@@ -494,6 +494,46 @@ impl ImportRunner {
         }
     }
 
+    async fn fail_step_and_cleanup(
+        &self,
+        machine: &mut ImportMachine,
+        stage_path: &Path,
+        reason: String,
+        stage_owned: bool,
+    ) {
+        if machine
+            .transition(
+                ImportEvent::StepFailed {
+                    reason,
+                    stage_owned,
+                },
+                Utc::now(),
+            )
+            .is_err()
+        {
+            return;
+        }
+        if self
+            .store
+            .upsert_import_journal(&machine.to_journal())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        if stage_owned
+            && self.cleanup_stage_and_empty_dirs(stage_path).is_ok()
+            && machine
+                .transition(ImportEvent::CleanupComplete, Utc::now())
+                .is_ok()
+        {
+            let _ = self
+                .store
+                .upsert_import_journal(&machine.to_journal())
+                .await;
+        }
+    }
+
     fn validate_library_root(&self, root: &Path) -> ImportResult<PathBuf> {
         let canonical = std::fs::canonicalize(root).map_err(|_| ImportError::PathContainment {
             path: root.to_path_buf(),
@@ -590,15 +630,7 @@ impl ImportRunner {
         let (source_size, source_crc32) = match crc32_file_async(canonical_source.clone()).await {
             Ok(res) => res,
             Err(err) => {
-                let _ = machine.transition(
-                    ImportEvent::StepFailed {
-                        reason: err.to_string(),
-                    },
-                    Utc::now(),
-                );
-                let _ = self
-                    .store
-                    .upsert_import_journal(&machine.to_journal())
+                self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), false)
                     .await;
                 return Err(err);
             }
@@ -643,19 +675,13 @@ impl ImportRunner {
             if matches!(failure.error, ImportError::FaultInjected { .. }) {
                 return Err(failure.error);
             }
-            if failure.stage_created {
-                let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
-            }
-            let _ = machine.transition(
-                ImportEvent::StepFailed {
-                    reason: failure.error.to_string(),
-                },
-                Utc::now(),
-            );
-            let _ = self
-                .store
-                .upsert_import_journal(&machine.to_journal())
-                .await;
+            self.fail_step_and_cleanup(
+                &mut machine,
+                &stage_path,
+                failure.error.to_string(),
+                failure.stage_created,
+            )
+            .await;
             return Err(failure.error);
         }
 
@@ -677,16 +703,7 @@ impl ImportRunner {
         let (staged_size, staged_crc32) = match crc32_file_async(stage_path.clone()).await {
             Ok(res) => res,
             Err(err) => {
-                let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
-                let _ = machine.transition(
-                    ImportEvent::StepFailed {
-                        reason: err.to_string(),
-                    },
-                    Utc::now(),
-                );
-                let _ = self
-                    .store
-                    .upsert_import_journal(&machine.to_journal())
+                self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), true)
                     .await;
                 return Err(err);
             }
@@ -705,6 +722,10 @@ impl ImportRunner {
                 .upsert_import_journal(&machine.to_journal())
                 .await?;
             self.cleanup_stage_and_empty_dirs(&stage_path)?;
+            let _ = machine.transition(ImportEvent::CleanupComplete, Utc::now())?;
+            self.store
+                .upsert_import_journal(&machine.to_journal())
+                .await?;
             return Err(ImportError::ChecksumMismatch {
                 expected: source_crc32,
                 actual: staged_crc32,
@@ -735,17 +756,8 @@ impl ImportRunner {
         .await
         .map_err(|err| ImportError::Io(std::io::Error::other(err.to_string())))?
         {
-            let _ = machine.transition(
-                ImportEvent::StepFailed {
-                    reason: err.to_string(),
-                },
-                Utc::now(),
-            );
-            let _ = self
-                .store
-                .upsert_import_journal(&machine.to_journal())
+            self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), true)
                 .await;
-            let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
             return Err(err);
         }
 
@@ -895,9 +907,13 @@ impl ImportRunner {
             )?;
 
             let mut action = match machine.state.journal_state() {
-                ImportJournalState::RolledBack => RecoveryAction::RolledBack,
+                ImportJournalState::RolledBack | ImportJournalState::RollingBack => {
+                    RecoveryAction::RolledBack
+                }
                 ImportJournalState::Committed => RecoveryAction::FinalizedCleanup,
-                ImportJournalState::Failed => RecoveryAction::MarkedFailed,
+                ImportJournalState::Failed | ImportJournalState::Aborting => {
+                    RecoveryAction::MarkedFailed
+                }
                 _ => RecoveryAction::ResumedCommit,
             };
             let mut jellyfin_sync_warning = None;
@@ -914,6 +930,15 @@ impl ImportRunner {
                     ImportEffect::CleanupStageFile => {
                         if stage_contained.is_some() {
                             self.cleanup_stage_and_empty_dirs(&stage_path)?;
+                        }
+                        if matches!(
+                            machine.state.journal_state(),
+                            ImportJournalState::Aborting | ImportJournalState::RollingBack
+                        ) {
+                            let _ = machine.transition(ImportEvent::CleanupComplete, Utc::now())?;
+                            self.store
+                                .upsert_import_journal(&machine.to_journal())
+                                .await?;
                         }
                     }
                     ImportEffect::CleanupSourceIfMove => {

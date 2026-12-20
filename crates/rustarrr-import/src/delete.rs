@@ -227,12 +227,10 @@ impl LibraryDeleter {
                 table: "import_journal".to_owned(),
                 id: journal.id.clone(),
             });
-            if !matches!(
+            let mut stage_can_be_deleted = !matches!(
                 journal.state,
                 ImportJournalState::Planned | ImportJournalState::Failed
-            ) {
-                all_file_paths.insert(journal.stage_path.clone());
-            }
+            );
             if delete_files
                 && matches!(
                     journal.state,
@@ -249,8 +247,24 @@ impl LibraryDeleter {
                     OrphanDestStatus::MatchesThisJob | OrphanDestStatus::EscapesRoots => {
                         all_file_paths.insert(journal.dest_path.clone());
                     }
-                    OrphanDestStatus::AbsentOrOtherFile => {}
+                    OrphanDestStatus::AbsentOrOtherFile => {
+                        if journal.state == ImportJournalState::Committing {
+                            let mut aborted = journal.clone();
+                            aborted.state = ImportJournalState::Aborting;
+                            aborted.error =
+                                Some("aborted unpublished import during library delete".to_owned());
+                            if let Err(err) = self.store.upsert_import_journal(&aborted).await {
+                                stage_can_be_deleted = false;
+                                report.failures.push(DeleteFailure {
+                                    place: DeletePlace::Database,
+                                    target: journal.id.clone(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
                     OrphanDestStatus::VerificationFailed(message) => {
+                        stage_can_be_deleted = false;
                         report.failures.push(DeleteFailure {
                             place: DeletePlace::Filesystem,
                             target: journal.dest_path.clone(),
@@ -258,6 +272,9 @@ impl LibraryDeleter {
                         });
                     }
                 }
+            }
+            if stage_can_be_deleted {
+                all_file_paths.insert(journal.stage_path.clone());
             }
         }
 
