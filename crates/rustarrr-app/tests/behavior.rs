@@ -30,6 +30,15 @@ use support::{MockSubtitleProvider, attach_mock_downloads, build_test_mkv, seed_
 
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
+async fn download_state(ctx: &AppContext, download_id: &str) -> Option<DownloadState> {
+    ctx.store()
+        .get_download(download_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|dl| rustarrr_app::engines::from_domain_download_state(dl.state))
+}
+
 #[tokio::test]
 async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_true() {
     let tmp = TempDir::new().expect("tempdir");
@@ -738,7 +747,7 @@ async fn shadow_mode_blocks_startup_download_resume_and_polling_with_zero_backen
         "shadow mode must never submit persisted queued downloads at startup"
     );
     assert_eq!(
-        shadow_ctx.download_state("dl-pending-shadow").await,
+        download_state(&shadow_ctx, "dl-pending-shadow").await,
         Some(DownloadState::Queued)
     );
 
@@ -778,14 +787,14 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
         .expect("start qbittorrent magnet");
     ctx.poll_downloads_once().await;
     assert_eq!(
-        ctx.download_state(&mag.download_id).await,
+        download_state(&ctx, &mag.download_id).await,
         Some(DownloadState::Downloading)
     );
 
     backend.qb_completed.store(true, Ordering::Release);
     ctx.poll_downloads_once().await;
     assert_eq!(
-        ctx.download_state(&mag.download_id).await,
+        download_state(&ctx, &mag.download_id).await,
         Some(DownloadState::Completed)
     );
     let cancels_before = backend.qb_cancels.load(Ordering::Acquire);
@@ -811,7 +820,7 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
         "completed download cancel rejection must not invoke backend deletion"
     );
     assert_eq!(
-        ctx.download_state(&mag.download_id).await,
+        download_state(&ctx, &mag.download_id).await,
         Some(DownloadState::Completed)
     );
 
@@ -834,7 +843,7 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
     assert!(cancelled.cancelled);
     assert!(backend.rd_cancels.load(Ordering::Acquire) >= 1);
     assert_eq!(
-        ctx.download_state(&grabbed.download_id).await,
+        download_state(&ctx, &grabbed.download_id).await,
         Some(DownloadState::Failed)
     );
     let second_cancel = ctx
@@ -893,10 +902,7 @@ async fn concurrent_cancel_during_completing_poll_rejects_under_job_lock() {
         .await
         .expect("poll must reach backend response barrier");
 
-    let mut cancel_wait_rx = ctx
-        .download_orchestrator()
-        .expect("orchestrator")
-        .subscribe_cancel_lock_wait();
+    let mut cancel_wait_rx = backend.orch.subscribe_cancel_lock_wait();
     let cancel_task = tokio::spawn({
         let ctx = ctx.clone();
         let id = racing.download_id.clone();
@@ -938,7 +944,7 @@ async fn concurrent_cancel_during_completing_poll_rejects_under_job_lock() {
         "concurrent cancel against completing download must never send deleteFiles=true to backend"
     );
     assert_eq!(
-        ctx.download_state(&racing.download_id).await,
+        download_state(&ctx, &racing.download_id).await,
         Some(DownloadState::Completed)
     );
 }
@@ -1032,7 +1038,7 @@ async fn daemon_bind_error_cancels_poller_and_timer_progresses_downloads() {
         .expect("completed occ");
     assert_eq!(completed_occ.data["downloadId"], json!(mag.download_id));
     assert_eq!(
-        ctx.download_state(&mag.download_id).await,
+        download_state(&ctx, &mag.download_id).await,
         Some(DownloadState::Completed)
     );
 

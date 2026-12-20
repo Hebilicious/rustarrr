@@ -7,12 +7,13 @@ use acid_cat_core::{Defect, Emitted};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, BoxStream, StreamExt};
 use rustarrr_store::{EventRecord, MediaTarget, Store, StoreError, StoreResult};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_util::sync::CancellationToken;
 
+use crate::engines::{from_domain_download_state, from_domain_protocol};
 use crate::schema::{
     DownloadCompletedPayload, DownloadFailedPayload, DownloadProgressedPayload, DownloadProtocol,
     DownloadState, EpisodeAiredPayload, HealthChangedPayload, LibraryImportedPayload,
@@ -664,7 +665,7 @@ async fn hydrate_release_grabbed(store: &Store, record: &EventRecord) -> Option<
         .get("protocol")
         .cloned()
         .and_then(|v| serde_json::from_value::<DownloadProtocol>(v).ok())
-        .or_else(|| dl.as_ref().map(|d| map_protocol(d.item.protocol)))
+        .or_else(|| dl.as_ref().map(|d| from_domain_protocol(d.item.protocol)))
         .unwrap_or(DownloadProtocol::RealDebrid);
     let release_title = record
         .payload
@@ -780,13 +781,16 @@ async fn hydrate_download_progressed(store: &Store, record: &EventRecord) -> Opt
         .get("protocol")
         .cloned()
         .and_then(|v| serde_json::from_value::<DownloadProtocol>(v).ok())
-        .or_else(|| dl.as_ref().map(|d| map_protocol(d.item.protocol)))
+        .or_else(|| dl.as_ref().map(|d| from_domain_protocol(d.item.protocol)))
         .unwrap_or(DownloadProtocol::RealDebrid);
     let state = record
         .payload
         .get("state")
         .and_then(parse_historical_download_state)
-        .or_else(|| dl.as_ref().map(|d| map_state(d.item.state)))
+        .or_else(|| {
+            dl.as_ref()
+                .map(|d| from_domain_download_state(d.item.state))
+        })
         .unwrap_or(DownloadState::Downloading);
     let progress_bps = record
         .payload
@@ -839,7 +843,7 @@ async fn hydrate_download_completed(store: &Store, record: &EventRecord) -> Opti
         .get("protocol")
         .cloned()
         .and_then(|v| serde_json::from_value::<DownloadProtocol>(v).ok())
-        .or_else(|| dl.as_ref().map(|d| map_protocol(d.item.protocol)))
+        .or_else(|| dl.as_ref().map(|d| from_domain_protocol(d.item.protocol)))
         .unwrap_or(DownloadProtocol::RealDebrid);
     let output_path = record
         .payload
@@ -891,7 +895,7 @@ async fn hydrate_download_failed(store: &Store, record: &EventRecord) -> Option<
         .or_else(|| record.payload.get("protocol"))
         .cloned()
         .and_then(|v| serde_json::from_value::<DownloadProtocol>(v).ok())
-        .or_else(|| dl.as_ref().map(|d| map_protocol(d.item.protocol)))
+        .or_else(|| dl.as_ref().map(|d| from_domain_protocol(d.item.protocol)))
         .unwrap_or(DownloadProtocol::RealDebrid);
     let cause = if record.payload.get("cancelled").and_then(Value::as_bool) == Some(true) {
         "Cancelled by client".to_owned()
@@ -1023,29 +1027,4 @@ async fn hydrate_library_ready(store: &Store, record: &EventRecord) -> Option<Do
         path,
         verified_languages,
     }))
-}
-
-fn map_protocol(p: rustarrr_domain::DownloadProtocol) -> DownloadProtocol {
-    match p {
-        rustarrr_domain::DownloadProtocol::RealDebrid => DownloadProtocol::RealDebrid,
-        rustarrr_domain::DownloadProtocol::BitTorrent => DownloadProtocol::BitTorrent,
-        rustarrr_domain::DownloadProtocol::QBittorrent => DownloadProtocol::QBittorrent,
-    }
-}
-
-fn map_state(s: rustarrr_domain::DownloadState) -> DownloadState {
-    match s {
-        rustarrr_domain::DownloadState::Queued => DownloadState::Queued,
-        rustarrr_domain::DownloadState::Resolving => DownloadState::Resolving,
-        rustarrr_domain::DownloadState::Downloading => DownloadState::Downloading,
-        rustarrr_domain::DownloadState::Completed => DownloadState::Completed,
-        rustarrr_domain::DownloadState::Seeding => DownloadState::Seeding,
-        rustarrr_domain::DownloadState::Paused => DownloadState::Paused,
-        rustarrr_domain::DownloadState::Failed => DownloadState::Failed,
-        rustarrr_domain::DownloadState::ReroutedToBitTorrent => DownloadState::ReroutedToBitTorrent,
-    }
-}
-
-pub fn domain_event_to_json(event: &DomainEvent) -> Value {
-    event.to_payload_json().unwrap_or_else(|_| json!({}))
 }

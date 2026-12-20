@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use rustarrr_domain::{
     CanonStatus as DomainCanonStatus, DownloadProtocol as DomainProtocol,
     DownloadState as DomainDownloadState, Episode, EpisodeMetadata, ExtensionError,
@@ -14,9 +14,9 @@ use rustarrr_domain::{
     Title, TitleMetadata,
 };
 use rustarrr_indexers::{
-    BackoffPolicy, BackoffState, CardigannIndexer, CardigannOptions, DefinitionLoader,
-    FanoutReport, IndexerManager, KnabenConfig, KnabenIndexer, SubsPleaseConfig, SubsPleaseIndexer,
-    TorznabConfig, TorznabIndexer,
+    BackoffPolicy, CardigannIndexer, CardigannOptions, DefinitionLoader, IndexerManager,
+    KnabenConfig, KnabenIndexer, SubsPleaseConfig, SubsPleaseIndexer, TorznabConfig,
+    TorznabIndexer,
 };
 use rustarrr_meta::{MetadataRouter, evaluate_aired_guard};
 use rustarrr_parse::parse_release;
@@ -110,59 +110,6 @@ impl IndexerRuntime {
             definition_loader,
             default_timeout,
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.manager.is_empty()
-    }
-
-    pub fn contains(&self, id: &str) -> bool {
-        self.manager.contains(id)
-    }
-
-    pub fn get(&self, id: &str) -> Option<Arc<dyn Indexer>> {
-        self.manager.get(id)
-    }
-
-    pub fn register(&mut self, indexer: Arc<dyn Indexer>) {
-        self.manager.upsert(indexer);
-    }
-
-    pub fn seed_backoff(
-        &self,
-        indexer_id: &str,
-        until: Option<DateTime<Utc>>,
-        cause: Option<String>,
-    ) {
-        self.manager.seed_backoff(indexer_id, until, cause);
-    }
-
-    pub fn record_test_success(&self, indexer_id: &str) {
-        self.manager.record_test_success(indexer_id);
-    }
-
-    pub fn record_test_failure(
-        &self,
-        indexer_id: &str,
-        err: &ExtensionError,
-    ) -> Option<DateTime<Utc>> {
-        self.manager.record_test_failure(indexer_id, err)
-    }
-
-    pub fn backoff_state(&self, indexer_id: &str) -> Option<BackoffState> {
-        self.manager.backoff_state(indexer_id)
-    }
-
-    pub async fn search_filtered(
-        &self,
-        query: &IndexerQuery,
-        filter_ids: Option<&[String]>,
-    ) -> FanoutReport {
-        self.manager.search_filtered(query, filter_ids).await
-    }
-
-    pub fn health_issues(&self) -> Vec<DomainHealthIssue> {
-        self.manager.health_issues()
     }
 
     pub async fn instantiate_from_record(
@@ -579,19 +526,6 @@ pub fn from_domain_protocol(protocol: DomainProtocol) -> DownloadProtocol {
         DomainProtocol::RealDebrid => DownloadProtocol::RealDebrid,
         DomainProtocol::BitTorrent => DownloadProtocol::BitTorrent,
         DomainProtocol::QBittorrent => DownloadProtocol::QBittorrent,
-    }
-}
-
-pub fn to_domain_download_state(state: DownloadState) -> DomainDownloadState {
-    match state {
-        DownloadState::Queued => DomainDownloadState::Queued,
-        DownloadState::Resolving => DomainDownloadState::Resolving,
-        DownloadState::Downloading => DomainDownloadState::Downloading,
-        DownloadState::Completed => DomainDownloadState::Completed,
-        DownloadState::Seeding => DomainDownloadState::Seeding,
-        DownloadState::Paused => DomainDownloadState::Paused,
-        DownloadState::Failed => DomainDownloadState::Failed,
-        DownloadState::ReroutedToBitTorrent => DomainDownloadState::ReroutedToBitTorrent,
     }
 }
 

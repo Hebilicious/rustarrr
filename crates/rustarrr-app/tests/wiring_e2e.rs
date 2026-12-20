@@ -1032,16 +1032,13 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
     let mut clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
     clients.insert(DomainProtocol::RealDebrid, rd_client);
     clients.insert(DomainProtocol::QBittorrent, qb_client);
-    let protocols = [DomainProtocol::RealDebrid, DomainProtocol::QBittorrent]
-        .into_iter()
-        .collect();
 
     let ctx = Arc::new(
         AppContext::from_store(Arc::clone(&store), false)
             .await
             .expect("ctx")
             .with_import_roots(ImportRoots::new(vec![], vec![dl_root]))
-            .with_download_backend(orch, clients, protocols),
+            .with_download_backend(orch, clients),
     );
     let app = build_app().expect("build app");
     let session = Session::open(&app, TARGET_API, ctx.clone());

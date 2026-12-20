@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -272,7 +272,6 @@ pub struct AppContext {
     backoff_persist_lock: Arc<AsyncMutex<()>>,
     download_orchestrator: Option<Arc<DownloadOrchestrator>>,
     download_clients: Arc<HashMap<DomainProtocol, Arc<dyn DownloadClient>>>,
-    configured_protocols: Arc<HashSet<DomainProtocol>>,
     download_poll_interval: Duration,
     import_roots: Option<ImportRoots>,
     media_server: Option<Arc<JellyfinClient>>,
@@ -305,7 +304,6 @@ impl AppContext {
             backoff_persist_lock: Arc::new(AsyncMutex::new(())),
             download_orchestrator: None,
             download_clients: Arc::new(HashMap::new()),
-            configured_protocols: Arc::new(HashSet::new()),
             download_poll_interval: Duration::from_secs(5),
             import_roots: None,
             media_server: None,
@@ -363,11 +361,7 @@ impl AppContext {
             ctx.record_startup_issue(issue);
         }
         if let Some(backend) = dl_backend {
-            ctx = ctx.with_download_backend(
-                Arc::new(backend.orchestrator),
-                backend.clients,
-                backend.protocols,
-            );
+            ctx = ctx.with_download_backend(Arc::new(backend.orchestrator), backend.clients);
             ctx.resume_downloads_if_allowed().await;
         }
         if let Some(def_dir) = env_non_empty("RUSTARRR_CARDIGANN_CACHE_DIR")
@@ -459,20 +453,12 @@ impl AppContext {
         &self.store
     }
 
-    pub fn download_orchestrator(&self) -> Option<&Arc<DownloadOrchestrator>> {
-        self.download_orchestrator.as_ref()
-    }
-
     pub fn store_bus(&self) -> &Arc<StoreEventBus> {
         &self.bus
     }
 
     pub async fn shutdown(&self) {
         self.bus.shutdown().await;
-    }
-
-    pub fn is_durable(&self) -> bool {
-        self.store_is_durable
     }
 
     pub fn with_shadow_mode(&self, enabled: bool) -> Self {
@@ -519,12 +505,10 @@ impl AppContext {
         &self,
         orchestrator: Arc<DownloadOrchestrator>,
         clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>>,
-        protocols: HashSet<DomainProtocol>,
     ) -> Self {
         let mut next = self.clone();
         next.download_orchestrator = Some(orchestrator);
         next.download_clients = Arc::new(clients);
-        next.configured_protocols = Arc::new(protocols);
         next
     }
 
@@ -554,7 +538,7 @@ impl AppContext {
 
     pub async fn register_indexer(&self, indexer: Arc<dyn Indexer>) {
         let mut rt = self.indexers.write().await;
-        rt.register(indexer);
+        rt.manager.upsert(indexer);
     }
 
     pub async fn set_definition_loader(&self, loader: DefinitionLoader) {
@@ -581,10 +565,10 @@ impl AppContext {
                 continue;
             }
             let component = format!("indexer:{}", record.id);
-            if !rt.contains(&record.id) {
+            if !rt.manager.contains(&record.id) {
                 match rt.instantiate_from_record(&record).await {
                     Ok(instance) => {
-                        rt.register(instance);
+                        rt.manager.upsert(instance);
                         self.clear_startup_issue(&component);
                     }
                     Err(err) => {
@@ -598,7 +582,8 @@ impl AppContext {
                     }
                 }
             }
-            rt.seed_backoff(&record.id, record.backoff_until, record.last_error.clone());
+            rt.manager
+                .seed_backoff(&record.id, record.backoff_until, record.last_error.clone());
         }
     }
 
@@ -1022,7 +1007,7 @@ impl AppContext {
             .await;
 
         let search_queued = if input.search_now.unwrap_or(false) {
-            let has_indexers = !self.indexers.read().await.is_empty();
+            let has_indexers = !self.indexers.read().await.manager.is_empty();
             if has_indexers {
                 self.download_releases(DownloadReleasesInput {
                     title_id: title.id.clone(),
@@ -1614,7 +1599,7 @@ impl AppContext {
         for indexer_id in indexer_ids {
             let state = {
                 let rt = self.indexers.read().await;
-                rt.backoff_state(indexer_id)
+                rt.manager.backoff_state(indexer_id)
             };
             let Some(state) = state else {
                 continue;
@@ -1707,7 +1692,7 @@ impl AppContext {
 
         let live_report = {
             let rt = self.indexers.read().await;
-            if rt.is_empty() {
+            if rt.manager.is_empty() {
                 None
             } else {
                 let query = IndexerQuery {
@@ -1721,7 +1706,7 @@ impl AppContext {
                     categories: Vec::new(),
                     limit: Some(100),
                 };
-                Some(rt.search_filtered(&query, None).await)
+                Some(rt.manager.search_filtered(&query, None).await)
             }
         };
 
@@ -1889,13 +1874,13 @@ impl AppContext {
                 DownloadProtocol::QBittorrent,
             ]
             .into_iter()
-            .find(|p| self.configured_protocols.contains(&to_domain_protocol(*p)))
+            .find(|p| self.download_clients.contains_key(&to_domain_protocol(*p)))
             .unwrap_or(DownloadProtocol::RealDebrid),
         };
         let domain_proto = to_domain_protocol(protocol);
         let decision_summary = from_domain_decision(&decision);
 
-        if !self.configured_protocols.contains(&domain_proto) {
+        if !self.download_clients.contains_key(&domain_proto) {
             return Err(DownloadGrabFailure::ClientUnavailable {
                 message: format!("No download client configured for protocol {protocol:?}."),
             });
@@ -1957,7 +1942,7 @@ impl AppContext {
                 DownloadProtocol::RealDebrid,
             ]
             .into_iter()
-            .find(|p| self.configured_protocols.contains(&to_domain_protocol(*p)))
+            .find(|p| self.download_clients.contains_key(&to_domain_protocol(*p)))
             .unwrap_or(DownloadProtocol::BitTorrent),
         };
         let domain_proto = to_domain_protocol(protocol);
@@ -1977,7 +1962,7 @@ impl AppContext {
             sequential: input.sequential.unwrap_or(false),
         };
 
-        if !self.configured_protocols.contains(&domain_proto) {
+        if !self.download_clients.contains_key(&domain_proto) {
             return Err(DownloadMagnetFailure::ClientUnavailable {
                 message: format!("No download client configured for protocol {protocol:?}."),
             });
@@ -2121,11 +2106,6 @@ impl AppContext {
         let def_lower = input.definition.trim().to_ascii_lowercase();
         let is_builtin = matches!(def_lower.as_str(), "torznab" | "knaben" | "subsplease");
         if !is_builtin {
-            if def_lower == "unknown" {
-                return Err(IndexerAddFailure::DefinitionNotFound {
-                    definition: input.definition,
-                });
-            }
             let rt = self.indexers.read().await;
             if let Some(loader) = &rt.definition_loader
                 && loader.load(&def_lower).await.is_err()
@@ -2166,7 +2146,7 @@ impl AppContext {
             let mut rt = self.indexers.write().await;
             match rt.instantiate_from_record(&saved).await {
                 Ok(instance) => {
-                    rt.register(instance);
+                    rt.manager.upsert(instance);
                     self.clear_startup_issue(&component);
                 }
                 Err(err) => {
@@ -2221,7 +2201,7 @@ impl AppContext {
 
         let instance = {
             let rt = self.indexers.read().await;
-            if let Some(inst) = rt.get(&record.id) {
+            if let Some(inst) = rt.manager.get(&record.id) {
                 inst
             } else {
                 rt.instantiate_from_record(&record)
@@ -2235,7 +2215,7 @@ impl AppContext {
         if let Err(err) = test_res {
             {
                 let rt = self.indexers.read().await;
-                let _ = rt.record_test_failure(&record.id, &err);
+                let _ = rt.manager.record_test_failure(&record.id, &err);
             }
             self.sync_indexer_backoff_to_store(std::slice::from_ref(&record.id))
                 .await;
@@ -2257,7 +2237,7 @@ impl AppContext {
 
         {
             let rt = self.indexers.read().await;
-            rt.record_test_success(&record.id);
+            rt.manager.record_test_success(&record.id);
         }
         self.clear_startup_issue(&format!("indexer:{}", record.id));
         self.sync_indexer_backoff_to_store(std::slice::from_ref(&record.id))
@@ -2295,7 +2275,8 @@ impl AppContext {
 
         let report = {
             let rt = self.indexers.read().await;
-            rt.search_filtered(&query, input.indexer_ids.as_deref())
+            rt.manager
+                .search_filtered(&query, input.indexer_ids.as_deref())
                 .await
         };
         self.persist_indexer_outcomes(&report.outcomes).await;
@@ -2912,7 +2893,7 @@ impl AppContext {
 
         {
             let rt = self.indexers.read().await;
-            for issue in rt.health_issues() {
+            for issue in rt.manager.health_issues() {
                 seen_components.insert(issue.component.clone());
                 issues.push(from_domain_health_issue(issue));
             }
@@ -2985,15 +2966,6 @@ impl AppContext {
             .iter()
             .all(|issue| issue.severity == HealthSeverity::Ok);
         Ok(HealthGetOutput { healthy, issues })
-    }
-
-    pub async fn download_state(&self, download_id: &str) -> Option<DownloadState> {
-        self.store
-            .get_download(download_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|dl| from_domain_download_state(dl.state))
     }
 
     pub async fn migrate_import(
@@ -3143,10 +3115,8 @@ impl AppContext {
 
 fn release_record_id(indexer_id: &str, guid: &str) -> String {
     format!(
-        "rel-{:016x}",
+        "rel-{}",
         crate::importer::fnv1a_64_hex(&format!("{indexer_id}:{guid}"))
-            .chars()
-            .fold(0u64, |acc, c| acc.wrapping_mul(31).wrapping_add(c as u64))
     )
 }
 
@@ -3323,7 +3293,6 @@ fn load_subtitle_translator_from_env() -> Option<LlmTranslator> {
 struct EnvDownloadBackend {
     orchestrator: DownloadOrchestrator,
     clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>>,
-    protocols: HashSet<DomainProtocol>,
 }
 
 async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, Vec<HealthIssue>) {
@@ -3332,7 +3301,6 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
         .unwrap_or_else(|| std::env::temp_dir().join("rustarrr-downloads"));
     let mut orch = DownloadOrchestrator::new(store.clone(), output_dir.clone());
     let mut clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
-    let mut protocols = HashSet::new();
     let mut issues = Vec::new();
 
     if let Some(rd_token) = env_non_empty("RUSTARRR_REAL_DEBRID_TOKEN") {
@@ -3341,7 +3309,6 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
                 let rd = Arc::new(rd);
                 orch = orch.with_real_debrid(Arc::clone(&rd));
                 clients.insert(DomainProtocol::RealDebrid, rd);
-                protocols.insert(DomainProtocol::RealDebrid);
             }
             Err(err) => issues.push(HealthIssue {
                 component: "download:real_debrid".to_owned(),
@@ -3366,7 +3333,6 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
                 let bt = Arc::new(bt);
                 orch = orch.with_bittorrent(Arc::clone(&bt));
                 clients.insert(DomainProtocol::BitTorrent, bt);
-                protocols.insert(DomainProtocol::BitTorrent);
             }
             Err(err) => issues.push(HealthIssue {
                 component: "download:bit_torrent".to_owned(),
@@ -3385,7 +3351,6 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
                 let qb = Arc::new(qb);
                 orch = orch.with_qbittorrent(Arc::clone(&qb));
                 clients.insert(DomainProtocol::QBittorrent, qb);
-                protocols.insert(DomainProtocol::QBittorrent);
             }
             Err(err) => issues.push(HealthIssue {
                 component: "download:qbittorrent".to_owned(),
@@ -3396,14 +3361,13 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
         }
     }
 
-    if protocols.is_empty() {
+    if clients.is_empty() {
         return (None, issues);
     }
     (
         Some(EnvDownloadBackend {
             orchestrator: orch,
             clients,
-            protocols,
         }),
         issues,
     )

@@ -365,7 +365,6 @@ impl DownloadOrchestrator {
     async fn persist_job(
         &self,
         job: &ManagedJob,
-        _release_link: Option<(&str, &MediaTarget)>,
         event: Option<(&str, serde_json::Value)>,
     ) -> DownloadResult<()> {
         let checkpoint = job.to_checkpoint()?;
@@ -624,7 +623,7 @@ impl DownloadOrchestrator {
                         external_id: item.id,
                         waiting_cache: false,
                     });
-                    self.persist_job(job, None, None).await?;
+                    self.persist_job(job, None).await?;
                 }
                 Ok(())
             }
@@ -673,7 +672,7 @@ impl DownloadOrchestrator {
             OrchestratorState::Queued | OrchestratorState::Rerouted
         ) {
             let _ = job.machine.apply(OrchestratorEvent::BeginSubmit)?;
-            self.persist_job(job, None, None).await?;
+            self.persist_job(job, None).await?;
         }
 
         if (reconcile_first || was_submitting)
@@ -687,7 +686,6 @@ impl DownloadOrchestrator {
             })?;
             self.persist_job(
                 job,
-                None,
                 Some((
                     "download.progressed",
                     json!({
@@ -739,7 +737,6 @@ impl DownloadOrchestrator {
                         })?;
                         self.persist_job(
                             job,
-                            None,
                             Some((
                                 "download.progressed",
                                 json!({
@@ -771,7 +768,6 @@ impl DownloadOrchestrator {
                         })?;
                         self.persist_job(
                             job,
-                            None,
                             Some((
                                 "download.progressed",
                                 json!({
@@ -813,7 +809,6 @@ impl DownloadOrchestrator {
                         })?;
                         self.persist_job(
                             job,
-                            None,
                             Some((
                                 "download.progressed",
                                 json!({
@@ -926,7 +921,6 @@ impl DownloadOrchestrator {
         let is_rerouted = job.machine.state() == OrchestratorState::Rerouted;
         self.persist_job(
             job,
-            None,
             Some((
                 "download.failed",
                 json!({
@@ -1037,7 +1031,7 @@ impl DownloadOrchestrator {
                     let _ = job.machine.apply(OrchestratorEvent::CachePending {
                         progress_bps: Some(0),
                     })?;
-                    self.persist_job(job, None, None).await?;
+                    self.persist_job(job, None).await?;
                 }
             }
             RdTorrentPhase::WaitingFilesSelection => {
@@ -1050,13 +1044,13 @@ impl DownloadOrchestrator {
                 let _ = job.machine.apply(OrchestratorEvent::CachePending {
                     progress_bps: Some(0),
                 })?;
-                self.persist_job(job, None, None).await?;
+                self.persist_job(job, None).await?;
             }
             RdTorrentPhase::Caching { progress_bps: bps } => {
                 let _ = job.machine.apply(OrchestratorEvent::CachePending {
                     progress_bps: Some(bps),
                 })?;
-                self.persist_job(job, None, None).await?;
+                self.persist_job(job, None).await?;
             }
             RdTorrentPhase::ReadyToDownload { links } => {
                 if links.is_empty() {
@@ -1091,7 +1085,6 @@ impl DownloadOrchestrator {
                 })?;
                 self.persist_job(
                     job,
-                    None,
                     Some((
                         "download.progressed",
                         json!({
@@ -1148,7 +1141,6 @@ impl DownloadOrchestrator {
                 })?;
                 self.persist_job(
                     job,
-                    None,
                     Some((
                         "download.completed",
                         json!({
@@ -1219,7 +1211,7 @@ impl DownloadOrchestrator {
                         }),
                     )
                 });
-            self.persist_job(job, None, event).await?;
+            self.persist_job(job, event).await?;
             return Ok(());
         }
 
@@ -1238,7 +1230,6 @@ impl DownloadOrchestrator {
 
             self.persist_job(
                 job,
-                None,
                 Some((
                     "download.completed",
                     json!({
@@ -1255,7 +1246,7 @@ impl DownloadOrchestrator {
                 downloaded_bytes: snap.item.downloaded_bytes,
                 total_bytes: snap.total_bytes,
             })?;
-            self.persist_job(job, None, None).await?;
+            self.persist_job(job, None).await?;
         }
 
         Ok(())
@@ -1303,7 +1294,7 @@ impl DownloadOrchestrator {
             })?;
             self.execute_bt_effects(&effects).await?;
             job.machine = candidate;
-            self.persist_job(job, None, None).await?;
+            self.persist_job(job, None).await?;
             return Ok(());
         }
 
@@ -1319,7 +1310,6 @@ impl DownloadOrchestrator {
 
             self.persist_job(
                 job,
-                None,
                 Some((
                     "download.completed",
                     json!({
@@ -1336,7 +1326,7 @@ impl DownloadOrchestrator {
                 downloaded_bytes: item.downloaded_bytes,
                 total_bytes: item.total_bytes,
             })?;
-            self.persist_job(job, None, None).await?;
+            self.persist_job(job, None).await?;
         }
 
         Ok(())
@@ -1443,7 +1433,7 @@ impl DownloadOrchestrator {
         self.execute_bt_effects(&effects).await?;
         job.machine = candidate;
 
-        self.persist_job(&job, None, None).await?;
+        self.persist_job(&job, None).await?;
         let snap = job.to_snapshot();
         let mut jobs = self.jobs.write().await;
         if jobs.contains_key(&job.download_id) {
@@ -1517,7 +1507,6 @@ impl DownloadOrchestrator {
 
         self.persist_job(
             &job,
-            None,
             Some((
                 "download.failed",
                 json!({

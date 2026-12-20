@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -653,6 +653,7 @@ pub async fn seed_fixture_store(
 pub type PollGate = Arc<AsyncMutex<Option<(Arc<Notify>, Arc<Notify>)>>>;
 
 pub struct MockDownloadBackend {
+    pub orch: Arc<DownloadOrchestrator>,
     pub rd_submits: Arc<AtomicUsize>,
     pub rd_cancels: Arc<AtomicUsize>,
     pub qb_submits: Arc<AtomicUsize>,
@@ -834,12 +835,8 @@ pub async fn attach_mock_downloads(
     let mut clients: HashMap<DownloadProtocol, Arc<dyn DownloadClient>> = HashMap::new();
     clients.insert(DownloadProtocol::RealDebrid, rd);
     clients.insert(DownloadProtocol::QBittorrent, qb);
-    let protocols: HashSet<DownloadProtocol> =
-        [DownloadProtocol::RealDebrid, DownloadProtocol::QBittorrent]
-            .into_iter()
-            .collect();
 
-    let ctx = ctx.with_download_backend(orch, clients, protocols);
+    let ctx = ctx.with_download_backend(Arc::clone(&orch), clients);
     if resume {
         ctx.resume_downloads_if_allowed().await;
     }
@@ -847,6 +844,7 @@ pub async fn attach_mock_downloads(
     (
         ctx,
         MockDownloadBackend {
+            orch,
             rd_submits,
             rd_cancels,
             qb_submits,
