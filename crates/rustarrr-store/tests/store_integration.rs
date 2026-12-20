@@ -1682,63 +1682,53 @@ async fn record_release_evaluations_batch_writes_atomically_and_updates_edges() 
     let target = MediaTarget::Title {
         id: "t_batch_m".to_owned(),
     };
+    let make_eval =
+        |release_id: &str, guid: &str, accepted: bool, score: i32, rejections: &[&str]| {
+            ReleaseEvaluationInput {
+                release_id: release_id.to_owned(),
+                release: IndexerRelease {
+                    guid: guid.to_owned(),
+                    indexer_id: "idx_knaben".to_owned(),
+                    title: format!("Batch.Film.2026.{release_id}"),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: Some(release_id.to_owned()),
+                    size_bytes: Some(4_000_000_000),
+                    seeders: Some(25),
+                    leechers: Some(2),
+                    published_at: None,
+                    categories: vec![2000],
+                },
+                parsed: None,
+                target: target.clone(),
+                decision: PolicyDecision {
+                    accepted,
+                    total_score: score,
+                    matched_rules: if accepted {
+                        vec![RuleScore {
+                            rule_name: "1080p".to_owned(),
+                            score,
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    rejections: rejections.iter().map(|s| (*s).to_owned()).collect(),
+                },
+            }
+        };
 
     store.record_release_evaluations_batch(&[]).await.unwrap();
 
     let batch = vec![
-        ReleaseEvaluationInput {
-            release_id: "rel_batch_1".to_owned(),
-            release: IndexerRelease {
-                guid: "batch-guid-1".to_owned(),
-                indexer_id: "idx_knaben".to_owned(),
-                title: "Batch.Film.2026.1080p".to_owned(),
-                download_url: None,
-                magnet_uri: Some("magnet:?xt=urn:btih:batch1".to_owned()),
-                info_hash: Some("batch1".to_owned()),
-                size_bytes: Some(4_000_000_000),
-                seeders: Some(25),
-                leechers: Some(2),
-                published_at: None,
-                categories: vec![2000],
-            },
-            parsed: None,
-            target: target.clone(),
-            decision: PolicyDecision {
-                accepted: true,
-                total_score: 500,
-                matched_rules: vec![RuleScore {
-                    rule_name: "1080p".to_owned(),
-                    score: 500,
-                }],
-                rejections: vec![],
-            },
-        },
-        ReleaseEvaluationInput {
-            release_id: "rel_batch_2".to_owned(),
-            release: IndexerRelease {
-                guid: "batch-guid-2".to_owned(),
-                indexer_id: "idx_knaben".to_owned(),
-                title: "Batch.Film.2026.CAM".to_owned(),
-                download_url: None,
-                magnet_uri: None,
-                info_hash: Some("batch2".to_owned()),
-                size_bytes: Some(900_000_000),
-                seeders: Some(5),
-                leechers: Some(1),
-                published_at: None,
-                categories: vec![2000],
-            },
-            parsed: None,
-            target: target.clone(),
-            decision: PolicyDecision {
-                accepted: false,
-                total_score: -10_000,
-                matched_rules: vec![],
-                rejections: vec!["CAM blocked".to_owned()],
-            },
-        },
+        make_eval("rel_batch_1", "batch-guid-1", true, 500, &[]),
+        make_eval(
+            "rel_batch_2",
+            "batch-guid-2",
+            false,
+            -10_000,
+            &["CAM blocked"],
+        ),
     ];
-
     store
         .record_release_evaluations_batch(&batch)
         .await
@@ -1761,73 +1751,39 @@ async fn record_release_evaluations_batch_writes_atomically_and_updates_edges() 
     assert!(!c2.accepted);
     assert_eq!(c2.rejections, vec!["CAM blocked"]);
 
-    let mut reeval = batch[0].clone();
-    reeval.decision.total_score = 750;
     store
-        .record_release_evaluations_batch(&[reeval])
+        .record_release_evaluations_batch(&[make_eval(
+            "rel_batch_1",
+            "batch-guid-1",
+            true,
+            750,
+            &[],
+        )])
         .await
         .unwrap();
     let updated = store.grab_provenance(&target).await.unwrap();
     assert_eq!(updated.candidates.len(), 2);
-    let c1_after = updated
-        .candidates
-        .iter()
-        .find(|c| c.release_id == "rel_batch_1")
-        .expect("rel_batch_1 after reeval");
-    assert_eq!(c1_after.score, 750);
+    assert_eq!(
+        updated
+            .candidates
+            .iter()
+            .find(|c| c.release_id == "rel_batch_1")
+            .expect("rel_batch_1 after reeval")
+            .score,
+        750
+    );
 
-    let rollback_batch = vec![
-        ReleaseEvaluationInput {
-            release_id: "rel_batch_rollback_1".to_owned(),
-            release: IndexerRelease {
-                guid: "batch-guid-rollback-ok".to_owned(),
-                indexer_id: "idx_knaben".to_owned(),
-                title: "Batch.Film.2026.2160p".to_owned(),
-                download_url: None,
-                magnet_uri: None,
-                info_hash: Some("batch_rb_1".to_owned()),
-                size_bytes: Some(8_000_000_000),
-                seeders: Some(15),
-                leechers: Some(1),
-                published_at: None,
-                categories: vec![2000],
-            },
-            parsed: None,
-            target: target.clone(),
-            decision: PolicyDecision {
-                accepted: true,
-                total_score: 900,
-                matched_rules: vec![],
-                rejections: vec![],
-            },
-        },
-        ReleaseEvaluationInput {
-            release_id: "rel_batch_duplicate_guid".to_owned(),
-            release: IndexerRelease {
-                guid: "batch-guid-1".to_owned(),
-                indexer_id: "idx_knaben".to_owned(),
-                title: "Batch.Film.2026.Duplicate".to_owned(),
-                download_url: None,
-                magnet_uri: None,
-                info_hash: Some("batch_dup".to_owned()),
-                size_bytes: Some(4_000_000_000),
-                seeders: Some(10),
-                leechers: Some(1),
-                published_at: None,
-                categories: vec![2000],
-            },
-            parsed: None,
-            target: target.clone(),
-            decision: PolicyDecision {
-                accepted: true,
-                total_score: 100,
-                matched_rules: vec![],
-                rejections: vec![],
-            },
-        },
-    ];
     let rollback_err = store
-        .record_release_evaluations_batch(&rollback_batch)
+        .record_release_evaluations_batch(&[
+            make_eval(
+                "rel_batch_rollback_1",
+                "batch-guid-rollback-ok",
+                true,
+                900,
+                &[],
+            ),
+            make_eval("rel_batch_duplicate_guid", "batch-guid-1", true, 100, &[]),
+        ])
         .await
         .unwrap_err();
     assert!(matches!(rollback_err, StoreError::Database(_)));

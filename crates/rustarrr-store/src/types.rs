@@ -458,15 +458,20 @@ mod tests {
     use super::*;
 
     fn parse_surrealkv_uri(uri: &str) -> (&str, BTreeMap<String, String>) {
-        let rest = uri
+        let (path, query) = uri
             .strip_prefix("surrealkv://")
-            .expect("expected surrealkv:// scheme");
-        let (path, query) = rest.split_once('?').expect("expected query string");
+            .expect("surrealkv:// scheme")
+            .split_once('?')
+            .expect("query string");
         let mut params = BTreeMap::new();
         for pair in query.split('&') {
-            let (k, v) = pair.split_once('=').expect("expected key=value pair");
-            let prev = params.insert(k.to_ascii_lowercase(), v.to_owned());
-            assert!(prev.is_none(), "duplicate query parameter `{k}` in `{uri}`");
+            let (k, v) = pair.split_once('=').expect("key=value pair");
+            assert!(
+                params
+                    .insert(k.to_ascii_lowercase(), v.to_owned())
+                    .is_none(),
+                "duplicate query parameter `{k}` in `{uri}`"
+            );
         }
         (path, params)
     }
@@ -477,22 +482,14 @@ mod tests {
             StoreEndpoint::SurrealKv(PathBuf::from("/data/rustarrr")).to_connect_uri();
         let (path, params) = parse_surrealkv_uri(&default_uri);
         assert_eq!(path, "/data/rustarrr");
-        assert_eq!(params.len(), 4);
         assert_eq!(
-            params.get("block_cache_capacity").map(String::as_str),
-            Some("16777216")
-        );
-        assert_eq!(
-            params.get("max_memtable_size").map(String::as_str),
-            Some("8388608")
-        );
-        assert_eq!(
-            params.get("vlog_max_file_size").map(String::as_str),
-            Some("16777216")
-        );
-        assert_eq!(
-            params.get("wal_preallocation").map(String::as_str),
-            Some("false")
+            params,
+            BTreeMap::from([
+                ("block_cache_capacity".to_owned(), "16777216".to_owned()),
+                ("max_memtable_size".to_owned(), "8388608".to_owned()),
+                ("vlog_max_file_size".to_owned(), "16777216".to_owned()),
+                ("wal_preallocation".to_owned(), "false".to_owned()),
+            ])
         );
 
         let override_uri = StoreEndpoint::SurrealKv(PathBuf::from(
@@ -501,30 +498,15 @@ mod tests {
         .to_connect_uri();
         let (override_path, override_params) = parse_surrealkv_uri(&override_uri);
         assert_eq!(override_path, "/data/rustarrr");
-        assert_eq!(override_params.len(), 5);
         assert_eq!(
-            override_params.get("wal_preallocation").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            override_params.get("sync").map(String::as_str),
-            Some("every")
-        );
-        assert_eq!(
-            override_params
-                .get("block_cache_capacity")
-                .map(String::as_str),
-            Some("33554432")
-        );
-        assert_eq!(
-            override_params.get("max_memtable_size").map(String::as_str),
-            Some("8388608")
-        );
-        assert_eq!(
-            override_params
-                .get("vlog_max_file_size")
-                .map(String::as_str),
-            Some("16777216")
+            override_params,
+            BTreeMap::from([
+                ("block_cache_capacity".to_owned(), "33554432".to_owned()),
+                ("max_memtable_size".to_owned(), "8388608".to_owned()),
+                ("sync".to_owned(), "every".to_owned()),
+                ("vlog_max_file_size".to_owned(), "16777216".to_owned()),
+                ("wal_preallocation".to_owned(), "true".to_owned()),
+            ])
         );
     }
 }
