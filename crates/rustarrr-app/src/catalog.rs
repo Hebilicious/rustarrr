@@ -167,6 +167,7 @@ fn build_app_with_provider(
     .output::<LibraryRemoveOutput>()
     .failures::<LibraryRemoveFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("library.remove")?;
         match call.context().library_remove(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -185,6 +186,7 @@ fn build_app_with_provider(
     .output::<LibraryImportOutput>()
     .failures::<LibraryImportFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("library.import")?;
         match call.context().library_import(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -232,6 +234,7 @@ fn build_app_with_provider(
     .output::<DownloadGrabOutput>()
     .failures::<DownloadGrabFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("download.grab")?;
         match call.context().download_grab(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -250,6 +253,7 @@ fn build_app_with_provider(
     .output::<DownloadMagnetOutput>()
     .failures::<DownloadMagnetFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("download.magnet")?;
         match call.context().download_magnet(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -268,6 +272,7 @@ fn build_app_with_provider(
     .output::<DownloadCancelOutput>()
     .failures::<DownloadCancelFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("download.cancel")?;
         match call.context().download_cancel(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -384,6 +389,7 @@ fn build_app_with_provider(
     .output::<SubtitleGetOutput>()
     .failures::<SubtitleGetFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("subtitle.get")?;
         match call.context().subtitle_get(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
@@ -402,6 +408,7 @@ fn build_app_with_provider(
     .output::<SubtitleSyncOutput>()
     .failures::<SubtitleSyncFailure>()
     .run(|input, call| async move {
+        call.context().guard_shadow_mode("subtitle.sync")?;
         match call.context().subtitle_sync(input) {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
