@@ -220,11 +220,44 @@ for d in 31 32 33 34 35; do
   cat /proc/$SPID/smaps_rollup >> steady-C-server-status-day$d.txt
 done
 
-# 5. Restart persistence verification (expected 35 days = 2,740 contiguous events, 0 errors)
+# 5. Persistence & reconnection verification (expected 35 days = 2,740 contiguous events, 0 errors)
+#    Embedded modes reopen persisted SurrealKV files in a fresh process; ws:// reconnects a fresh client to the running server.
 store_bench --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/embedded-default
 store_bench --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/embedded-tuned --surrealkv-query "$TUNED_Q"
 store_bench --mode ws --phase verify --scale full --expected-days-total 35 --ws-url ws://127.0.0.1:8000 --user root --pass benchpass
-# Aggregate median and min-max across the 5 idle runs and 5 steady days (using successive day deltas of /proc/$SPID/io for ws://).
+
+# 6. Aggregate medians and min-max ranges (n=5 idle runs, n=5 steady days, paired client+server sums for ws://)
+python3 - <<'PY'
+import json, re, statistics as st
+
+def kv(path):
+    return {m.group(1): int(m.group(2)) for m in re.finditer(r'^(\w+):\s+(\d+)', open(path).read(), re.M)}
+
+def stats(xs): return f"{st.median(xs):.2f} ({min(xs):.2f}–{max(xs):.2f})"
+
+for tag in ("A", "B"):
+    idle = [json.load(open(f"idle-{tag}-{r}.json"))["rss_idle"]["vm_rss_kib"] / 1024 for r in range(1, 6)]
+    steady = json.load(open(f"steady-{tag}.json"))["days"]
+    act = [d["rss_active"]["vm_rss_kib"] / 1024 for d in steady]
+    wb = [d["io_after_sync"]["write_bytes"] / 1e6 for d in steady]
+    print(f"embedded-{tag}: idle={stats(idle)} MiB, active={stats(act)} MiB, write_bytes={stats(wb)} MB/day")
+
+c_idle, s_idle, comb_idle = [], [], []
+for r in range(1, 6):
+    c = json.load(open(f"idle-C-{r}.json"))["rss_idle"]["vm_rss_kib"] / 1024
+    s = kv(f"idle-C-server-{r}.txt")["VmRSS"] / 1024
+    c_idle.append(c); s_idle.append(s); comb_idle.append(c + s)
+
+comb_act, s_wb = [], []
+prev_wb = kv("steady-C-server-io-day30.txt")["write_bytes"]
+for d in range(31, 36):
+    c = json.load(open(f"steady-C-day{d}.json"))["days"][0]["rss_active"]["vm_rss_kib"] / 1024
+    s = kv(f"steady-C-server-status-day{d}.txt")["VmRSS"] / 1024
+    comb_act.append(c + s)
+    cur_wb = kv(f"steady-C-server-io-day{d}.txt")["write_bytes"]
+    s_wb.append((cur_wb - prev_wb) / 1e6); prev_wb = cur_wb
+print(f"ws-C: idle_comb={stats(comb_idle)} MiB (client={stats(c_idle)}, server={stats(s_idle)}), active_comb={stats(comb_act)} MiB, write_bytes={stats(s_wb)} MB/day")
+PY
 ```
 
 **Raw ARM64 Raspberry Pi 5 results (median and min–max range across `n = 5` runs/days; `errors = 0` on all runs):**

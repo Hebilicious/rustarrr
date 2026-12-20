@@ -515,7 +515,10 @@ fn allocated_bytes_for(meta: &fs::Metadata) -> u64 {
     meta.len()
 }
 
-fn measure_disk_usage(root: &Path) -> Result<DiskUsageSnapshot, Box<dyn std::error::Error>> {
+fn measure_disk_usage(
+    root: &Path,
+    allow_missing: bool,
+) -> Result<DiskUsageSnapshot, Box<dyn std::error::Error>> {
     fn walk(dir: &Path, snap: &mut DiskUsageSnapshot) -> Result<(), Box<dyn std::error::Error>> {
         for entry in fs::read_dir(dir)
             .map_err(|e| format!("failed to read directory `{}`: {e}", dir.display()))?
@@ -538,22 +541,22 @@ fn measure_disk_usage(root: &Path) -> Result<DiskUsageSnapshot, Box<dyn std::err
         Ok(())
     }
 
-    let mut snap = DiskUsageSnapshot::default();
-    if root
+    let exists = root
         .try_exists()
-        .map_err(|e| format!("failed to check `{}`: {e}", root.display()))?
-    {
-        walk(root, &mut snap)?;
+        .map_err(|e| format!("failed to check `{}`: {e}", root.display()))?;
+    if !exists {
+        if allow_missing {
+            return Ok(DiskUsageSnapshot::default());
+        }
+        return Err(format!("data directory `{}` does not exist", root.display()).into());
     }
+    let mut snap = DiskUsageSnapshot::default();
+    walk(root, &mut snap)?;
     Ok(snap)
 }
 
 fn flush_filesystem(data_dir: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(dir) = data_dir
-        && dir
-            .try_exists()
-            .map_err(|e| format!("failed to check `{}`: {e}", dir.display()))?
-    {
+    if let Some(dir) = data_dir {
         let file = fs::File::open(dir)
             .map_err(|e| format!("failed to open `{}` for fsync: {e}", dir.display()))?;
         file.sync_all()
@@ -1368,10 +1371,11 @@ async fn simulate_day(
 
 async fn run_seed(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let io_start = read_proc_io()?;
+    let allow_missing_before_seed = args.mode == BenchMode::Embedded;
     let disk_before = args
         .data_dir
         .as_deref()
-        .map(measure_disk_usage)
+        .map(|p| measure_disk_usage(p, allow_missing_before_seed))
         .transpose()?;
     let started = Instant::now();
 
@@ -1399,7 +1403,7 @@ async fn run_seed(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
     let disk_after = args
         .data_dir
         .as_deref()
-        .map(measure_disk_usage)
+        .map(|p| measure_disk_usage(p, false))
         .transpose()?;
     let elapsed_ms = started.elapsed().as_millis();
 
@@ -1445,7 +1449,7 @@ async fn run_idle(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
     let disk = args
         .data_dir
         .as_deref()
-        .map(measure_disk_usage)
+        .map(|p| measure_disk_usage(p, false))
         .transpose()?;
 
     sub.close();
@@ -1474,7 +1478,7 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
     let disk_before = args
         .data_dir
         .as_deref()
-        .map(measure_disk_usage)
+        .map(|p| measure_disk_usage(p, false))
         .transpose()?;
     let started = Instant::now();
 
@@ -1495,7 +1499,7 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
         let day_disk_start = args
             .data_dir
             .as_deref()
-            .map(measure_disk_usage)
+            .map(|p| measure_disk_usage(p, false))
             .transpose()?;
         let day_started = Instant::now();
 
@@ -1510,7 +1514,7 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
         let day_disk_end = args
             .data_dir
             .as_deref()
-            .map(measure_disk_usage)
+            .map(|p| measure_disk_usage(p, false))
             .transpose()?;
         let day_disk_delta = match (&day_disk_start, &day_disk_end) {
             (Some(b), Some(a)) => Some(a.delta_since(b)),
@@ -1542,7 +1546,7 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
     let disk_after = args
         .data_dir
         .as_deref()
-        .map(measure_disk_usage)
+        .map(|p| measure_disk_usage(p, false))
         .transpose()?;
     let disk_delta = match (&disk_before, &disk_after) {
         (Some(before), Some(after)) => Some(after.delta_since(before)),
