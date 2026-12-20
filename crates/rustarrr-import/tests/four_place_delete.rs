@@ -16,9 +16,9 @@ use rustarrr_domain::{
     PolicyDecision, Season, SubtitleFile, Title,
 };
 use rustarrr_import::{
-    DeletePlace, DownloadClientRegistry, FaultAction, FaultHook, FaultPoint, ImportError,
-    ImportMode, ImportRequest, ImportRoots, ImportRunner, JellyfinClient, JellyfinConfig,
-    LibraryDeleter, MediaNaming, MediaServerHandle, jellyfin_destination_path, stage_path_for,
+    DeletePlace, FaultAction, FaultHook, FaultPoint, ImportError, ImportMode, ImportRequest,
+    ImportRoots, ImportRunner, JellyfinClient, JellyfinConfig, LibraryDeleter, MediaNaming,
+    jellyfin_destination_path, stage_path_for,
 };
 use rustarrr_store::{
     DeleteScope, DownloadCheckpoint, ImportJournalRecord, ImportJournalState, MediaTarget, Store,
@@ -409,14 +409,14 @@ async fn four_place_remove_cleans_all_four_locations_and_retries_safely_on_trans
     );
 
     let bt_client = Arc::new(MockDownloadClient::new("librqbit", &["bt-ext-ep2"]));
-    let mut registry = DownloadClientRegistry::new();
-    registry.register(DownloadProtocol::BitTorrent, bt_client.clone());
+    let mut downloads: HashMap<DownloadProtocol, Arc<dyn DownloadClient>> = HashMap::new();
+    downloads.insert(DownloadProtocol::BitTorrent, bt_client.clone());
 
     let deleter = LibraryDeleter::new(
         store.clone(),
         ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]),
-        registry,
-        Some(MediaServerHandle::Jellyfin(jf_client)),
+        downloads,
+        Some(jf_client),
     );
 
     let scope = DeleteScope::Title {
@@ -585,7 +585,7 @@ async fn remove_refuses_to_delete_files_escaping_configured_roots() {
     let deleter = LibraryDeleter::new(
         store.clone(),
         ImportRoots::new(vec![lib_root], vec![dl_root]),
-        DownloadClientRegistry::new(),
+        HashMap::new(),
         None,
     );
 
@@ -740,12 +740,7 @@ async fn remove_cleans_interrupted_manual_import_orphaned_dest_and_journal() {
             .expect("jf client"),
     );
 
-    let deleter = LibraryDeleter::new(
-        store.clone(),
-        roots,
-        DownloadClientRegistry::new(),
-        Some(MediaServerHandle::Jellyfin(jf_client)),
-    );
+    let deleter = LibraryDeleter::new(store.clone(), roots, HashMap::new(), Some(jf_client));
 
     let report = deleter
         .remove(

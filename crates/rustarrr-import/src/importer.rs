@@ -13,8 +13,8 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use crate::error::{ImportError, ImportResult};
 use crate::machine::{ImportEffect, ImportEvent, ImportMachine, ImportMode, RecoveryObservation};
 use crate::naming::{
-    MediaNaming, ensure_contained_in_any_root, ensure_contained_within, jellyfin_destination_path,
-    prune_empty_ancestors,
+    MediaNaming, ensure_contained_in_any_root, ensure_contained_within, find_containing_root,
+    jellyfin_destination_path, prune_empty_ancestors,
 };
 use crate::probe::{ProbeConfig, ProbeOutput, probe_file_async};
 
@@ -182,24 +182,6 @@ pub(crate) fn files_share_inode(_a: &Path, _b: &Path) -> bool {
     false
 }
 
-#[cfg(unix)]
-fn verify_same_inode(source: &Path, staged: &Path) -> ImportResult<()> {
-    use std::os::unix::fs::MetadataExt;
-    let src_meta = std::fs::metadata(source)?;
-    let dst_meta = std::fs::metadata(staged)?;
-    if src_meta.dev() != dst_meta.dev() || src_meta.ino() != dst_meta.ino() {
-        return Err(ImportError::InvalidInput(
-            "hardlinked staging file inode mismatch".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn verify_same_inode(_source: &Path, _staged: &Path) -> ImportResult<()> {
-    Ok(())
-}
-
 enum AcquiredStage {
     CopyWriter(File),
     Hardlinked,
@@ -224,13 +206,7 @@ fn acquire_stage_blocking(
         ImportMode::Hardlink {
             allow_copy_fallback,
         } => match std::fs::hard_link(source, stage) {
-            Ok(()) => {
-                if let Err(err) = verify_same_inode(source, stage) {
-                    let _ = remove_file_if_exists(stage);
-                    return Err(err);
-                }
-                Ok(AcquiredStage::Hardlinked)
-            }
+            Ok(()) => Ok(AcquiredStage::Hardlinked),
             Err(err) if is_cross_device(&err) => {
                 if allow_copy_fallback {
                     let writer = OpenOptions::new()
@@ -406,11 +382,6 @@ impl ImportRunner {
         }
     }
 
-    pub fn with_probe_config(mut self, probe_config: ProbeConfig) -> Self {
-        self.probe_config = probe_config;
-        self
-    }
-
     pub fn with_media_server(mut self, media_server: Arc<dyn MediaServer>) -> Self {
         self.media_server = Some(media_server);
         self
@@ -528,17 +499,6 @@ impl ImportRunner {
         })
     }
 
-    fn find_containing_root(roots: &[PathBuf], path: &Path) -> ImportResult<(PathBuf, PathBuf)> {
-        for root in roots {
-            if let Ok(resolved) = ensure_contained_within(root, path) {
-                return Ok((root.clone(), resolved));
-            }
-        }
-        Err(ImportError::PathContainment {
-            path: path.to_path_buf(),
-        })
-    }
-
     fn cleanup_stage_and_empty_dirs(&self, stage_path: &Path) -> ImportResult<()> {
         if let Ok(meta) = std::fs::symlink_metadata(stage_path)
             && meta.file_type().is_symlink()
@@ -547,7 +507,10 @@ impl ImportRunner {
                 path: stage_path.to_path_buf(),
             });
         }
-        let (root, resolved) = Self::find_containing_root(&self.roots.library_roots, stage_path)?;
+        let (root, resolved) = find_containing_root(&self.roots.library_roots, stage_path)
+            .ok_or_else(|| ImportError::PathContainment {
+                path: stage_path.to_path_buf(),
+            })?;
         remove_file_if_exists(&resolved)?;
         if let Some(parent) = resolved.parent() {
             let _ = prune_empty_ancestors(&root, parent);
@@ -556,7 +519,10 @@ impl ImportRunner {
     }
 
     fn cleanup_source_if_move(&self, source_path: &Path) -> ImportResult<()> {
-        let (root, resolved) = Self::find_containing_root(&self.roots.download_roots, source_path)?;
+        let (root, resolved) = find_containing_root(&self.roots.download_roots, source_path)
+            .ok_or_else(|| ImportError::PathContainment {
+                path: source_path.to_path_buf(),
+            })?;
         remove_file_if_exists(&resolved)?;
         if let Some(parent) = resolved.parent() {
             let _ = prune_empty_ancestors(&root, parent);
@@ -838,7 +804,7 @@ impl ImportRunner {
 
             let expected_size = record.source_size_bytes;
             let expected_crc = record.source_crc32;
-            let mut machine = ImportMachine::from_journal(record)?;
+            let mut machine = ImportMachine::from_journal(record);
 
             let stage_path = PathBuf::from(&machine.stage_path);
             let dest_path = PathBuf::from(&machine.dest_path);
@@ -859,20 +825,25 @@ impl ImportRunner {
                 _ => false,
             };
 
-            let dest_verified_this_job = if dest_exists && !stage_blocks_dest_ownership {
+            let verified_dest_digest = if dest_exists && !stage_blocks_dest_ownership {
                 if let (Some(dest_p), Some(exp_sz), Some(exp_crc)) =
                     (dest_contained.clone(), expected_size, expected_crc)
                 {
                     match crc32_file_async(dest_p).await {
-                        Ok((actual_sz, actual_crc)) => actual_sz == exp_sz && actual_crc == exp_crc,
-                        Err(_) => false,
+                        Ok((actual_sz, actual_crc))
+                            if actual_sz == exp_sz && actual_crc == exp_crc =>
+                        {
+                            Some((actual_sz, actual_crc))
+                        }
+                        _ => None,
                     }
                 } else {
-                    false
+                    None
                 }
             } else {
-                false
+                None
             };
+            let dest_verified_this_job = verified_dest_digest.is_some();
 
             let committed_record = self
                 .store
@@ -947,7 +918,10 @@ impl ImportRunner {
                                 })?;
                         let probe =
                             probe_file_async(dest_resolved.clone(), self.probe_config).await?;
-                        let (size_bytes, crc32) = crc32_file_async(dest_resolved.clone()).await?;
+                        let (size_bytes, crc32) = match verified_dest_digest {
+                            Some(digest) => digest,
+                            None => crc32_file_async(dest_resolved.clone()).await?,
+                        };
                         let media_file = MediaFile {
                             id: machine.media_file_id.clone(),
                             path: dest_resolved.to_string_lossy().into_owned(),
@@ -982,9 +956,6 @@ impl ImportRunner {
                             .upsert_import_journal(&machine.to_journal())
                             .await?;
                     }
-                    ImportEffect::StageFile
-                    | ImportEffect::VerifyStagedFile
-                    | ImportEffect::CommitAtomic => {}
                 }
             }
 

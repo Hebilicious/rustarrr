@@ -135,19 +135,7 @@ pub fn ensure_contained_within(root: &Path, candidate: &Path) -> ImportResult<Pa
         });
     }
 
-    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
-        if meta.file_type().is_symlink() {
-            let target =
-                std::fs::canonicalize(candidate).map_err(|_| ImportError::PathContainment {
-                    path: candidate.to_path_buf(),
-                })?;
-            if !target.starts_with(&canonical_root) || target == canonical_root {
-                return Err(ImportError::PathContainment {
-                    path: candidate.to_path_buf(),
-                });
-            }
-            return Ok(target);
-        }
+    if std::fs::symlink_metadata(candidate).is_ok() {
         let canonical =
             std::fs::canonicalize(candidate).map_err(|_| ImportError::PathContainment {
                 path: candidate.to_path_buf(),
@@ -202,15 +190,21 @@ pub fn ensure_contained_within(root: &Path, candidate: &Path) -> ImportResult<Pa
     Ok(resolved)
 }
 
-pub fn ensure_contained_in_any_root(roots: &[PathBuf], candidate: &Path) -> ImportResult<PathBuf> {
+pub fn find_containing_root(roots: &[PathBuf], candidate: &Path) -> Option<(PathBuf, PathBuf)> {
     for root in roots {
         if let Ok(resolved) = ensure_contained_within(root, candidate) {
-            return Ok(resolved);
+            return Some((root.clone(), resolved));
         }
     }
-    Err(ImportError::PathContainment {
-        path: candidate.to_path_buf(),
-    })
+    None
+}
+
+pub fn ensure_contained_in_any_root(roots: &[PathBuf], candidate: &Path) -> ImportResult<PathBuf> {
+    find_containing_root(roots, candidate)
+        .map(|(_, resolved)| resolved)
+        .ok_or_else(|| ImportError::PathContainment {
+            path: candidate.to_path_buf(),
+        })
 }
 
 pub fn prune_empty_ancestors(stop_root: &Path, start_dir: &Path) -> ImportResult<Vec<PathBuf>> {

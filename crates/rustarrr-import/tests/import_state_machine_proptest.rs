@@ -66,11 +66,10 @@ impl PhysicalWorld {
         &mut self,
         machine: &mut ImportMachine,
         effects: &[ImportEffect],
-        corrupt_stage_on_write: bool,
         now: chrono::DateTime<Utc>,
     ) -> Result<(), String> {
         for effect in effects {
-            self.apply_one_effect(machine, effect, corrupt_stage_on_write)?;
+            self.apply_one_effect(machine, effect)?;
             if matches!(effect, ImportEffect::CleanupStageFile)
                 && matches!(
                     machine.state,
@@ -81,7 +80,7 @@ impl PhysicalWorld {
                     .transition(ImportEvent::CleanupComplete, now)
                     .map_err(|e| format!("CleanupComplete failed: {e}"))?;
                 for fin in &fin_effects {
-                    self.apply_one_effect(machine, fin, false)?;
+                    self.apply_one_effect(machine, fin)?;
                 }
             }
         }
@@ -92,31 +91,8 @@ impl PhysicalWorld {
         &mut self,
         machine: &ImportMachine,
         effect: &ImportEffect,
-        corrupt_stage_on_write: bool,
     ) -> Result<(), String> {
         match effect {
-            ImportEffect::StageFile => {
-                if !self.source_exists {
-                    return Err("StageFile emitted when source does not exist".to_owned());
-                }
-                if self.stage == StageState::ForeignFile {
-                    return Err("StageFile entered with foreign pre-existing stage".to_owned());
-                }
-                self.stage = if corrupt_stage_on_write {
-                    StageState::OwnedCorrupt
-                } else {
-                    StageState::OwnedMatching
-                };
-            }
-            ImportEffect::VerifyStagedFile => {}
-            ImportEffect::CommitAtomic => {
-                if self.stage != StageState::OwnedMatching {
-                    return Err(
-                        "CommitAtomic emitted without verified matching owned stage file"
-                            .to_owned(),
-                    );
-                }
-            }
             ImportEffect::ResumeDbCommitAndCleanup => {
                 if self.dest != DestState::VerifiedThisJob {
                     return Err(
@@ -316,11 +292,9 @@ proptest! {
                 ScenarioStep::BeginStaging {
                     crash_before_acquire,
                 } => {
-                    if matches!(machine.state, ImportState::Planned)
-                        && world.stage == StageState::ForeignFile
+                    if !matches!(machine.state, ImportState::Planned)
+                        || world.stage != StageState::ForeignFile
                     {
-                        prop_assert_eq!(world.stage, StageState::ForeignFile);
-                    } else {
                         let expect_ok = matches!(machine.state, ImportState::Planned);
                         let res = machine.transition(
                             ImportEvent::BeginStaging {
@@ -331,14 +305,12 @@ proptest! {
                         );
                         prop_assert_eq!(res.is_ok(), expect_ok);
                         if let Ok(effects) = res {
-                            let limit = if crash_before_acquire {
-                                1
-                            } else {
-                                effects.len()
-                            };
                             world
-                                .apply_effects(&mut machine, &effects[..limit], false, now)
+                                .apply_effects(&mut machine, &effects, now)
                                 .map_err(TestCaseError::fail)?;
+                            if !crash_before_acquire {
+                                world.stage = StageState::OwnedMatching;
+                            }
                         }
                     }
                 }
@@ -355,7 +327,7 @@ proptest! {
                     prop_assert_eq!(res.is_ok(), expect_ok);
                     if let Ok(effects) = res {
                         world
-                            .apply_effects(&mut machine, &effects, corrupt_stage, now)
+                            .apply_effects(&mut machine, &effects, now)
                             .map_err(TestCaseError::fail)?;
                     }
                 }
@@ -389,12 +361,11 @@ proptest! {
                     prop_assert_eq!(res.is_ok(), expect_ok);
                     if let Ok(effects) = res {
                         if corrupted {
-                            prop_assert!(!effects.contains(&ImportEffect::CommitAtomic));
                             let is_aborting = matches!(machine.state, ImportState::Aborting { .. });
                             prop_assert!(is_aborting);
                         }
                         world
-                            .apply_effects(&mut machine, &effects, false, now)
+                            .apply_effects(&mut machine, &effects, now)
                             .map_err(TestCaseError::fail)?;
                         if corrupted {
                             let is_failed = matches!(machine.state, ImportState::Failed { .. });
@@ -417,7 +388,7 @@ proptest! {
                                 .transition(ImportEvent::Committed, now)
                                 .expect("Committed from Committing");
                             world
-                                .apply_effects(&mut machine, &effects, false, now)
+                                .apply_effects(&mut machine, &effects, now)
                                 .map_err(TestCaseError::fail)?;
                         } else {
                             let fail_effects = machine
@@ -430,7 +401,7 @@ proptest! {
                                 )
                                 .expect("StepFailed from Committing");
                             world
-                                .apply_effects(&mut machine, &fail_effects, false, now)
+                                .apply_effects(&mut machine, &fail_effects, now)
                                 .map_err(TestCaseError::fail)?;
                         }
                     } else {
@@ -449,7 +420,7 @@ proptest! {
                         prop_assert!(!effects.contains(&ImportEffect::ResumeDbCommitAndCleanup));
                     }
                     world
-                        .apply_effects(&mut machine, &effects, false, now)
+                        .apply_effects(&mut machine, &effects, now)
                         .map_err(TestCaseError::fail)?;
                     prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
@@ -458,15 +429,14 @@ proptest! {
                     effects_before_crash,
                     crash_before_final_persist,
                 } => {
-                    machine = ImportMachine::from_journal(world.durable_journal.clone())
-                        .expect("reload durable journal before crash");
+                    machine = ImportMachine::from_journal(world.durable_journal.clone());
                     let obs = world.observation();
                     let effects = machine
                         .transition(ImportEvent::Recover(obs), now)
                         .expect("Recover is valid in all states");
                     for effect in effects.iter().take(effects_before_crash) {
                         world
-                            .apply_one_effect(&machine, effect, false)
+                            .apply_one_effect(&machine, effect)
                             .map_err(TestCaseError::fail)?;
                         if matches!(effect, ImportEffect::CleanupStageFile)
                             && !crash_before_final_persist
@@ -480,26 +450,25 @@ proptest! {
                                 .expect("CleanupComplete");
                             for fin in &fin_effects {
                                 world
-                                    .apply_one_effect(&machine, fin, false)
+                                    .apply_one_effect(&machine, fin)
                                     .map_err(TestCaseError::fail)?;
                             }
                         }
                     }
-                    machine = ImportMachine::from_journal(world.durable_journal.clone())
-                        .expect("reload durable journal after mid-recovery crash");
+                    machine = ImportMachine::from_journal(world.durable_journal.clone());
                     let obs2 = world.observation();
                     let effects2 = machine
                         .transition(ImportEvent::Recover(obs2), now)
                         .expect("second recovery valid");
                     world
-                        .apply_effects(&mut machine, &effects2, false, now)
+                        .apply_effects(&mut machine, &effects2, now)
                         .map_err(TestCaseError::fail)?;
                     if effects2.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
                         let fin = machine
                             .transition(ImportEvent::Committed, now)
                             .expect("commit after resume");
                         world
-                            .apply_effects(&mut machine, &fin, false, now)
+                            .apply_effects(&mut machine, &fin, now)
                             .map_err(TestCaseError::fail)?;
                     }
                     prop_assert!(!world.has_owned_stage());
@@ -520,14 +489,14 @@ proptest! {
                         prop_assert!(effects.contains(&ImportEffect::ResumeDbCommitAndCleanup));
                     }
                     world
-                        .apply_effects(&mut machine, &effects, false, now)
+                        .apply_effects(&mut machine, &effects, now)
                         .map_err(TestCaseError::fail)?;
                     if effects.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
                         let fin = machine
                             .transition(ImportEvent::Committed, now)
                             .expect("commit after resume");
                         world
-                            .apply_effects(&mut machine, &fin, false, now)
+                            .apply_effects(&mut machine, &fin, now)
                             .map_err(TestCaseError::fail)?;
                     }
                     prop_assert!(!world.has_owned_stage());
@@ -554,7 +523,7 @@ proptest! {
                         prop_assert!(is_committed);
                     }
                     world
-                        .apply_effects(&mut machine, &effects, false, now)
+                        .apply_effects(&mut machine, &effects, now)
                         .map_err(TestCaseError::fail)?;
                     prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
@@ -577,7 +546,7 @@ proptest! {
                     prop_assert_eq!(res.is_ok(), expect_ok);
                     if let Ok(effects) = res {
                         world
-                            .apply_effects(&mut machine, &effects, false, now)
+                            .apply_effects(&mut machine, &effects, now)
                             .map_err(TestCaseError::fail)?;
                     }
                 }
@@ -587,14 +556,14 @@ proptest! {
                         .transition(ImportEvent::Recover(obs), now)
                         .expect("Recover is valid in all states");
                     world
-                        .apply_effects(&mut machine, &effects, false, now)
+                        .apply_effects(&mut machine, &effects, now)
                         .map_err(TestCaseError::fail)?;
                     if effects.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
                         let fin = machine
                             .transition(ImportEvent::Committed, now)
                             .expect("commit after resume");
                         world
-                            .apply_effects(&mut machine, &fin, false, now)
+                            .apply_effects(&mut machine, &fin, now)
                             .map_err(TestCaseError::fail)?;
                     }
                     prop_assert!(!world.has_owned_stage());
@@ -634,8 +603,7 @@ proptest! {
 
             world.check_invariants().map_err(TestCaseError::fail)?;
 
-            let roundtripped =
-                ImportMachine::from_journal(machine.to_journal()).expect("journal roundtrip");
+            let roundtripped = ImportMachine::from_journal(machine.to_journal());
             prop_assert_eq!(
                 roundtripped.state.journal_state(),
                 machine.state.journal_state()

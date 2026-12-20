@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::error::{ImportError, ImportResult};
 use crate::importer::{ImportRoots, crc32_file, files_share_inode};
 use crate::jellyfin::{JellyfinClient, JellyfinUpdateType};
-use crate::naming::{ensure_contained_within, prune_empty_ancestors};
+use crate::naming::{find_containing_root, prune_empty_ancestors};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,56 +40,6 @@ pub struct DeleteReport {
     pub failures: Vec<DeleteFailure>,
 }
 
-#[derive(Default, Clone)]
-pub struct DownloadClientRegistry {
-    by_protocol: HashMap<DownloadProtocol, Arc<dyn DownloadClient>>,
-}
-
-impl DownloadClientRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register(
-        &mut self,
-        protocol: DownloadProtocol,
-        client: Arc<dyn DownloadClient>,
-    ) -> &mut Self {
-        self.by_protocol.insert(protocol, client);
-        self
-    }
-
-    pub fn get(&self, protocol: DownloadProtocol) -> Option<&Arc<dyn DownloadClient>> {
-        self.by_protocol.get(&protocol)
-    }
-}
-
-#[derive(Clone)]
-pub enum MediaServerHandle {
-    Jellyfin(Arc<JellyfinClient>),
-    Generic(Arc<dyn MediaServer>),
-}
-
-impl MediaServerHandle {
-    async fn delete_item(&self, item_id: &str) -> Result<(), ExtensionError> {
-        match self {
-            Self::Jellyfin(client) => client.delete_item(item_id).await,
-            Self::Generic(server) => server.delete_item(item_id).await,
-        }
-    }
-
-    async fn notify_deleted_path(&self, path: &str) -> Result<(), ExtensionError> {
-        match self {
-            Self::Jellyfin(client) => {
-                client
-                    .notify_path_updated(path, JellyfinUpdateType::Deleted)
-                    .await
-            }
-            Self::Generic(server) => server.rescan_path(path).await,
-        }
-    }
-}
-
 enum OrphanDestStatus {
     MatchesThisJob,
     AbsentOrOtherFile,
@@ -106,16 +56,16 @@ fn is_stage_file(path: &Path) -> bool {
 pub struct LibraryDeleter {
     store: Store,
     roots: ImportRoots,
-    downloads: DownloadClientRegistry,
-    media_server: Option<MediaServerHandle>,
+    downloads: HashMap<DownloadProtocol, Arc<dyn DownloadClient>>,
+    media_server: Option<Arc<JellyfinClient>>,
 }
 
 impl LibraryDeleter {
     pub fn new(
         store: Store,
         roots: ImportRoots,
-        downloads: DownloadClientRegistry,
-        media_server: Option<MediaServerHandle>,
+        downloads: HashMap<DownloadProtocol, Arc<dyn DownloadClient>>,
+        media_server: Option<Arc<JellyfinClient>>,
     ) -> Self {
         Self {
             store,
@@ -133,15 +83,6 @@ impl LibraryDeleter {
         }
     }
 
-    fn find_containing_root(roots: &[PathBuf], candidate: &Path) -> Option<(PathBuf, PathBuf)> {
-        for root in roots {
-            if let Ok(resolved) = ensure_contained_within(root, candidate) {
-                return Some((root.clone(), resolved));
-            }
-        }
-        None
-    }
-
     fn check_journal_dest_orphan(
         &self,
         stage_path: &str,
@@ -150,7 +91,7 @@ impl LibraryDeleter {
         expected_crc: Option<u32>,
     ) -> OrphanDestStatus {
         let Some((_, resolved)) =
-            Self::find_containing_root(&self.roots.library_roots, Path::new(dest_path))
+            find_containing_root(&self.roots.library_roots, Path::new(dest_path))
         else {
             return OrphanDestStatus::EscapesRoots;
         };
@@ -166,7 +107,7 @@ impl LibraryDeleter {
             }
         }
         if let Some((_, stage_resolved)) =
-            Self::find_containing_root(&self.roots.library_roots, Path::new(stage_path))
+            find_containing_root(&self.roots.library_roots, Path::new(stage_path))
             && std::fs::symlink_metadata(&stage_resolved).is_ok()
             && !files_share_inode(&stage_resolved, &resolved)
         {
@@ -287,7 +228,7 @@ impl LibraryDeleter {
                 match self.store.get_download_checkpoint(dl_id).await {
                     Ok(Some(checkpoint)) => {
                         let cancel_id = checkpoint.external_id.as_deref().unwrap_or(dl_id.as_str());
-                        match self.downloads.get(checkpoint.item.protocol) {
+                        match self.downloads.get(&checkpoint.item.protocol) {
                             Some(client) => match client.cancel(cancel_id, true).await {
                                 Ok(()) | Err(ExtensionError::NotFound { .. }) => {
                                     report.cancelled_downloads.push(dl_id.clone());
@@ -342,10 +283,10 @@ impl LibraryDeleter {
                     });
                     continue;
                 }
-                let contained_library = Self::find_containing_root(&self.roots.library_roots, path);
+                let contained_library = find_containing_root(&self.roots.library_roots, path);
                 let contained_any = contained_library
                     .clone()
-                    .or_else(|| Self::find_containing_root(&all_roots, path));
+                    .or_else(|| find_containing_root(&all_roots, path));
 
                 let Some((root, resolved)) = contained_any else {
                     report.failures.push(DeleteFailure {
@@ -420,7 +361,10 @@ impl LibraryDeleter {
                 }
 
                 for deleted_path in &library_deleted_paths {
-                    match server.notify_deleted_path(deleted_path).await {
+                    match server
+                        .notify_path_updated(deleted_path, JellyfinUpdateType::Deleted)
+                        .await
+                    {
                         Ok(()) => {
                             report.notified_jellyfin_paths.push(deleted_path.clone());
                         }

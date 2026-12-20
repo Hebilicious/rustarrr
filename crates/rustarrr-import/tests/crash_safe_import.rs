@@ -818,7 +818,7 @@ async fn replacement_import_interrupted_before_rename_preserves_new_source_and_o
         let deleter = rustarrr_import::LibraryDeleter::new(
             store.clone(),
             ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]),
-            rustarrr_import::DownloadClientRegistry::new(),
+            std::collections::HashMap::new(),
             None,
         );
         let del_report = deleter
@@ -998,76 +998,4 @@ async fn concurrent_imports_to_same_destination_do_not_clobber_or_lose_source() 
 
     assert!(!stage_path_for(&dest_path, "job-race-a").unwrap().exists());
     assert!(!stage_path_for(&dest_path, "job-race-b").unwrap().exists());
-}
-
-#[tokio::test]
-async fn crash_after_db_commit_before_source_cleanup_finalizes_idempotently() {
-    let dir = tempdir().expect("tempdir");
-    let lib_root = dir.path().join("library");
-    let dl_root = dir.path().join("downloads");
-    let sub_dl = dl_root.join("post-commit-dir");
-    std::fs::create_dir_all(&lib_root).expect("create lib");
-    std::fs::create_dir_all(&sub_dl).expect("create dl");
-
-    let mkv_bytes = build_synthetic_mkv(
-        "V_MPEGH/ISO/HEVC",
-        1920,
-        1080,
-        60_000.0,
-        SyntheticHdr::Sdr,
-        0,
-    );
-    let source_path = sub_dl.join("post_commit.mkv");
-    std::fs::write(&source_path, &mkv_bytes).expect("write source");
-
-    let store = Store::connect_memory().await.expect("connect store");
-    let target = seed_movie_target(&store, "movie-post-commit", None).await;
-    let roots = ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]);
-
-    let crashing_runner =
-        ImportRunner::new(store.clone(), roots.clone()).with_fault_hook(Arc::new(FixedFault {
-            target: FaultPoint::AfterDbCommitBeforeSourceCleanup,
-            action: FaultAction::Crash,
-        }));
-
-    let err = crashing_runner
-        .import_file(ImportRequest {
-            job_id: "job-post-commit".to_owned(),
-            target,
-            download_id: None,
-            media_file_id: "mf-post-commit".to_owned(),
-            source_path: source_path.clone(),
-            library_root: lib_root.clone(),
-            naming: MediaNaming::Movie {
-                title: "Post Commit".to_owned(),
-                year: Some(2024),
-            },
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            required_subtitle_languages: vec![],
-        })
-        .await
-        .expect_err("crash before source cleanup");
-    assert!(matches!(err, ImportError::FaultInjected { .. }));
-
-    assert!(source_path.exists());
-    assert!(
-        store
-            .get_media_file("mf-post-commit")
-            .await
-            .expect("get mf")
-            .is_some()
-    );
-
-    let recovery_runner = ImportRunner::new(store.clone(), roots);
-    let recovered = recovery_runner
-        .recover_pending_imports()
-        .await
-        .expect("recover post commit");
-    assert_eq!(recovered.len(), 1);
-    assert_eq!(recovered[0].action, RecoveryAction::FinalizedCleanup);
-    assert_eq!(recovered[0].final_state, ImportJournalState::Committed);
-    assert!(!source_path.exists());
-    assert!(!sub_dl.exists());
-    assert!(dl_root.exists());
 }

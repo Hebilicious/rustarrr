@@ -5,11 +5,8 @@ use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, StatusCode};
 use rustarrr_domain::{ExtensionError, MediaServer};
-use rustarrr_store::Store;
 use serde::{Deserialize, Serialize};
 use url::Url;
-
-use crate::error::ImportResult;
 
 const MAX_SAME_ORIGIN_REDIRECTS: usize = 3;
 
@@ -45,7 +42,6 @@ pub struct JellyfinConfig {
     pub base_url: String,
     pub api_key: SecretString,
     pub timeout: Duration,
-    pub path_prefix_map: Option<(String, String)>,
 }
 
 impl JellyfinConfig {
@@ -55,27 +51,7 @@ impl JellyfinConfig {
             base_url: base_url.into(),
             api_key: SecretString::new(api_key),
             timeout: Duration::from_secs(15),
-            path_prefix_map: None,
         }
-    }
-
-    pub fn with_id(mut self, id: impl Into<String>) -> Self {
-        self.id = id.into();
-        self
-    }
-
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
-    pub fn with_path_prefix_map(
-        mut self,
-        local_prefix: impl Into<String>,
-        remote_prefix: impl Into<String>,
-    ) -> Self {
-        self.path_prefix_map = Some((local_prefix.into(), remote_prefix.into()));
-        self
     }
 }
 
@@ -84,7 +60,6 @@ pub struct JellyfinClient {
     id: String,
     base_url: Url,
     api_key: SecretString,
-    path_prefix_map: Option<(String, String)>,
     http: Client,
 }
 
@@ -94,7 +69,6 @@ impl fmt::Debug for JellyfinClient {
             .field("id", &self.id)
             .field("base_url", &self.base_url.as_str())
             .field("api_key", &self.api_key)
-            .field("path_prefix_map", &self.path_prefix_map)
             .finish()
     }
 }
@@ -242,18 +216,8 @@ impl JellyfinClient {
             id: config.id,
             base_url,
             api_key: config.api_key,
-            path_prefix_map: config.path_prefix_map,
             http,
         })
-    }
-
-    fn map_path(&self, local_path: &str) -> String {
-        if let Some((local_prefix, remote_prefix)) = &self.path_prefix_map
-            && let Some(rest) = local_path.strip_prefix(local_prefix)
-        {
-            return format!("{remote_prefix}{rest}");
-        }
-        local_path.to_owned()
     }
 
     fn endpoint(&self, relative: &str) -> Result<Url, ExtensionError> {
@@ -319,13 +283,9 @@ impl JellyfinClient {
         path: &str,
         update_type: JellyfinUpdateType,
     ) -> Result<(), ExtensionError> {
-        let mapped = self.map_path(path);
         let url = self.endpoint("Library/Media/Updated")?;
         let body = MediaUpdateRequest {
-            updates: vec![MediaUpdateEntry {
-                path: &mapped,
-                update_type,
-            }],
+            updates: vec![MediaUpdateEntry { path, update_type }],
         };
         let resp = self
             .http
@@ -343,16 +303,11 @@ impl JellyfinClient {
     }
 
     pub async fn find_item_by_path(&self, path: &str) -> Result<Option<String>, ExtensionError> {
-        let mapped = self.map_path(path);
         let url = self.endpoint("Items")?;
         let resp = self
             .http
             .get(url)
-            .query(&[
-                ("Recursive", "true"),
-                ("Fields", "Path"),
-                ("Path", mapped.as_str()),
-            ])
+            .query(&[("Recursive", "true"), ("Fields", "Path"), ("Path", path)])
             .send()
             .await
             .map_err(|err| self.sanitize_error(err))?;
@@ -368,24 +323,9 @@ impl JellyfinClient {
         let found = payload
             .items
             .into_iter()
-            .find(|item| item.path.as_deref() == Some(mapped.as_str()))
+            .find(|item| item.path.as_deref() == Some(path))
             .map(|item| item.id);
         Ok(found)
-    }
-
-    pub async fn sync_media_file_item_id(
-        &self,
-        store: &Store,
-        media_file_id: &str,
-        path: &str,
-    ) -> ImportResult<Option<String>> {
-        let item_id = self.find_item_by_path(path).await?;
-        if let Some(ref id) = item_id {
-            store
-                .update_media_file_jellyfin_id(media_file_id, Some(id))
-                .await?;
-        }
-        Ok(item_id)
     }
 }
 

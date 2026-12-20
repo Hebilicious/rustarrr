@@ -131,9 +131,6 @@ pub enum ImportEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportEffect {
     PersistJournal,
-    StageFile,
-    VerifyStagedFile,
-    CommitAtomic,
     ResumeDbCommitAndCleanup,
     CleanupStageFile,
     CleanupSourceIfMove,
@@ -192,7 +189,7 @@ impl ImportMachine {
         }
     }
 
-    pub fn from_journal(record: ImportJournalRecord) -> Result<Self, TransitionError> {
+    pub fn from_journal(record: ImportJournalRecord) -> Self {
         let state = match record.state {
             ImportJournalState::Planned => ImportState::Planned,
             ImportJournalState::Staging => ImportState::Staging {
@@ -229,7 +226,7 @@ impl ImportMachine {
                     .unwrap_or_else(|| "rolled back after interruption".to_owned()),
             },
         };
-        Ok(Self {
+        Self {
             job_id: record.id,
             target: record.target,
             download_id: record.download_id,
@@ -242,7 +239,7 @@ impl ImportMachine {
             state,
             created_at: record.created_at,
             updated_at: record.updated_at,
-        })
+        }
     }
 
     pub fn to_journal(&self) -> ImportJournalRecord {
@@ -316,7 +313,7 @@ impl ImportMachine {
                     source_crc32,
                 };
                 self.updated_at = now;
-                Ok(vec![ImportEffect::PersistJournal, ImportEffect::StageFile])
+                Ok(vec![ImportEffect::PersistJournal])
             }
             (
                 ImportState::Staging {
@@ -330,10 +327,7 @@ impl ImportMachine {
                     source_crc32: *source_crc32,
                 };
                 self.updated_at = now;
-                Ok(vec![
-                    ImportEffect::PersistJournal,
-                    ImportEffect::VerifyStagedFile,
-                ])
+                Ok(vec![ImportEffect::PersistJournal])
             }
             (
                 ImportState::Verifying {
@@ -354,10 +348,7 @@ impl ImportMachine {
                         source_crc32: expected_crc,
                         staged_crc32,
                     };
-                    Ok(vec![
-                        ImportEffect::PersistJournal,
-                        ImportEffect::CommitAtomic,
-                    ])
+                    Ok(vec![ImportEffect::PersistJournal])
                 } else {
                     self.state = ImportState::Aborting {
                         reason: format!(

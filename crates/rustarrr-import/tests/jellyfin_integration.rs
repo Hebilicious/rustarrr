@@ -9,9 +9,7 @@ use axum::response::Redirect;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use rustarrr_domain::{
-    ExtensionError, ExternalIds, MediaFile, MediaKind, MediaProbeSummary, MediaServer, Title,
-};
+use rustarrr_domain::{ExtensionError, ExternalIds, MediaKind, MediaServer, Title};
 use rustarrr_import::{
     FaultAction, FaultHook, FaultPoint, ImportError, ImportMode, ImportRequest, ImportRoots,
     ImportRunner, JellyfinClient, JellyfinConfig, JellyfinUpdateType, MediaNaming, RecoveryAction,
@@ -162,75 +160,19 @@ async fn jellyfin_targeted_rescan_item_sync_delete_redaction_and_redirect_guard(
     assert!(!debug_client.contains(secret_token));
     assert!(debug_client.contains("[REDACTED]"));
 
-    client.rescan_path(movie_path).await.expect("rescan path");
     client
         .notify_path_updated(movie_path, JellyfinUpdateType::Modified)
         .await
         .expect("notify modified");
-
-    {
-        let guard = state.lock().unwrap();
-        assert_eq!(guard.full_scan_hits, 0);
-        assert_eq!(
-            guard.media_updates,
-            vec![
-                (movie_path.to_owned(), "Created".to_owned()),
-                (movie_path.to_owned(), "Modified".to_owned()),
-            ]
-        );
-    }
-
-    let store = Store::connect_memory().await.expect("store");
-    store
-        .upsert_title(&Title {
-            id: "title-dune".to_owned(),
-            kind: MediaKind::Movie,
-            name: "Dune".to_owned(),
-            sort_name: "dune".to_owned(),
-            year: Some(2024),
-            aliases: vec![],
-            external_ids: ExternalIds::default(),
-            monitored: true,
-            profile_id: None,
-            root_path: None,
-            aired_episode_count: None,
-            added_at: Utc::now(),
-        })
-        .await
-        .expect("upsert title");
-    store
-        .import_media_file_atomic(
-            &MediaTarget::Title {
-                id: "title-dune".to_owned(),
-            },
-            None,
-            &MediaFile {
-                id: "mf-dune".to_owned(),
-                path: movie_path.to_owned(),
-                size_bytes: 1024,
-                crc32: Some(0x1234_5678),
-                jellyfin_item_id: None,
-                probe: MediaProbeSummary::default(),
-                imported_at: Utc::now(),
-            },
-            &[],
-        )
-        .await
-        .expect("import media file");
-
-    let synced_id = client
-        .sync_media_file_item_id(&store, "mf-dune", movie_path)
-        .await
-        .expect("sync item id");
-    assert_eq!(synced_id.as_deref(), Some("jf-item-42"));
-
-    let persisted = store
-        .get_media_file("mf-dune")
-        .await
-        .expect("get mf")
-        .expect("mf exists");
-    assert_eq!(persisted.jellyfin_item_id.as_deref(), Some("jf-item-42"));
-
+    assert_eq!(state.lock().unwrap().full_scan_hits, 0);
+    assert_eq!(
+        state.lock().unwrap().media_updates,
+        vec![(movie_path.to_owned(), "Modified".to_owned())]
+    );
+    assert_eq!(
+        client.lookup_by_path(movie_path).await.expect("lookup"),
+        Some("jf-item-42".to_owned())
+    );
     client
         .delete_item("jf-item-42")
         .await
@@ -462,7 +404,7 @@ async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() 
             },
             download_id: None,
             media_file_id: "mf-jf-recover".to_owned(),
-            source_path: recover_src,
+            source_path: recover_src.clone(),
             library_root: dir.path().join("library"),
             naming: recover_naming,
             mode: ImportMode::MoveAndRemove,
@@ -472,6 +414,7 @@ async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() 
         .await
         .expect_err("crash after db commit");
     assert!(matches!(crash_err, ImportError::FaultInjected { .. }));
+    assert!(recover_src.exists());
     assert_eq!(
         store
             .get_media_file("mf-jf-recover")
@@ -489,6 +432,7 @@ async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() 
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].action, RecoveryAction::FinalizedCleanup);
     assert_eq!(recovered[0].jellyfin_sync_warning, None);
+    assert!(!recover_src.exists());
     assert_eq!(
         store
             .get_media_file("mf-jf-recover")

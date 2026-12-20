@@ -1,8 +1,6 @@
 mod support;
 
-use std::io::Cursor;
-
-use rustarrr_import::{ProbeConfig, probe_file, probe_reader};
+use rustarrr_import::{ProbeConfig, probe_file};
 use support::{SyntheticHdr, build_synthetic_mkv, build_synthetic_mp4};
 use tempfile::tempdir;
 
@@ -39,9 +37,6 @@ fn probes_mkv_hevc_dolby_vision_audio_and_subtitles_in_process() {
         probed.summary.audio_streams[0].language.as_deref(),
         Some("eng")
     );
-    assert!(probed.audio_tracks[0].default);
-    assert!(!probed.audio_tracks[0].commentary);
-
     assert_eq!(probed.summary.audio_streams[1].codec, "flac");
     assert_eq!(probed.summary.audio_streams[1].channels, Some(2));
     assert_eq!(
@@ -57,8 +52,6 @@ fn probes_mkv_hevc_dolby_vision_audio_and_subtitles_in_process() {
     );
     assert!(probed.summary.subtitle_streams[0].default);
     assert!(!probed.summary.subtitle_streams[0].forced);
-    assert!(!probed.subtitle_tracks[0].commentary);
-
     assert_eq!(probed.summary.subtitle_streams[1].codec, "ass");
     assert_eq!(
         probed.summary.subtitle_streams[1].language.as_deref(),
@@ -66,47 +59,59 @@ fn probes_mkv_hevc_dolby_vision_audio_and_subtitles_in_process() {
     );
     assert!(probed.summary.subtitle_streams[1].forced);
     assert!(!probed.summary.subtitle_streams[1].default);
-
     assert_eq!(
         probed.summary.subtitle_streams[2].title.as_deref(),
         Some("Director's Commentary")
     );
-    assert!(probed.subtitle_tracks[2].commentary);
 }
 
 #[test]
 fn probes_mkv_hdr10_and_hlg() {
-    let hdr10_bytes = build_synthetic_mkv(
-        "V_MPEGH/ISO/HEVC",
-        3840,
-        2160,
-        120_000.0,
-        SyntheticHdr::Hdr10,
-        0,
-    );
-    let hdr10 = probe_reader(Cursor::new(hdr10_bytes), "mkv", &ProbeConfig::default())
-        .expect("probe hdr10 mkv");
+    let dir = tempdir().expect("create tempdir");
+    let hdr10_path = dir.path().join("hdr10.mkv");
+    std::fs::write(
+        &hdr10_path,
+        build_synthetic_mkv(
+            "V_MPEGH/ISO/HEVC",
+            3840,
+            2160,
+            120_000.0,
+            SyntheticHdr::Hdr10,
+            0,
+        ),
+    )
+    .expect("write hdr10");
+    let hdr10 = probe_file(&hdr10_path, &ProbeConfig::default()).expect("probe hdr10 mkv");
     assert_eq!(hdr10.summary.hdr_format.as_deref(), Some("HDR10"));
     assert_eq!(hdr10.dolby_vision_profile, None);
 
-    let hlg_bytes = build_synthetic_mkv(
-        "V_MPEGH/ISO/HEVC",
-        1920,
-        1080,
-        60_000.0,
-        SyntheticHdr::Hlg,
-        0,
-    );
-    let hlg = probe_reader(Cursor::new(hlg_bytes), "mkv", &ProbeConfig::default())
-        .expect("probe hlg mkv");
+    let hlg_path = dir.path().join("hlg.mkv");
+    std::fs::write(
+        &hlg_path,
+        build_synthetic_mkv(
+            "V_MPEGH/ISO/HEVC",
+            1920,
+            1080,
+            60_000.0,
+            SyntheticHdr::Hlg,
+            0,
+        ),
+    )
+    .expect("write hlg");
+    let hlg = probe_file(&hlg_path, &ProbeConfig::default()).expect("probe hlg mkv");
     assert_eq!(hlg.summary.hdr_format.as_deref(), Some("HLG"));
 }
 
 #[test]
 fn probes_mp4_h264_and_hevc_dolby_vision_tracks() {
-    let h264_bytes = build_synthetic_mp4(b"avc1", 1920, 1080, 120, false);
-    let h264 = probe_reader(Cursor::new(h264_bytes), "mp4", &ProbeConfig::default())
-        .expect("probe h264 mp4");
+    let dir = tempdir().expect("create tempdir");
+    let h264_path = dir.path().join("h264.mp4");
+    std::fs::write(
+        &h264_path,
+        build_synthetic_mp4(b"avc1", 1920, 1080, 120, false),
+    )
+    .expect("write h264");
+    let h264 = probe_file(&h264_path, &ProbeConfig::default()).expect("probe h264 mp4");
     assert_eq!(h264.summary.container.as_deref(), Some("mp4"));
     assert_eq!(h264.summary.video_codec.as_deref(), Some("h264"));
     assert_eq!(h264.summary.width, Some(1920));
@@ -126,9 +131,13 @@ fn probes_mp4_h264_and_hevc_dolby_vision_tracks() {
         Some("tha")
     );
 
-    let dv_bytes = build_synthetic_mp4(b"hvc1", 3840, 2160, 240, true);
-    let dv =
-        probe_reader(Cursor::new(dv_bytes), "mp4", &ProbeConfig::default()).expect("probe dv mp4");
+    let dv_path = dir.path().join("dv.mp4");
+    std::fs::write(
+        &dv_path,
+        build_synthetic_mp4(b"hvc1", 3840, 2160, 240, true),
+    )
+    .expect("write dv mp4");
+    let dv = probe_file(&dv_path, &ProbeConfig::default()).expect("probe dv mp4");
     assert_eq!(dv.summary.container.as_deref(), Some("mp4"));
     assert_eq!(dv.summary.video_codec.as_deref(), Some("hevc"));
     assert_eq!(dv.summary.width, Some(3840));
@@ -139,6 +148,8 @@ fn probes_mp4_h264_and_hevc_dolby_vision_tracks() {
 
 #[test]
 fn enforces_bounded_byte_and_io_budget_without_reading_full_file() {
+    let dir = tempdir().expect("create tempdir");
+    let padded_path = dir.path().join("padded.mkv");
     let padded_mkv = build_synthetic_mkv(
         "V_MPEGH/ISO/HEVC",
         1920,
@@ -148,12 +159,14 @@ fn enforces_bounded_byte_and_io_budget_without_reading_full_file() {
         256 * 1024,
     );
     assert!(padded_mkv.len() > 256 * 1024);
+    std::fs::write(&padded_path, &padded_mkv).expect("write padded");
 
-    let tight_budget = ProbeConfig::new()
-        .with_read_budget_bytes(2048)
-        .with_io_limit(16);
-    let probed = probe_reader(Cursor::new(&padded_mkv), "mkv", &tight_budget)
-        .expect("bounded probe succeeds cleanly");
+    let tight_budget = ProbeConfig {
+        read_budget_bytes: 2048,
+        io_limit: 16,
+        ..ProbeConfig::default()
+    };
+    let probed = probe_file(&padded_path, &tight_budget).expect("bounded probe succeeds cleanly");
     assert!(probed.bytes_read <= 2048);
     assert!(probed.seeks <= 16);
     assert!(probed.budget_exhausted);
