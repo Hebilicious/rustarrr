@@ -355,6 +355,17 @@ impl Store {
         .into_record()
     }
 
+    pub async fn get_profile(&self, id: &str) -> StoreResult<Option<ProfileRecord>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('profile', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<ProfileRow> = response.take(0)?;
+        row.map(ProfileRow::into_record).transpose()
+    }
+
     pub async fn upsert_rule_pack(&self, pack: &RulePackRecord) -> StoreResult<RulePackRecord> {
         let mut response = self
             .db
@@ -383,6 +394,17 @@ impl Store {
                 id: pack.id.clone(),
             })?
             .into_record())
+    }
+
+    pub async fn get_rule_pack(&self, id: &str) -> StoreResult<Option<RulePackRecord>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('rule_pack', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<RulePackRow> = response.take(0)?;
+        Ok(row.map(RulePackRow::into_record))
     }
 
     pub async fn record_release_evaluation(
