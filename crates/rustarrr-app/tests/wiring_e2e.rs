@@ -1,0 +1,811 @@
+mod support;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use acid_cat_core::{Outcome, Session, SubscribeOptions};
+use axum::extract::{Path as AxumPath, Query};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use rustarrr_app::schema::{
+    DownloadGrabInput, DownloadListInput, DownloadProtocol, DownloadReleasesInput,
+    IndexerSearchInput, LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind,
+    PolicyKind, PolicySetInput, ProfileSetInput, SubtitleGetInput, TitleFindInput,
+};
+use rustarrr_app::surfaces::TARGET_API;
+use rustarrr_app::{AppContext, build_app};
+use rustarrr_domain::{
+    DownloadClient, DownloadProtocol as DomainProtocol, ExternalIds, IndexerRelease,
+    MediaKind as DomainMediaKind, MetadataMatch, PolicyDecision,
+};
+use rustarrr_download::{
+    DownloadOrchestrator, QBittorrentClient, QBittorrentConfig, RealDebridClient, RealDebridConfig,
+};
+use rustarrr_import::{ImportRoots, JellyfinClient, JellyfinConfig};
+use rustarrr_meta::{MetadataRouter, MetadataRouterConfig, SurrealMetadataCache};
+use rustarrr_store::{IndexerRecord, MediaTarget, Store};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use support::{MockIndexer, MockMetadataSource, MockSubtitleProvider, build_test_mkv};
+
+const HANG_GUARD: Duration = Duration::from_secs(15);
+
+#[tokio::test]
+async fn surrealkv_restart_persists_state_and_replays_missed_define_event_library_ready() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_path = tmp.path().join("surrealkv");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    let cache_dir = tmp.path().join("sub-cache");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    let src_mkv = dl_root.join("restart-film.mkv");
+    std::fs::write(&src_mkv, build_test_mkv()).expect("write mkv");
+
+    let app = build_app().expect("build app");
+    let (import_cursor, imported_file_id) = {
+        let store = Arc::new(
+            Store::connect_surrealkv(&db_path)
+                .await
+                .expect("open surrealkv #1"),
+        );
+        let ctx = Arc::new(
+            AppContext::from_store(Arc::clone(&store), true)
+                .await
+                .expect("ctx #1")
+                .with_import_roots(ImportRoots::new(
+                    vec![lib_root.clone()],
+                    vec![dl_root.clone()],
+                ))
+                .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
+                .with_subtitle_cache_dir(cache_dir.clone()),
+        );
+        let session = Session::open(&app, TARGET_API, ctx.clone());
+
+        ctx.profile_set(ProfileSetInput {
+            profile_id: "bilingual".to_owned(),
+            name: "Bilingual".to_owned(),
+            cutoff: "web_dl_1080p".to_owned(),
+            upgrade_allowed: true,
+            min_custom_format_score: 0,
+            wanted_subtitle_languages: vec!["en".to_owned(), "th".to_owned()],
+        })
+        .await
+        .expect("profile_set");
+
+        ctx.library_add(LibraryAddInput {
+            title_id: "restart-movie".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Restart Odyssey".to_owned(),
+            year: Some(2026),
+            profile_id: Some("bilingual".to_owned()),
+            seasons: None,
+            monitored: Some(true),
+            search_now: Some(false),
+        })
+        .await
+        .expect("library_add");
+
+        let mut import_sub = session
+            .subscribe(
+                "library.imported",
+                json!({ "titleId": "restart-movie" }),
+                SubscribeOptions::default(),
+            )
+            .expect("subscribe library.imported");
+
+        let imported = ctx
+            .library_import(LibraryImportInput {
+                title_id: "restart-movie".to_owned(),
+                source_path: src_mkv.to_string_lossy().into_owned(),
+                season: None,
+                episode: None,
+                hardlink: None,
+            })
+            .await
+            .expect("library_import");
+
+        let imp_occ = tokio::time::timeout(HANG_GUARD, import_sub.next())
+            .await
+            .expect("import event timeout")
+            .expect("import stream item")
+            .expect("import occ");
+        assert_eq!(imp_occ.data["mediaFileId"], json!(imported.media_file_id));
+        let cursor_after_import = imp_occ.cursor.expect("import event cursor");
+        import_sub.cancel();
+
+        let en = ctx
+            .subtitle_get(SubtitleGetInput {
+                media_file_id: imported.media_file_id.clone(),
+                language: "en".to_owned(),
+                candidate_id: None,
+                extract_embedded: None,
+                allow_translate: None,
+            })
+            .await
+            .expect("subtitle en");
+        assert!(!en.ready);
+
+        let th = ctx
+            .subtitle_get(SubtitleGetInput {
+                media_file_id: imported.media_file_id.clone(),
+                language: "th".to_owned(),
+                candidate_id: None,
+                extract_embedded: None,
+                allow_translate: None,
+            })
+            .await
+            .expect("subtitle th");
+        assert!(th.ready);
+
+        session.close();
+        drop(session);
+        ctx.shutdown().await;
+        drop(ctx);
+        Arc::try_unwrap(store)
+            .ok()
+            .expect("sole store owner")
+            .shutdown()
+            .await
+            .expect("shutdown surrealkv #1");
+        (cursor_after_import, imported.media_file_id)
+    };
+
+    let reopened = Arc::new(
+        Store::connect_surrealkv(&db_path)
+            .await
+            .expect("reopen surrealkv #2"),
+    );
+    let ctx2 = Arc::new(
+        AppContext::from_store(Arc::clone(&reopened), true)
+            .await
+            .expect("ctx #2")
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
+            .with_subtitle_cache_dir(cache_dir),
+    );
+    let session2 = Session::open(&app, TARGET_API, ctx2.clone());
+    let cancel = CancellationToken::new();
+
+    let found = ctx2
+        .title_find(TitleFindInput {
+            query: "Odyssey".to_owned(),
+            kind: Some(MediaKind::Movie),
+            year: Some(2026),
+            limit: Some(10),
+        })
+        .await
+        .expect("FTS search after restart");
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(found.items[0].title_id, "restart-movie");
+    assert!(found.items[0].in_library);
+
+    let got = session2
+        .invoke("title.get", json!({ "titleId": "restart-movie" }), &cancel)
+        .await;
+    match got {
+        Outcome::Value(val) => {
+            assert_eq!(val["files"].as_array().map(Vec::len), Some(1));
+            assert_eq!(val["subtitles"].as_array().map(Vec::len), Some(2));
+        }
+        other => panic!("expected title.get value after restart, got {other:?}"),
+    }
+
+    let mut resumed_ready = session2
+        .subscribe(
+            "library.ready",
+            json!({ "titleId": "restart-movie" }),
+            SubscribeOptions {
+                cursor: Some(import_cursor),
+                ..SubscribeOptions::default()
+            },
+        )
+        .expect("subscribe library.ready with pre-restart cursor");
+
+    let replayed = tokio::time::timeout(HANG_GUARD, resumed_ready.next())
+        .await
+        .expect("replay timeout after restart")
+        .expect("replay item")
+        .expect("replay occurrence");
+    assert_eq!(replayed.data["mediaFileId"], json!(imported_file_id));
+    assert_eq!(replayed.data["titleId"], json!("restart-movie"));
+    assert_eq!(replayed.data["verifiedLanguages"], json!(["en", "th"]));
+    assert!(!replayed.truncated);
+
+    resumed_ready.cancel();
+    session2.close();
+}
+
+#[tokio::test]
+async fn regorus_policy_scoring_persists_all_candidates_on_grab_and_health_reflects_backoff() {
+    let ctx = Arc::new(AppContext::in_memory().await.expect("mem ctx"));
+
+    ctx.profile_set(ProfileSetInput {
+        profile_id: "strict-1080p".to_owned(),
+        name: "Strict 1080p".to_owned(),
+        cutoff: "web_dl_1080p".to_owned(),
+        upgrade_allowed: true,
+        min_custom_format_score: 0,
+        wanted_subtitle_languages: vec!["en".to_owned()],
+    })
+    .await
+    .expect("set profile");
+
+    ctx.policy_set(PolicySetInput {
+        policy_id: "reject-cam-rule".to_owned(),
+        name: "Reject Bad Group".to_owned(),
+        kind: PolicyKind::Scoring,
+        rego_source: r#"package rustarrr.rules
+import rego.v1
+
+rule_scores contains {"rule_name": "preferred_ntb", "score": 150} if {
+    input.release.release_group == "NTb"
+}
+
+custom_rejections contains "blocked_group_bad" if {
+    input.release.release_group == "BADGRP"
+}
+"#
+        .to_owned(),
+        enabled: true,
+    })
+    .await
+    .expect("set rego scoring policy");
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "film-policy".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Policy Proof".to_owned(),
+        year: Some(2025),
+        profile_id: Some("strict-1080p".to_owned()),
+        seasons: None,
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add title");
+
+    ctx.store()
+        .upsert_indexer(&IndexerRecord {
+            id: "idx-live".to_owned(),
+            name: "Live Mock".to_owned(),
+            definition: "torznab".to_owned(),
+            enabled: true,
+            priority: 10,
+            settings: json!({}),
+            backoff_until: None,
+            last_error: None,
+        })
+        .await
+        .expect("seed indexer");
+
+    let fail_flag = Arc::new(AtomicBool::new(false));
+    ctx.register_indexer(Arc::new(MockIndexer {
+        id: "idx-live".to_owned(),
+        releases: vec![
+            IndexerRelease {
+                guid: "guid-good".to_owned(),
+                indexer_id: "idx-live".to_owned(),
+                title: "Policy.Proof.2025.1080p.WEB-DL.H265-NTb".to_owned(),
+                download_url: None,
+                magnet_uri: Some(
+                    "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                ),
+                info_hash: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+                size_bytes: Some(3_000_000_000),
+                seeders: Some(50),
+                leechers: Some(2),
+                published_at: Some(Utc::now()),
+                categories: vec![2000],
+            },
+            IndexerRelease {
+                guid: "guid-bad".to_owned(),
+                indexer_id: "idx-live".to_owned(),
+                title: "Policy.Proof.2025.1080p.WEB-DL.H265-BADGRP".to_owned(),
+                download_url: None,
+                magnet_uri: Some(
+                    "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                ),
+                info_hash: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()),
+                size_bytes: Some(2_000_000_000),
+                seeders: Some(10),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![2000],
+            },
+        ],
+        fail: Arc::clone(&fail_flag),
+    }))
+    .await;
+
+    let listed = ctx
+        .download_releases(DownloadReleasesInput {
+            title_id: "film-policy".to_owned(),
+            season: None,
+            episode: None,
+            include_rejected: Some(true),
+        })
+        .await
+        .expect("download_releases");
+    assert_eq!(listed.releases.len(), 2);
+    let good = listed
+        .releases
+        .iter()
+        .find(|r| r.release_guid == "guid-good")
+        .expect("good candidate");
+    assert!(good.decision.accepted);
+    assert_eq!(good.decision.total_score, 150);
+
+    let bad = listed
+        .releases
+        .iter()
+        .find(|r| r.release_guid == "guid-bad")
+        .expect("bad candidate");
+    assert!(!bad.decision.accepted);
+    assert!(
+        bad.decision
+            .rejections
+            .contains(&"blocked_group_bad".to_owned())
+    );
+
+    let rejected_grab = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "film-policy".to_owned(),
+            release_guid: "guid-bad".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: Some(false),
+        })
+        .await;
+    assert!(rejected_grab.is_err(), "policy-rejected grab must fail");
+
+    let grabbed = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "film-policy".to_owned(),
+            release_guid: "guid-good".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: None,
+        })
+        .await
+        .expect("grab accepted release");
+    assert_eq!(grabbed.decision.total_score, 150);
+
+    let provenance = ctx
+        .store()
+        .grab_provenance(&MediaTarget::Title {
+            id: "film-policy".to_owned(),
+        })
+        .await
+        .expect("grab_provenance");
+    assert_eq!(
+        provenance.candidates.len(),
+        2,
+        "PRD R2: every candidate evaluation and rejection must persist in SurrealDB on grab"
+    );
+    let winner = provenance.winner.expect("grabbed winner");
+    assert_eq!(winner.score, 150);
+    assert_eq!(
+        winner.download_id.as_deref(),
+        Some(grabbed.download_id.as_str())
+    );
+    let rejected_persisted = provenance
+        .candidates
+        .iter()
+        .find(|c| !c.accepted)
+        .expect("persisted rejection");
+    assert!(
+        rejected_persisted
+            .rejections
+            .contains(&"blocked_group_bad".to_owned())
+    );
+
+    fail_flag.store(true, Ordering::Release);
+    let _ = ctx
+        .indexer_search(IndexerSearchInput {
+            query: "Policy".to_owned(),
+            indexer_ids: Some(vec!["idx-live".to_owned()]),
+            categories: None,
+            limit: Some(10),
+        })
+        .await;
+
+    let health = ctx.health_get().await.expect("health_get");
+    assert!(!health.healthy, "backed-off indexer must degrade health");
+    assert!(
+        health
+            .issues
+            .iter()
+            .any(|i| i.component == "indexer:idx-live" && i.retry_after.is_some()),
+        "expected indexer:idx-live backoff issue, got {:?}",
+        health.issues
+    );
+}
+
+#[tokio::test]
+async fn library_remove_cleans_db_files_jellyfin_and_downloads_and_title_find_merges_meta() {
+    let tmp = TempDir::new().expect("tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    let cache_dir = tmp.path().join("sub-cache");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    let src_mkv = dl_root.join("clean-me.mkv");
+    std::fs::write(&src_mkv, build_test_mkv()).expect("write mkv");
+
+    let deleted_jf_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+    let jf_items_path = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let jf_router = Router::new()
+        .route(
+            "/Library/Media/Updated",
+            post({
+                let items = Arc::clone(&jf_items_path);
+                move |Json(body): Json<Value>| {
+                    let items = Arc::clone(&items);
+                    async move {
+                        if let Some(updates) = body["Updates"].as_array() {
+                            let mut guard = items.lock().await;
+                            for u in updates {
+                                if let Some(path) = u["Path"].as_str() {
+                                    guard
+                                        .entry(path.to_owned())
+                                        .or_insert_with(|| "jf-item-42".to_owned());
+                                }
+                            }
+                        }
+                        StatusCode::NO_CONTENT
+                    }
+                }
+            }),
+        )
+        .route(
+            "/Items",
+            get({
+                let items = Arc::clone(&jf_items_path);
+                move |Query(_params): Query<HashMap<String, String>>| {
+                    let items = Arc::clone(&items);
+                    async move {
+                        let guard = items.lock().await;
+                        let list: Vec<Value> = guard
+                            .iter()
+                            .map(|(path, id)| json!({ "Id": id, "Path": path }))
+                            .collect();
+                        Json(json!({ "Items": list }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/Items/{id}",
+            delete({
+                let deleted = Arc::clone(&deleted_jf_ids);
+                move |AxumPath(id): AxumPath<String>| {
+                    let deleted = Arc::clone(&deleted);
+                    async move {
+                        deleted.lock().await.push(id);
+                        StatusCode::NO_CONTENT
+                    }
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind jf");
+    let jf_addr = listener.local_addr().expect("jf addr");
+    let jf_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, jf_router).await;
+    });
+
+    let store = Arc::new(Store::connect_memory().await.expect("mem store"));
+    let meta_source = Arc::new(MockMetadataSource {
+        matches: vec![
+            MetadataMatch {
+                name: "Clean Target".to_owned(),
+                kind: DomainMediaKind::Movie,
+                year: Some(2025),
+                external_ids: ExternalIds {
+                    tmdb: Some(777),
+                    ..ExternalIds::default()
+                },
+                overview: None,
+            },
+            MetadataMatch {
+                name: "Clean External".to_owned(),
+                kind: DomainMediaKind::Movie,
+                year: Some(2026),
+                external_ids: ExternalIds {
+                    tmdb: Some(888),
+                    ..ExternalIds::default()
+                },
+                overview: None,
+            },
+        ],
+    });
+    let meta_router = Arc::new(MetadataRouter::new(
+        MetadataRouterConfig::empty().with_sources_for(DomainMediaKind::Movie, vec![meta_source]),
+        Arc::new(SurrealMetadataCache::new((*store).clone())),
+    ));
+    let jf_client = Arc::new(
+        JellyfinClient::new(JellyfinConfig::new(format!("http://{jf_addr}"), "jf-key"))
+            .expect("jf client"),
+    );
+
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
+            .with_media_server(jf_client)
+            .with_metadata_router(meta_router)
+            .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
+            .with_subtitle_cache_dir(cache_dir),
+    );
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "tmdb:777".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Clean Target".to_owned(),
+        year: Some(2025),
+        profile_id: None,
+        seasons: None,
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add movie");
+
+    let search = ctx
+        .title_find(TitleFindInput {
+            query: "Clean".to_owned(),
+            kind: Some(MediaKind::Movie),
+            year: None,
+            limit: Some(10),
+        })
+        .await
+        .expect("title.find merged");
+    assert_eq!(search.items.len(), 2, "must merge & dedup by tmdb id");
+    let lib_hit = search
+        .items
+        .iter()
+        .find(|i| i.title_id == "tmdb:777")
+        .expect("lib hit");
+    assert!(lib_hit.in_library);
+    assert!(lib_hit.monitored);
+    let ext_hit = search
+        .items
+        .iter()
+        .find(|i| i.title_id == "tmdb:888")
+        .expect("ext hit");
+    assert!(!ext_hit.in_library);
+    assert!(!ext_hit.monitored);
+
+    let imported = ctx
+        .library_import(LibraryImportInput {
+            title_id: "tmdb:777".to_owned(),
+            source_path: src_mkv.to_string_lossy().into_owned(),
+            season: None,
+            episode: None,
+            hardlink: None,
+        })
+        .await
+        .expect("import with jellyfin");
+    assert!(imported.jellyfin_notified);
+    let dest_path = std::path::PathBuf::from(&imported.destination_path);
+    assert!(dest_path.exists());
+
+    let sub = ctx
+        .subtitle_get(SubtitleGetInput {
+            media_file_id: imported.media_file_id.clone(),
+            language: "en".to_owned(),
+            candidate_id: None,
+            extract_embedded: None,
+            allow_translate: None,
+        })
+        .await
+        .expect("subtitle_get");
+    let sub_path = std::path::PathBuf::from(&sub.subtitle.path);
+    assert!(sub_path.exists());
+
+    let removed = ctx
+        .library_remove(LibraryRemoveInput {
+            title_id: "tmdb:777".to_owned(),
+            delete_files: Some(true),
+            cancel_downloads: Some(true),
+        })
+        .await
+        .expect("4-place library_remove");
+    assert!(removed.removed_from_db);
+    assert!(removed.deleted_files >= 2, "must delete mkv + srt");
+    assert!(removed.removed_from_jellyfin);
+    assert!(!dest_path.exists());
+    assert!(!sub_path.exists());
+    assert!(
+        store
+            .get_title("tmdb:777")
+            .await
+            .expect("check db")
+            .is_none()
+    );
+    assert_eq!(deleted_jf_ids.lock().await.as_slice(), &["jf-item-42"]);
+
+    jf_handle.abort();
+}
+
+#[tokio::test]
+async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live_event() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&dl_root).expect("dl root");
+
+    let rd_router = Router::new().route(
+        "/torrents/addMagnet",
+        post(|| async {
+            (
+                StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+                Json(json!({ "error": "infringing_file", "error_code": 35 })),
+            )
+        }),
+    );
+    let rd_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind rd");
+    let rd_addr = rd_listener.local_addr().expect("rd addr");
+    let rd_handle = tokio::spawn(async move {
+        let _ = axum::serve(rd_listener, rd_router).await;
+    });
+
+    let qbit_added = Arc::new(AtomicBool::new(false));
+    let qbit_router = Router::new()
+        .route(
+            "/api/v2/auth/login",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
+            "/api/v2/torrents/add",
+            post({
+                let added = Arc::clone(&qbit_added);
+                move || {
+                    let added = Arc::clone(&added);
+                    async move {
+                        added.store(true, Ordering::Release);
+                        (StatusCode::OK, "Ok.")
+                    }
+                }
+            }),
+        );
+    let qb_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind qb");
+    let qb_addr = qb_listener.local_addr().expect("qb addr");
+    let qb_handle = tokio::spawn(async move {
+        let _ = axum::serve(qb_listener, qbit_router).await;
+    });
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let rd_client = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("rd-test-token", dl_root.clone())
+                .with_base_url(format!("http://{rd_addr}")),
+        )
+        .expect("rd client"),
+    );
+    let qb_client = Arc::new(
+        QBittorrentClient::new(QBittorrentConfig::new(format!("http://{qb_addr}"), "", ""))
+            .expect("qb client"),
+    );
+    let orch = Arc::new(
+        DownloadOrchestrator::new((*store).clone(), dl_root.clone())
+            .with_real_debrid(Arc::clone(&rd_client))
+            .with_qbittorrent(Arc::clone(&qb_client))
+            .with_fallback_protocol(Some(DomainProtocol::QBittorrent)),
+    );
+    let mut clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
+    clients.insert(DomainProtocol::RealDebrid, rd_client);
+    clients.insert(DomainProtocol::QBittorrent, qb_client);
+    let protocols = [DomainProtocol::RealDebrid, DomainProtocol::QBittorrent]
+        .into_iter()
+        .collect();
+
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_import_roots(ImportRoots::new(vec![], vec![dl_root]))
+            .with_download_backend(orch, clients, protocols),
+    );
+    let app = build_app().expect("build app");
+    let session = Session::open(&app, TARGET_API, ctx.clone());
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "dmca-film".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Dmca Proof".to_owned(),
+        year: Some(2025),
+        profile_id: None,
+        seasons: None,
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add title");
+
+    let rel = IndexerRelease {
+        guid: "dmca-guid-1".to_owned(),
+        indexer_id: "idx-1".to_owned(),
+        title: "Dmca.Proof.2025.1080p.WEB-DL.H265-GRP".to_owned(),
+        download_url: None,
+        magnet_uri: Some("magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc".to_owned()),
+        info_hash: Some("cccccccccccccccccccccccccccccccccccccccc".to_owned()),
+        size_bytes: Some(2_500_000_000),
+        seeders: Some(25),
+        leechers: Some(2),
+        published_at: Some(Utc::now()),
+        categories: vec![2000],
+    };
+    store
+        .record_release_evaluation(
+            "dmca-rel-1",
+            &rel,
+            None,
+            &MediaTarget::Title {
+                id: "dmca-film".to_owned(),
+            },
+            &PolicyDecision {
+                accepted: true,
+                total_score: 0,
+                matched_rules: Vec::new(),
+                rejections: Vec::new(),
+            },
+        )
+        .await
+        .expect("seed candidate");
+
+    let mut failed_sub = session
+        .subscribe(
+            "download.failed",
+            json!({ "titleId": "dmca-film" }),
+            SubscribeOptions::default(),
+        )
+        .expect("subscribe download.failed");
+
+    let grabbed = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "dmca-film".to_owned(),
+            release_guid: "dmca-guid-1".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: None,
+        })
+        .await
+        .expect("grab with RD DMCA reroute");
+
+    assert_eq!(
+        grabbed.protocol,
+        DownloadProtocol::QBittorrent,
+        "DMCA infringing refusal must reroute to fallback BT/qBit protocol"
+    );
+    assert!(
+        qbit_added.load(Ordering::Acquire),
+        "fallback client must receive torrent"
+    );
+
+    let failed_occ = tokio::time::timeout(HANG_GUARD, failed_sub.next())
+        .await
+        .expect("download.failed timeout")
+        .expect("download.failed item")
+        .expect("download.failed occ");
+    assert_eq!(failed_occ.data["downloadId"], json!(grabbed.download_id));
+    assert_eq!(failed_occ.data["reroutedToBitTorrent"], json!(true));
+    assert_eq!(failed_occ.data["protocol"], json!("real_debrid"));
+
+    let listed = ctx
+        .download_list(DownloadListInput::default())
+        .await
+        .expect("download.list");
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].protocol, DownloadProtocol::QBittorrent);
+
+    failed_sub.cancel();
+    session.close();
+    rd_handle.abort();
+    qb_handle.abort();
+}

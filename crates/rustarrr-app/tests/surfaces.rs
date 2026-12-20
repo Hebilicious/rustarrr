@@ -1,6 +1,9 @@
+mod support;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,15 +32,23 @@ use rustarrr_app::surfaces::{
     TARGET_API, TARGET_CLI, TARGET_MCP, capnp_server, cli_options, http_surface, mcp_surface,
 };
 use rustarrr_app::{
-    AppContext, AppEndpointConfig, AuthContext, DomainEvent, ImportConfig, InMemoryEventBus,
-    SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, build_app,
+    AppContext, AppEndpointConfig, AuthContext, DomainEvent, ImportConfig, SCOPE_ADMIN,
+    SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, StoreEventBus, build_app,
 };
+use rustarrr_domain::{
+    ExternalIds as DomainExternalIds, IndexerRelease, MediaKind as DomainMediaKind, MetadataMatch,
+};
+use rustarrr_import::ImportRoots;
+use rustarrr_meta::{MetadataRouter, MetadataRouterConfig, SurrealMetadataCache};
 use rustarrr_store::{ShadowDivergenceRecord, ShadowRunRecord, Store};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command as AsyncCommand;
 use tokio_util::sync::CancellationToken;
+
+use support::{MockIndexer, MockMetadataSource, MockSubtitleProvider, seed_fixture_store};
 
 const HANG_GUARD: Duration = Duration::from_secs(15);
 const SUBPROCESS_GUARD: Duration = Duration::from_secs(30);
@@ -60,6 +71,8 @@ struct EventCase {
 
 struct LiveFixtureGuard {
     handle: tokio::task::JoinHandle<()>,
+    _tmp: TempDir,
+    import_src: String,
 }
 
 impl Drop for LiveFixtureGuard {
@@ -68,8 +81,13 @@ impl Drop for LiveFixtureGuard {
     }
 }
 
-async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<InMemoryEventBus>, LiveFixtureGuard)
-{
+async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<StoreEventBus>, LiveFixtureGuard) {
+    let tmp = TempDir::new().expect("surface tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    let cache_dir = tmp.path().join("sub-cache");
+    std::fs::create_dir_all(&lib_root).expect("lib root");
+    std::fs::create_dir_all(&dl_root).expect("dl root");
     let router = Router::new()
         .route(
             "/api/v3/movie",
@@ -178,6 +196,7 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<InMemoryEventBus>
     });
 
     let store = Arc::new(Store::connect_memory().await.expect("connect memory store"));
+    let (_, import_src) = seed_fixture_store(&store, &lib_root, &dl_root).await;
     let now = Utc::now();
     let run = ShadowRunRecord {
         id: "surface-shadow-run-1".to_owned(),
@@ -228,10 +247,31 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<InMemoryEventBus>
         .await
         .expect("seed surface shadow run");
 
-    let bus = Arc::new(InMemoryEventBus::default());
+    let meta_source = Arc::new(MockMetadataSource {
+        matches: vec![MetadataMatch {
+            name: "Dune".to_owned(),
+            kind: DomainMediaKind::Movie,
+            year: Some(2021),
+            external_ids: DomainExternalIds {
+                tmdb: Some(438631),
+                ..DomainExternalIds::default()
+            },
+            overview: None,
+        }],
+    });
+    let meta_router = Arc::new(MetadataRouter::new(
+        MetadataRouterConfig::empty().with_sources_for(DomainMediaKind::Movie, vec![meta_source]),
+        Arc::new(SurrealMetadataCache::new((*store).clone())),
+    ));
+
     let ctx = Arc::new(
-        AppContext::with_bus(bus.clone())
-            .with_store(store)
+        AppContext::from_store(Arc::clone(&store), true)
+            .await
+            .expect("surface app context")
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
+            .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
+            .with_subtitle_cache_dir(cache_dir)
+            .with_metadata_router(meta_router)
             .with_import_sources(ImportConfig {
                 radarr: Some(AppEndpointConfig::new(
                     format!("http://{addr}"),
@@ -241,6 +281,27 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<InMemoryEventBus>
                 ..ImportConfig::default()
             }),
     );
+    ctx.register_indexer(Arc::new(MockIndexer {
+        id: "idx-nyaa".to_owned(),
+        releases: vec![IndexerRelease {
+            guid: "rel-1".to_owned(),
+            indexer_id: "idx-nyaa".to_owned(),
+            title: "Example.Film.2024.1080p.WEB-DL.H265-GRP".to_owned(),
+            download_url: None,
+            magnet_uri: Some(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            ),
+            info_hash: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            size_bytes: Some(4_200_000_000),
+            seeders: Some(42),
+            leechers: Some(3),
+            published_at: Some(now),
+            categories: vec![2000],
+        }],
+        fail: Arc::new(AtomicBool::new(false)),
+    }))
+    .await;
+    let bus = Arc::clone(ctx.store_bus());
     ctx.register_token(
         ADMIN_TOKEN,
         AuthContext::with_scopes(
@@ -252,7 +313,15 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<InMemoryEventBus>
         READER_TOKEN,
         AuthContext::with_scopes(Some("reader-client".to_owned()), [SCOPE_MEDIA_READ]),
     );
-    (ctx, bus, LiveFixtureGuard { handle })
+    (
+        ctx,
+        bus,
+        LiveFixtureGuard {
+            handle,
+            _tmp: tmp,
+            import_src,
+        },
+    )
 }
 
 fn assert_capability_output(surface: &str, id: &str, assert_key: &str, value: &Value) {
@@ -301,9 +370,21 @@ fn assert_capability_output(surface: &str, id: &str, assert_key: &str, value: &V
     }
 }
 
-fn context_with_test_tokens() -> (Arc<AppContext>, Arc<InMemoryEventBus>) {
-    let bus = Arc::new(InMemoryEventBus::default());
-    let ctx = Arc::new(AppContext::with_bus(bus.clone()));
+async fn context_with_test_tokens() -> (Arc<AppContext>, Arc<StoreEventBus>, TempDir, String) {
+    let tmp = TempDir::new().expect("token tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("lib root");
+    std::fs::create_dir_all(&dl_root).expect("dl root");
+    let store = Arc::new(Store::connect_memory().await.expect("mem store"));
+    let (_, import_src) = seed_fixture_store(&store, &lib_root, &dl_root).await;
+    let ctx = Arc::new(
+        AppContext::from_store(store, false)
+            .await
+            .expect("test token ctx")
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root])),
+    );
+    let bus = Arc::clone(ctx.store_bus());
     ctx.register_token(
         ADMIN_TOKEN,
         AuthContext::with_scopes(
@@ -315,10 +396,10 @@ fn context_with_test_tokens() -> (Arc<AppContext>, Arc<InMemoryEventBus>) {
         READER_TOKEN,
         AuthContext::with_scopes(Some("reader-client".to_owned()), [SCOPE_MEDIA_READ]),
     );
-    (ctx, bus)
+    (ctx, bus, tmp, import_src)
 }
 
-fn capability_cases() -> Vec<CapabilityCase> {
+fn capability_cases(import_src: &str) -> Vec<CapabilityCase> {
     vec![
         CapabilityCase {
             id: "title.find",
@@ -347,7 +428,7 @@ fn capability_cases() -> Vec<CapabilityCase> {
         },
         CapabilityCase {
             id: "library.import",
-            input: json!({ "titleId": "title-added", "sourcePath": "/downloads/added.s01e01.mkv", "season": 1, "episode": 1 }),
+            input: json!({ "titleId": "title-added", "sourcePath": import_src, "season": 1, "episode": 1 }),
             assert_key: "mediaFileId",
         },
         CapabilityCase {
@@ -453,7 +534,7 @@ fn capability_cases() -> Vec<CapabilityCase> {
                 "policyId": "anime-guard",
                 "name": "Anime Guard",
                 "kind": "scoring",
-                "regoSource": "package rustarrr.anime\ndefault score = 10",
+                "regoSource": "package rustarrr.anime\nimport rego.v1\ndefault score := 10",
                 "enabled": true
             }),
             assert_key: "policy",
@@ -603,11 +684,11 @@ fn event_cases() -> Vec<EventCase> {
 #[tokio::test]
 async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
     let app = build_app().expect("build app");
-    let (context, _, _guard) = context_with_live_fixtures().await;
+    let (context, _, guard) = context_with_live_fixtures().await;
     let session = Session::open(&app, TARGET_API, context.clone());
     let cancel = CancellationToken::new();
 
-    for case in capability_cases() {
+    for case in capability_cases(&guard.import_src) {
         let outcome = session.invoke(case.id, case.input, &cancel).await;
         match outcome {
             Outcome::Value(value) => {
@@ -656,7 +737,7 @@ async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
         let mut sub = session
             .subscribe(case.id, case.input, SubscribeOptions::default())
             .expect("subscribe");
-        context.publish_event(case.event);
+        context.publish_event(case.event).await.expect("publish");
         let occ = tokio::time::timeout(HANG_GUARD, sub.next())
             .await
             .expect("event timeout")
@@ -669,13 +750,16 @@ async fn rust_session_runs_every_capability_failure_event_and_daemon_serve() {
     }
 
     let replay_cursor = last_cursor.expect("event must emit cursor");
-    context.publish_event(DomainEvent::EpisodeAired(EpisodeAiredPayload {
-        title_id: "title-replay".to_owned(),
-        episode_id: "ep-replay".to_owned(),
-        season_number: 2,
-        episode_number: 1,
-        search_started: true,
-    }));
+    context
+        .publish_event(DomainEvent::EpisodeAired(EpisodeAiredPayload {
+            title_id: "title-replay".to_owned(),
+            episode_id: "ep-replay".to_owned(),
+            season_number: 2,
+            episode_number: 1,
+            search_started: true,
+        }))
+        .await
+        .expect("publish replay");
     let mut resumed = session
         .subscribe(
             "episode.aired",
@@ -752,7 +836,7 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
         .iter()
         .map(|entry| entry["id"].as_str().expect("id").to_owned())
         .collect();
-    for case in capability_cases() {
+    for case in capability_cases("/unused.mkv") {
         assert!(listed_ids.contains(case.id), "CLI list missing {}", case.id);
     }
     assert!(listed_ids.contains("daemon.serve"));
@@ -769,19 +853,38 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
     let health_json: Value = serde_json::from_slice(&health_out.stdout).expect("health json");
     assert_eq!(health_json["healthy"], json!(true));
 
+    let cli_db_tmp = TempDir::new().expect("cli db tmp");
+    let cli_db_path = cli_db_tmp.path().join("surrealkv");
+    let cli_lib = cli_db_tmp.path().join("lib");
+    let cli_dl = cli_db_tmp.path().join("dl");
+    std::fs::create_dir_all(&cli_lib).expect("cli lib");
+    std::fs::create_dir_all(&cli_dl).expect("cli dl");
+    {
+        let cli_store = Store::connect_surrealkv(&cli_db_path)
+            .await
+            .expect("open cli surrealkv");
+        seed_fixture_store(&cli_store, &cli_lib, &cli_dl).await;
+        cli_store.shutdown().await.expect("close cli surrealkv");
+    }
+
     let find_out = Command::new(bin)
         .args(["find", "Example"])
+        .env("RUSTARRR_DB_PATH", &cli_db_path)
         .output()
         .expect("run find alias");
-    assert!(find_out.status.success());
+    assert!(
+        find_out.status.success(),
+        "find failed: {}",
+        String::from_utf8_lossy(&find_out.stderr)
+    );
     let find_json: Value = serde_json::from_slice(&find_out.stdout).expect("find json");
     assert!(!find_json["items"].as_array().expect("items").is_empty());
 
     let app = build_app().expect("build app");
-    let (context, _, _guard) = context_with_live_fixtures().await;
+    let (context, _, guard) = context_with_live_fixtures().await;
     let options = cli_options();
 
-    for case in capability_cases() {
+    for case in capability_cases(&guard.import_src) {
         let stdout = Arc::new(Mutex::new(Vec::<String>::new()));
         let stderr = Arc::new(Mutex::new(Vec::<String>::new()));
         let stdout_cap = stdout.clone();
@@ -815,7 +918,7 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
     }
 
     for case in event_cases() {
-        let envelope = context.publish_event(case.event);
+        let envelope = context.publish_event(case.event).await.expect("publish");
         let prev_cursor = envelope.sequence.saturating_sub(1).to_string();
         let stdout = Arc::new(Mutex::new(Vec::<String>::new()));
         let stdout_cap = stdout.clone();
@@ -873,7 +976,7 @@ async fn cli_surface_runs_every_capability_alias_and_event_watch() {
 #[tokio::test]
 async fn cli_subprocess_forwards_watch_and_calls_to_running_daemon() {
     let app = build_app().expect("build app");
-    let (context, bus) = context_with_test_tokens();
+    let (context, bus, _tmp, import_src) = context_with_test_tokens().await;
     let routes: Vec<(String, Arc<dyn Handler>)> =
         vec![("/api".to_owned(), Arc::new(http_surface(app, context)))];
     let server = remote::serve("127.0.0.1:0".parse().unwrap(), routes)
@@ -896,14 +999,15 @@ async fn cli_subprocess_forwards_watch_and_calls_to_running_daemon() {
         .await
         .expect("rustarrr watch did not register subscription");
 
+    let import_arg = json!({
+        "titleId": "title-1",
+        "sourcePath": import_src,
+    })
+    .to_string();
     let call_output = tokio::time::timeout(
         HANG_GUARD,
         AsyncCommand::new(bin)
-            .args([
-                "call",
-                "library.import",
-                r#"{"titleId":"title-1","sourcePath":"/downloads/live-forwarded.mkv"}"#,
-            ])
+            .args(["call", "library.import", &import_arg])
             .env("RUSTARRR_URL", &api_url)
             .env("RUSTARRR_TOKEN", ADMIN_TOKEN)
             .kill_on_drop(true)
@@ -987,7 +1091,7 @@ async fn daemon_mcp_stdio_smoke_test() {
 #[tokio::test]
 async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
     let app = build_app().expect("build app");
-    let (context, _, _guard) = context_with_live_fixtures().await;
+    let (context, _, guard) = context_with_live_fixtures().await;
     let routes: Vec<(String, Arc<dyn Handler>)> = vec![(
         "/api".to_owned(),
         Arc::new(http_surface(app, context.clone())),
@@ -1055,7 +1159,7 @@ async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
     assert!(!ids.contains("daemon.serve"));
     assert!(!ids.contains("daemon.mcp"));
 
-    for case in capability_cases() {
+    for case in capability_cases(&guard.import_src) {
         assert!(ids.contains(case.id), "HTTP missing {}", case.id);
         match client.invoke(case.id, &case.input).await {
             Outcome::Value(value) => {
@@ -1070,7 +1174,7 @@ async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
             .subscribe(case.id, &case.input, None, None)
             .await
             .unwrap_or_else(|e| panic!("HTTP subscribe {} failed: {e:?}", case.id));
-        context.publish_event(case.event);
+        context.publish_event(case.event).await.expect("publish");
         let occ = tokio::time::timeout(HANG_GUARD, stream.next())
             .await
             .expect("HTTP event timeout")
@@ -1087,7 +1191,7 @@ async fn http_surface_enforces_auth_and_runs_every_capability_and_event() {
 #[tokio::test]
 async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() {
     let app = build_app().expect("build app");
-    let (context, _, _guard) = context_with_live_fixtures().await;
+    let (context, _, guard) = context_with_live_fixtures().await;
     let server = capnp_server(app, context.clone());
     let served = serve_capnp(
         server,
@@ -1179,7 +1283,7 @@ async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() 
     assert!(!ids.contains("daemon.serve"));
     assert!(!ids.contains("daemon.mcp"));
 
-    for case in capability_cases() {
+    for case in capability_cases(&guard.import_src) {
         assert!(ids.contains(case.id), "Cap'n Proto missing {}", case.id);
         match client.invoke(case.id, case.input, &cancel).await {
             Outcome::Value(value) => {
@@ -1197,7 +1301,7 @@ async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() 
             .subscribe(case.id, case.input, SubscribeOptions::default())
             .await
             .unwrap_or_else(|e| panic!("Cap'n Proto subscribe {} failed: {e:?}", case.id));
-        context.publish_event(case.event);
+        context.publish_event(case.event).await.expect("publish");
         let occ = tokio::time::timeout(HANG_GUARD, sub.next())
             .await
             .expect("Cap'n Proto event timeout")
@@ -1215,7 +1319,7 @@ async fn capnp_surface_enforces_gate_auth_and_runs_every_capability_and_event() 
 #[tokio::test]
 async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_mcp_skills() {
     let app = build_app().expect("build app");
-    let (context, _, _guard) = context_with_live_fixtures().await;
+    let (context, _, guard) = context_with_live_fixtures().await;
     let mcp = Arc::new(mcp_surface(app, context.clone()));
     let routes: Vec<(String, Arc<dyn Handler>)> = vec![("/mcp".to_owned(), mcp.clone())];
     let server = remote::serve("127.0.0.1:0".parse().unwrap(), routes)
@@ -1363,7 +1467,7 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
         .expect("health.get tool");
     assert_eq!(health_tool["annotations"]["readOnlyHint"], json!(true));
 
-    for case in capability_cases() {
+    for case in capability_cases(&guard.import_src) {
         assert!(tool_names.contains(case.id), "MCP missing tool {}", case.id);
         let resp = mcp_rpc(
             &http,
@@ -1456,7 +1560,10 @@ async fn mcp_surface_enforces_auth_runs_every_capability_event_and_passes_check_
                                 match msg["method"].as_str() {
                                     Some("notifications/events/active") if !active_seen => {
                                         active_seen = true;
-                                        context.publish_event(case.event.clone());
+                                        context
+                                            .publish_event(case.event.clone())
+                                            .await
+                                            .expect("publish mcp event");
                                     }
                                     Some("notifications/events/event") => {
                                         return msg["params"]["data"].clone();

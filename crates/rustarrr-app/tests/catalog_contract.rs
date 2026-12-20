@@ -188,7 +188,7 @@ fn catalog_contains_all_prd_capabilities_events_hints_audiences_and_tagged_failu
 #[tokio::test]
 async fn scopes_enforce_public_read_write_and_admin_access() {
     let app = build_app().expect("build app");
-    let base = AppContext::new();
+    let base = AppContext::in_memory().await.expect("in-memory context");
     let cancel = CancellationToken::new();
 
     let anon = Arc::new(base.with_auth(AuthContext::with_scopes(None, Vec::<String>::new())));

@@ -89,7 +89,12 @@ fn build_app_with_provider(
     .input::<TitleFindInput>()
     .output::<TitleFindOutput>()
     .failures::<TitleFindFailure>()
-    .run(|input, call| async move { Ok(call.context().title_find(input)) });
+    .run(|input, call| async move {
+        match call.context().title_find(input).await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let title_get = Capability::new(
         "title.get",
@@ -102,7 +107,7 @@ fn build_app_with_provider(
     .output::<TitleGetOutput>()
     .failures::<TitleGetFailure>()
     .run(|input, call| async move {
-        match call.context().title_get(input) {
+        match call.context().title_get(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -120,7 +125,7 @@ fn build_app_with_provider(
     .output::<LibraryAddOutput>()
     .failures::<LibraryAddFailure>()
     .run(|input, call| async move {
-        match call.context().library_add(input) {
+        match call.context().library_add(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -136,7 +141,12 @@ fn build_app_with_provider(
     .input::<LibraryListInput>()
     .output::<LibraryListOutput>()
     .failures::<LibraryListFailure>()
-    .run(|input, call| async move { Ok(call.context().library_list(input)) });
+    .run(|input, call| async move {
+        match call.context().library_list(input).await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let library_status = Capability::new(
         "library.status",
@@ -149,7 +159,7 @@ fn build_app_with_provider(
     .output::<LibraryStatusOutput>()
     .failures::<LibraryStatusFailure>()
     .run(|input, call| async move {
-        match call.context().library_status(input) {
+        match call.context().library_status(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -168,7 +178,7 @@ fn build_app_with_provider(
     .failures::<LibraryRemoveFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("library.remove")?;
-        match call.context().library_remove(input) {
+        match call.context().library_remove(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -187,7 +197,7 @@ fn build_app_with_provider(
     .failures::<LibraryImportFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("library.import")?;
-        match call.context().library_import(input) {
+        match call.context().library_import(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -203,7 +213,12 @@ fn build_app_with_provider(
     .input::<DownloadListInput>()
     .output::<DownloadListOutput>()
     .failures::<DownloadListFailure>()
-    .run(|input, call| async move { Ok(call.context().download_list(input)) });
+    .run(|input, call| async move {
+        match call.context().download_list(input).await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let download_releases = Capability::new(
         "download.releases",
@@ -216,7 +231,7 @@ fn build_app_with_provider(
     .output::<DownloadReleasesOutput>()
     .failures::<DownloadReleasesFailure>()
     .run(|input, call| async move {
-        match call.context().download_releases(input) {
+        match call.context().download_releases(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -235,7 +250,7 @@ fn build_app_with_provider(
     .failures::<DownloadGrabFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("download.grab")?;
-        match call.context().download_grab(input) {
+        match call.context().download_grab(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -254,7 +269,7 @@ fn build_app_with_provider(
     .failures::<DownloadMagnetFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("download.magnet")?;
-        match call.context().download_magnet(input) {
+        match call.context().download_magnet(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -273,7 +288,7 @@ fn build_app_with_provider(
     .failures::<DownloadCancelFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("download.cancel")?;
-        match call.context().download_cancel(input) {
+        match call.context().download_cancel(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -290,7 +305,7 @@ fn build_app_with_provider(
     .output::<StreamFindOutput>()
     .failures::<StreamFindFailure>()
     .run(|input, call| async move {
-        match call.context().stream_find(input) {
+        match call.context().stream_find(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -308,7 +323,7 @@ fn build_app_with_provider(
     .output::<IndexerAddOutput>()
     .failures::<IndexerAddFailure>()
     .run(|input, call| async move {
-        match call.context().indexer_add(input) {
+        match call.context().indexer_add(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -324,7 +339,12 @@ fn build_app_with_provider(
     .input::<IndexerListInput>()
     .output::<IndexerListOutput>()
     .failures::<IndexerListFailure>()
-    .run(|input, call| async move { Ok(call.context().indexer_list(input)) });
+    .run(|input, call| async move {
+        match call.context().indexer_list(input).await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let indexer_test = Capability::new(
         "indexer.test",
@@ -337,7 +357,7 @@ fn build_app_with_provider(
     .output::<IndexerTestOutput>()
     .failures::<IndexerTestFailure>()
     .run(|input, call| async move {
-        match call.context().indexer_test(input) {
+        match call.context().indexer_test(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -354,7 +374,7 @@ fn build_app_with_provider(
     .output::<IndexerSearchOutput>()
     .failures::<IndexerSearchFailure>()
     .run(|input, call| async move {
-        match call.context().indexer_search(input) {
+        match call.context().indexer_search(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -371,7 +391,7 @@ fn build_app_with_provider(
     .output::<SubtitleFindOutput>()
     .failures::<SubtitleFindFailure>()
     .run(|input, call| async move {
-        match call.context().subtitle_find(input) {
+        match call.context().subtitle_find(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -390,7 +410,7 @@ fn build_app_with_provider(
     .failures::<SubtitleGetFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("subtitle.get")?;
-        match call.context().subtitle_get(input) {
+        match call.context().subtitle_get(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -409,7 +429,7 @@ fn build_app_with_provider(
     .failures::<SubtitleSyncFailure>()
     .run(|input, call| async move {
         call.context().guard_shadow_mode("subtitle.sync")?;
-        match call.context().subtitle_sync(input) {
+        match call.context().subtitle_sync(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -426,7 +446,7 @@ fn build_app_with_provider(
     .output::<SubtitleCheckOutput>()
     .failures::<SubtitleCheckFailure>()
     .run(|input, call| async move {
-        match call.context().subtitle_check(input) {
+        match call.context().subtitle_check(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -441,7 +461,12 @@ fn build_app_with_provider(
     .read_only()
     .output::<ProfileListOutput>()
     .failures::<ProfileListFailure>()
-    .run(|(), call| async move { Ok(call.context().profile_list()) });
+    .run(|(), call| async move {
+        match call.context().profile_list().await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let profile_set = Capability::new(
         "profile.set",
@@ -455,7 +480,7 @@ fn build_app_with_provider(
     .output::<ProfileSetOutput>()
     .failures::<ProfileSetFailure>()
     .run(|input, call| async move {
-        match call.context().profile_set(input) {
+        match call.context().profile_set(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -470,7 +495,12 @@ fn build_app_with_provider(
     .read_only()
     .output::<PolicyListOutput>()
     .failures::<PolicyListFailure>()
-    .run(|(), call| async move { Ok(call.context().policy_list()) });
+    .run(|(), call| async move {
+        match call.context().policy_list().await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let policy_set = Capability::new(
         "policy.set",
@@ -484,7 +514,7 @@ fn build_app_with_provider(
     .output::<PolicySetOutput>()
     .failures::<PolicySetFailure>()
     .run(|input, call| async move {
-        match call.context().policy_set(input) {
+        match call.context().policy_set(input).await {
             Ok(output) => Ok(output),
             Err(failure) => fail(failure),
         }
@@ -499,7 +529,12 @@ fn build_app_with_provider(
     .read_only()
     .output::<HealthGetOutput>()
     .failures::<HealthGetFailure>()
-    .run(|(), call| async move { Ok(call.context().health_get()) });
+    .run(|(), call| async move {
+        match call.context().health_get().await {
+            Ok(output) => Ok(output),
+            Err(failure) => fail(failure),
+        }
+    });
 
     let migrate_import = Capability::new(
         "migrate.import",

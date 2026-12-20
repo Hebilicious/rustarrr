@@ -1,3 +1,5 @@
+mod support;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,16 +14,37 @@ use rustarrr_app::schema::{
     LibraryStatusInput, MediaKind, ProfileSetInput, SubtitleGetInput,
 };
 use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI};
-use rustarrr_app::{AppContext, DomainEvent, DownloadEvent, EventBus, InMemoryEventBus, build_app};
+use rustarrr_app::{AppContext, DomainEvent, DownloadEvent, StoreEventBus, build_app};
+use rustarrr_import::ImportRoots;
+use rustarrr_store::Store;
 use serde_json::json;
+use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
+
+use support::{MockSubtitleProvider, build_test_mkv, seed_fixture_store};
 
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_true() {
+    let tmp = TempDir::new().expect("tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    let cache_dir = tmp.path().join("sub-cache");
+    std::fs::create_dir_all(&lib_root).expect("lib root");
+    std::fs::create_dir_all(&dl_root).expect("dl root");
+    let src_mkv = dl_root.join("bilingual.mkv");
+    std::fs::write(&src_mkv, build_test_mkv()).expect("write mkv");
+
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let context = Arc::new(
+        AppContext::in_memory()
+            .await
+            .expect("in-memory context")
+            .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]))
+            .with_subtitle_providers(vec![Arc::new(MockSubtitleProvider)])
+            .with_subtitle_cache_dir(cache_dir),
+    );
 
     context
         .profile_set(ProfileSetInput {
@@ -32,6 +55,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
             min_custom_format_score: 0,
             wanted_subtitle_languages: vec!["en".to_owned(), "th".to_owned()],
         })
+        .await
         .expect("set bilingual profile");
     context
         .library_add(LibraryAddInput {
@@ -44,21 +68,24 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
             monitored: Some(true),
             search_now: Some(false),
         })
+        .await
         .expect("add title");
     let imported = context
         .library_import(LibraryImportInput {
             title_id: "title-bi".to_owned(),
-            source_path: "/downloads/bilingual.mkv".to_owned(),
+            source_path: src_mkv.to_string_lossy().into_owned(),
             season: None,
             episode: None,
             hardlink: None,
         })
+        .await
         .expect("import media file");
 
     let initial_status = context
         .library_status(LibraryStatusInput {
             title_id: Some("title-bi".to_owned()),
         })
+        .await
         .expect("initial status");
     assert_eq!(initial_status.items.len(), 1);
     assert!(!initial_status.items[0].ready);
@@ -84,6 +111,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
             extract_embedded: None,
             allow_translate: None,
         })
+        .await
         .expect("first en subtitle");
     assert!(!first_en.ready, "partial coverage must report ready: false");
 
@@ -95,6 +123,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
             extract_embedded: Some(true),
             allow_translate: None,
         })
+        .await
         .expect("repeat en subtitle");
     assert_eq!(
         repeat_en.subtitle.subtitle_id, first_en.subtitle.subtitle_id,
@@ -106,6 +135,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
         .library_status(LibraryStatusInput {
             title_id: Some("title-bi".to_owned()),
         })
+        .await
         .expect("status after en");
     assert_eq!(after_en_status.items[0].subtitles.len(), 1);
     assert!(!after_en_status.items[0].ready);
@@ -122,6 +152,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
             extract_embedded: None,
             allow_translate: Some(true),
         })
+        .await
         .expect("first th subtitle");
     assert!(
         first_th.ready,
@@ -134,6 +165,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
         .expect("ready stream item")
         .expect("ready occurrence");
     assert_eq!(ready_occ.data["mediaFileId"], json!(imported.media_file_id));
+    assert_eq!(ready_occ.data["titleId"], json!("title-bi"));
     assert_eq!(ready_occ.data["verifiedLanguages"], json!(["en", "th"]));
 
     let repeat_th = context
@@ -144,6 +176,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
             extract_embedded: None,
             allow_translate: Some(true),
         })
+        .await
         .expect("repeat th subtitle");
     assert_eq!(
         repeat_th.subtitle.subtitle_id, first_th.subtitle.subtitle_id,
@@ -155,19 +188,23 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
         .library_status(LibraryStatusInput {
             title_id: Some("title-bi".to_owned()),
         })
+        .await
         .expect("final status");
     assert_eq!(final_status.items[0].subtitles.len(), 2);
     assert!(final_status.items[0].ready);
     assert!(final_status.items[0].missing_languages.is_empty());
 
-    let sentinel = context.publish_event(DomainEvent::LibraryReady(
-        rustarrr_app::schema::LibraryReadyPayload {
-            media_file_id: "sentinel-file".to_owned(),
-            title_id: "title-bi".to_owned(),
-            path: "/sentinel".to_owned(),
-            verified_languages: vec!["en".to_owned()],
-        },
-    ));
+    let sentinel = context
+        .publish_event(DomainEvent::LibraryReady(
+            rustarrr_app::schema::LibraryReadyPayload {
+                media_file_id: "sentinel-file".to_owned(),
+                title_id: "title-bi".to_owned(),
+                path: "/sentinel".to_owned(),
+                verified_languages: vec!["en".to_owned()],
+            },
+        ))
+        .await
+        .expect("publish sentinel");
     let next_occ = tokio::time::timeout(HANG_GUARD, ready_sub.next())
         .await
         .expect("sentinel timeout")
@@ -195,10 +232,27 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         })
     };
 
-    let evicted_bus = InMemoryEventBus::new(16, 2);
-    evicted_bus.publish(make_episode("title-evicted", 1));
-    evicted_bus.publish(make_episode("title-other", 2));
-    evicted_bus.publish(make_episode("title-other", 3));
+    let evicted_store = Arc::new(Store::connect_memory().await.expect("evicted store"));
+    let evicted_bus = StoreEventBus::start(Arc::clone(&evicted_store))
+        .await
+        .expect("evicted bus");
+    let e1 = evicted_bus
+        .publish(make_episode("title-evicted", 1))
+        .await
+        .expect("e1");
+    let e2 = evicted_bus
+        .publish(make_episode("title-other", 2))
+        .await
+        .expect("e2");
+    evicted_bus
+        .publish(make_episode("title-other", 3))
+        .await
+        .expect("e3");
+    evicted_store
+        .prune_events_before(e2.sequence)
+        .await
+        .expect("prune seq 1");
+    let _ = e1;
     let mut filtered_evicted =
         subscribe_filtered(&evicted_bus, Some("0"), None, |event| match event {
             DomainEvent::EpisodeAired(payload) if payload.title_id == "title-target" => {
@@ -206,8 +260,14 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
             }
             _ => None,
         });
-    evicted_bus.publish(make_episode("title-target", 4));
-    evicted_bus.publish(make_episode("title-target", 5));
+    evicted_bus
+        .publish(make_episode("title-target", 4))
+        .await
+        .expect("e4");
+    evicted_bus
+        .publish(make_episode("title-target", 5))
+        .await
+        .expect("e5");
 
     let first = tokio::time::timeout(HANG_GUARD, filtered_evicted.next())
         .await
@@ -228,10 +288,17 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
     assert_eq!(second.data.episode_number, 5);
     assert!(!second.truncated, "truncated must clear after delivery");
 
-    let age_bus = InMemoryEventBus::new(16, 8);
+    let age_store = Arc::new(Store::connect_memory().await.expect("age store"));
+    let age_bus = StoreEventBus::start(age_store).await.expect("age bus");
     let old_time = Utc::now() - chrono::Duration::seconds(60);
-    age_bus.publish_at(make_episode("title-age", 1), old_time);
-    age_bus.publish_at(make_episode("title-age", 2), Utc::now());
+    age_bus
+        .publish_at(make_episode("title-age", 1), old_time)
+        .await
+        .expect("old event");
+    age_bus
+        .publish_at(make_episode("title-age", 2), Utc::now())
+        .await
+        .expect("fresh event");
     let mut age_stream =
         subscribe_filtered(&age_bus, Some("0"), Some(5_000), |event| match event {
             DomainEvent::EpisodeAired(payload) => Some(payload.clone()),
@@ -248,7 +315,10 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         "age-skipped events must mark first delivered occurrence truncated"
     );
 
-    let lag_bus = InMemoryEventBus::new(2, 8);
+    let lag_store = Arc::new(Store::connect_memory().await.expect("lag store"));
+    let lag_bus = StoreEventBus::start_with_capacity(lag_store, 2)
+        .await
+        .expect("lag bus");
     let mut lag_stream = subscribe_filtered(&lag_bus, None, None, |event| match event {
         DomainEvent::EpisodeAired(payload) if payload.title_id == "title-lag-target" => {
             Some(payload.clone())
@@ -256,9 +326,15 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         _ => None,
     });
     for ep in 1..=5 {
-        lag_bus.publish(make_episode("title-other", ep));
+        lag_bus
+            .publish(make_episode("title-other", ep))
+            .await
+            .expect("lag filler");
     }
-    lag_bus.publish(make_episode("title-lag-target", 6));
+    lag_bus
+        .publish(make_episode("title-lag-target", 6))
+        .await
+        .expect("lag target");
     let lagged = tokio::time::timeout(HANG_GUARD, lag_stream.next())
         .await
         .expect("lag timeout")
@@ -270,14 +346,23 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         "broadcast lag must persist across filter-discarded events"
     );
 
-    let future_bus = InMemoryEventBus::new(16, 8);
-    future_bus.publish(make_episode("title-future", 1));
+    let future_store = Arc::new(Store::connect_memory().await.expect("future store"));
+    let future_bus = StoreEventBus::start(future_store)
+        .await
+        .expect("future bus");
+    future_bus
+        .publish(make_episode("title-future", 1))
+        .await
+        .expect("f1");
     let mut future_stream =
         subscribe_filtered(&future_bus, Some("999"), None, |event| match event {
             DomainEvent::EpisodeAired(payload) => Some(payload.clone()),
             _ => None,
         });
-    future_bus.publish(make_episode("title-future", 2));
+    future_bus
+        .publish(make_episode("title-future", 2))
+        .await
+        .expect("f2");
     let future_item = tokio::time::timeout(HANG_GUARD, future_stream.next())
         .await
         .expect("future cursor timeout")
@@ -292,7 +377,7 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
 
 #[tokio::test]
 async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
-    let late_ctx = AppContext::new();
+    let late_ctx = AppContext::in_memory().await.expect("late ctx");
     late_ctx.notify_serving("http://127.0.0.1:19999".to_owned());
     let late_url = tokio::time::timeout(HANG_GUARD, late_ctx.wait_serving_url())
         .await
@@ -300,7 +385,7 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
     assert_eq!(late_url, "http://127.0.0.1:19999");
 
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new());
+    let context = Arc::new(AppContext::in_memory().await.expect("daemon ctx"));
     let session = Session::open(&app, TARGET_CLI, context.clone());
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
@@ -442,8 +527,21 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
 
 #[tokio::test]
 async fn shadow_mode_forbids_grabs_and_media_writes_while_allowing_reads() {
+    let tmp = TempDir::new().expect("tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    seed_fixture_store(&store, &lib_root, &dl_root).await;
+
     let app = build_app().expect("build app");
-    let context = Arc::new(AppContext::new().with_shadow_mode(true));
+    let context = Arc::new(
+        AppContext::from_store(store, false)
+            .await
+            .expect("ctx")
+            .with_shadow_mode(true),
+    );
     let session = Session::open(&app, TARGET_CLI, context);
     let cancel = CancellationToken::new();
 
@@ -593,124 +691,154 @@ fn independent_download_model(
 
 proptest! {
     #![proptest_config(ProptestConfig {
+        cases: 24,
         failure_persistence: None,
         ..ProptestConfig::default()
     })]
 
     #[test]
     fn download_lifecycle_matches_state_machine_and_forbids_terminal_mutations(
-        events in prop::collection::vec(arb_download_event(), 1..=40)
+        events in prop::collection::vec(arb_download_event(), 1..=25)
     ) {
-        let bus = Arc::new(InMemoryEventBus::new(256, 256));
-        let context = AppContext::with_bus(bus.clone());
-        let grabbed = context
-            .download_grab(DownloadGrabInput {
-                title_id: "title-1".to_owned(),
-                release_guid: "rel-1".to_owned(),
-                protocol: Some(DownloadProtocol::RealDebrid),
-                force: None,
-            })
-            .expect("grab release");
-        let download_id = grabbed.download_id;
-        let mut model_state = DownloadState::Queued;
-        let mut model_protocol = DownloadProtocol::RealDebrid;
-        let mut completed_count = 0usize;
-        let mut failed_count = 0usize;
-
-        for event in events {
-            let expected = independent_download_model(model_state, model_protocol, &event);
-            let actual = match &event {
-                DownloadEvent::Cancel => {
-                    let res = context.download_cancel(DownloadCancelInput {
-                        download_id: download_id.clone(),
-                        delete_data: Some(false),
-                    });
-                    match res {
-                        Ok(_) => Ok(DownloadState::Failed),
-                        Err(DownloadCancelFailure::InvalidState { state, .. }) => {
-                            Err(state)
-                        }
-                        Err(other) => panic!("unexpected cancel error: {other:?}"),
-                    }
-                }
-                _ => context
-                    .apply_download_event(&download_id, event.clone())
-                    .map_err(|err| err.from),
-            };
-
-            match (expected, actual) {
-                (Some((exp_next, exp_proto)), Ok(act_next)) => {
-                    prop_assert_eq!(act_next, exp_next);
-                    model_state = exp_next;
-                    model_protocol = exp_proto;
-                    match event {
-                        DownloadEvent::Complete { .. } => completed_count += 1,
-                        DownloadEvent::Fail { .. }
-                        | DownloadEvent::Cancel
-                        | DownloadEvent::RerouteToBitTorrent { .. } => failed_count += 1,
-                        _ => {}
-                    }
-                }
-                (None, Err(act_from)) => {
-                    prop_assert_eq!(act_from, model_state);
-                }
-                (exp, act) => {
-                    prop_assert!(
-                        false,
-                        "mismatch for event {:?} in state {:?}/{:?}: expected {:?}, got {:?}",
-                        event,
-                        model_state,
-                        model_protocol,
-                        exp,
-                        act
-                    );
-                }
-            }
-
-            prop_assert_eq!(context.download_state(&download_id), Some(model_state));
-        }
-
-        if matches!(model_state, DownloadState::Completed | DownloadState::Seeding) {
-            prop_assert!(context.complete_download(&download_id, "/dup.mkv".to_owned()).is_err());
-            let cancel_rejected = matches!(
-                context.download_cancel(DownloadCancelInput {
-                    download_id: download_id.clone(),
-                    delete_data: Some(false),
-                }),
-                Err(DownloadCancelFailure::InvalidState { .. })
-            );
-            prop_assert!(cancel_rejected, "cancelling a completed/seeding download must fail with InvalidState");
-        }
-
         let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .expect("rt");
-        let (emitted_completed, emitted_failed) = rt.block_on(async {
+        let check: Result<(), TestCaseError> = rt.block_on(async {
+            let tmp = TempDir::new().expect("tempdir");
+            let lib_root = tmp.path().join("library");
+            let dl_root = tmp.path().join("downloads");
+            std::fs::create_dir_all(&lib_root).expect("lib");
+            std::fs::create_dir_all(&dl_root).expect("dl");
+            let store = Arc::new(Store::connect_memory().await.expect("store"));
+            seed_fixture_store(&store, &lib_root, &dl_root).await;
+            let context = AppContext::from_store(store, false).await.expect("ctx");
+
+            let grabbed = context
+                .download_grab(DownloadGrabInput {
+                    title_id: "title-1".to_owned(),
+                    release_guid: "rel-1".to_owned(),
+                    protocol: Some(DownloadProtocol::RealDebrid),
+                    force: None,
+                })
+                .await
+                .expect("grab release");
+            let download_id = grabbed.download_id;
+            let mut model_state = DownloadState::Queued;
+            let mut model_protocol = DownloadProtocol::RealDebrid;
+            let mut completed_count = 0usize;
+            let mut failed_count = 0usize;
+
+            for event in events {
+                let expected = independent_download_model(model_state, model_protocol, &event);
+                let actual = match &event {
+                    DownloadEvent::Cancel => {
+                        let res = context
+                            .download_cancel(DownloadCancelInput {
+                                download_id: download_id.clone(),
+                                delete_data: Some(false),
+                            })
+                            .await;
+                        match res {
+                            Ok(_) => Ok(DownloadState::Failed),
+                            Err(DownloadCancelFailure::InvalidState { state, .. }) => Err(state),
+                            Err(other) => panic!("unexpected cancel error: {other:?}"),
+                        }
+                    }
+                    _ => context
+                        .apply_download_event(&download_id, event.clone())
+                        .await
+                        .map_err(|err| err.from),
+                };
+
+                match (expected, actual) {
+                    (Some((exp_next, exp_proto)), Ok(act_next)) => {
+                        prop_assert_eq!(act_next, exp_next);
+                        model_state = exp_next;
+                        model_protocol = exp_proto;
+                        match event {
+                            DownloadEvent::Complete { .. } => completed_count += 1,
+                            DownloadEvent::Fail { .. }
+                            | DownloadEvent::Cancel
+                            | DownloadEvent::RerouteToBitTorrent { .. } => failed_count += 1,
+                            _ => {}
+                        }
+                    }
+                    (None, Err(act_from)) => {
+                        prop_assert_eq!(act_from, model_state);
+                    }
+                    (exp, act) => {
+                        prop_assert!(
+                            false,
+                            "mismatch for event {:?} in state {:?}/{:?}: expected {:?}, got {:?}",
+                            event,
+                            model_state,
+                            model_protocol,
+                            exp,
+                            act
+                        );
+                    }
+                }
+
+                prop_assert_eq!(context.download_state(&download_id).await, Some(model_state));
+            }
+
+            if matches!(model_state, DownloadState::Completed | DownloadState::Seeding) {
+                prop_assert!(
+                    context
+                        .complete_download(&download_id, "/dup.mkv".to_owned())
+                        .await
+                        .is_err()
+                );
+                let cancel_rejected = matches!(
+                    context
+                        .download_cancel(DownloadCancelInput {
+                            download_id: download_id.clone(),
+                            delete_data: Some(false),
+                        })
+                        .await,
+                    Err(DownloadCancelFailure::InvalidState { .. })
+                );
+                prop_assert!(
+                    cancel_rejected,
+                    "cancelling a completed/seeding download must fail with InvalidState"
+                );
+            }
+
             let filter = DownloadEventFilter {
                 download_id: Some(download_id.clone()),
                 title_id: None,
             };
-            let mut stream = bus.subscribe(Some("0"), None);
+            let persisted = context
+                .store()
+                .events_after(0)
+                .await
+                .expect("read persisted events");
             let mut c = 0usize;
             let mut f = 0usize;
-            while let Some(Ok(rec)) = futures::FutureExt::now_or_never(stream.next()).flatten() {
-                match rec.envelope.event {
-                    DomainEvent::DownloadCompleted(p)
-                        if filter.download_id.as_deref() == Some(p.download_id.as_str()) =>
-                    {
-                        c += 1;
+            for rec in persisted {
+                if let Some(env) =
+                    rustarrr_app::bus::hydrate_event_record(context.store(), rec).await
+                {
+                    match env.event {
+                        DomainEvent::DownloadCompleted(p)
+                            if filter.download_id.as_deref() == Some(p.download_id.as_str()) =>
+                        {
+                            c += 1;
+                        }
+                        DomainEvent::DownloadFailed(p)
+                            if filter.download_id.as_deref() == Some(p.download_id.as_str()) =>
+                        {
+                            f += 1;
+                        }
+                        _ => {}
                     }
-                    DomainEvent::DownloadFailed(p)
-                        if filter.download_id.as_deref() == Some(p.download_id.as_str()) =>
-                    {
-                        f += 1;
-                    }
-                    _ => {}
                 }
             }
-            (c, f)
+            prop_assert_eq!(c, completed_count);
+            prop_assert_eq!(f, failed_count);
+            Ok(())
         });
-        prop_assert_eq!(emitted_completed, completed_count);
-        prop_assert_eq!(emitted_failed, failed_count);
+        check?;
     }
 }

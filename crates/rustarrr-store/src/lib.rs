@@ -1,3 +1,4 @@
+mod app_queries;
 mod codec;
 mod download_lifecycle;
 mod error;
@@ -20,6 +21,9 @@ use surrealdb::types::{Datetime, RecordId, SurrealValue};
 use surrealdb::{IndexedResults, Surreal};
 use tokio::sync::Mutex;
 
+pub use crate::app_queries::{
+    DownloadWithTarget, EvaluatedReleaseRecord, EventLogBounds, MediaFileRecord,
+};
 use crate::codec::{
     BlocklistEntryRow, CountRow, DownloadCheckpointRow, DownloadRow, EpisodeRow, EventLogRow,
     HistoryEntryRow, ImportJournalRow, IndexerRow, MediaFileRow, MetadataCacheRow, ProfileRow,
