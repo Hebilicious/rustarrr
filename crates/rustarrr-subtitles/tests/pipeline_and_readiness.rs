@@ -1,0 +1,686 @@
+mod support;
+
+use std::collections::HashMap;
+use std::io::{Cursor, Write};
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Redirect;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use encoding_rs::{WINDOWS_874, WINDOWS_1252};
+use rustarrr_domain::{
+    ExtensionError, ExternalIds, MediaFile, MediaKind, MediaProbeSummary, SubtitleProvider,
+    SubtitleQuery, Title,
+};
+use rustarrr_store::{MediaTarget, Store};
+use rustarrr_subtitles::{
+    EnsureSubtitlesRequest, GuardConfig, LlmTranslator, LlmTranslatorConfig, OpenSubtitlesConfig,
+    OpenSubtitlesProvider, SubdlConfig, SubdlProvider, SubtitleError, SubtitleJobState,
+    SubtitlePipeline, SubtitlePipelineConfig, SyncConfig, compute_opensubtitles_hash, parse_srt,
+};
+use serde_json::{Value, json};
+use support::{SyntheticMkvSubTrack, build_synthetic_subtitle_mkv};
+use tempfile::tempdir;
+use tokio::net::TcpListener;
+use zip::write::SimpleFileOptions;
+
+async fn spawn_router(router: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("serve");
+    });
+    format!("http://{addr}")
+}
+
+fn make_zip_bytes(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cursor);
+        zw.start_file(name, SimpleFileOptions::default())
+            .expect("zip start");
+        zw.write_all(data).expect("zip write");
+        zw.finish().expect("zip finish");
+    }
+    cursor.into_inner()
+}
+
+#[derive(Default)]
+struct MockProviderState {
+    os_api_key: String,
+    os_base_url: String,
+    os_items: Vec<Value>,
+    os_files: HashMap<u64, Vec<u8>>,
+    os_redirect: Option<String>,
+    subdl_api_key: String,
+    subdl_items: Vec<Value>,
+    subdl_files: HashMap<String, Vec<u8>>,
+}
+
+async fn handle_os_search(
+    State(state): State<Arc<Mutex<MockProviderState>>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    let guard = state.lock().unwrap();
+    if headers.get("Api-Key").and_then(|v| v.to_str().ok()) != Some(guard.os_api_key.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(Json(json!({ "data": guard.os_items })))
+}
+
+async fn handle_os_download_ticket(
+    State(state): State<Arc<Mutex<MockProviderState>>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let guard = state.lock().unwrap();
+    if headers.get("Api-Key").and_then(|v| v.to_str().ok()) != Some(guard.os_api_key.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let file_id = body["file_id"].as_u64().ok_or(StatusCode::BAD_REQUEST)?;
+    if let Some(ref redir) = guard.os_redirect {
+        return Ok(Json(json!({ "link": redir })));
+    }
+    Ok(Json(json!({
+        "link": format!("{}/files/{file_id}", guard.os_base_url)
+    })))
+}
+
+async fn handle_os_file(
+    State(state): State<Arc<Mutex<MockProviderState>>>,
+    AxumPath(file_id): AxumPath<u64>,
+) -> Result<Vec<u8>, StatusCode> {
+    let guard = state.lock().unwrap();
+    guard
+        .os_files
+        .get(&file_id)
+        .cloned()
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn handle_subdl_search(
+    State(state): State<Arc<Mutex<MockProviderState>>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    let guard = state.lock().unwrap();
+    if params.get("api_key").map(String::as_str) != Some(guard.subdl_api_key.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(Json(json!({ "subtitles": guard.subdl_items })))
+}
+
+async fn handle_subdl_file(
+    State(state): State<Arc<Mutex<MockProviderState>>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Vec<u8>, StatusCode> {
+    let guard = state.lock().unwrap();
+    guard
+        .subdl_files
+        .get(&name)
+        .cloned()
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[derive(Default)]
+struct MockLlmState {
+    expected_token: String,
+    response_mode: String,
+    redirect_to: Option<String>,
+}
+
+async fn handle_llm_chat(
+    State(state): State<Arc<Mutex<MockLlmState>>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<axum::response::Response, StatusCode> {
+    use axum::response::IntoResponse;
+    let guard = state.lock().unwrap();
+    if let Some(ref target) = guard.redirect_to {
+        return Ok(Redirect::temporary(target).into_response());
+    }
+    let expected = format!("Bearer {}", guard.expected_token);
+    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let user_msg = body["messages"][1]["content"]
+        .as_str()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let input_lines: Vec<Value> =
+        serde_json::from_str(user_msg).map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    let reply_json = match guard.response_mode.as_str() {
+        "dropped_line" => json!([{"index": 1, "text": "กัปตัน ตรวจพบยานอวกาศที่กำลังเข้ามาใกล้แล้ว"}]),
+        "wrong_script" => {
+            let lines: Vec<Value> = input_lines
+                .iter()
+                .map(|l| json!({"index": l["index"], "text": "Still English instead of Thai language text"}))
+                .collect();
+            json!(lines)
+        }
+        _ => {
+            let thai_translations = [
+                "กัปตัน เซ็นเซอร์วงโคจรตรวจพบยานที่กำลังเข้ามา",
+                "เปิดเกราะนำทางและเปิดช่องสัญญาณสื่อสารทันที",
+                "เตรียมความพร้อมลูกเรือทุกคนก่อนเข้าสู่ชั้นบรรยากาศ",
+                "พลังงานเครื่องยนต์หลักอยู่ในระดับเสถียรแล้วครับ",
+            ];
+            let lines: Vec<Value> = input_lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    json!({
+                        "index": l["index"],
+                        "text": thai_translations[i % thai_translations.len()]
+                    })
+                })
+                .collect();
+            json!(lines)
+        }
+    };
+
+    Ok(Json(json!({
+        "choices": [{
+            "message": { "content": reply_json.to_string() }
+        }]
+    }))
+    .into_response())
+}
+
+#[tokio::test]
+async fn providers_and_llm_enforce_secret_redaction_and_same_origin_guards() {
+    let dir = tempdir().expect("tempdir");
+    let big_file = dir.path().join("hash_sample.mkv");
+    std::fs::write(&big_file, vec![0x42u8; 131_072]).expect("write 128KiB file");
+    let hash = compute_opensubtitles_hash(&big_file).expect("compute opensubtitles hash");
+    assert_eq!(hash.len(), 16);
+    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+
+    let third_party_hits = Arc::new(Mutex::new(0usize));
+    let hits_clone = third_party_hits.clone();
+    let third_party_url = spawn_router(
+        Router::new().route(
+            "/steal",
+            get(move || {
+                let hits = hits_clone.clone();
+                async move {
+                    *hits.lock().unwrap() += 1;
+                    StatusCode::OK
+                }
+            })
+            .post({
+                let hits = third_party_hits.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        *hits.lock().unwrap() += 1;
+                        StatusCode::OK
+                    }
+                }
+            }),
+        ),
+    )
+    .await;
+
+    let os_secret = "os-super-secret-token";
+    let subdl_secret = "subdl-super-secret-token";
+    let llm_secret = "llm-super-secret-token";
+
+    let prov_state = Arc::new(Mutex::new(MockProviderState {
+        os_api_key: os_secret.to_owned(),
+        os_redirect: Some(format!("{third_party_url}/steal")),
+        subdl_api_key: subdl_secret.to_owned(),
+        ..Default::default()
+    }));
+    let prov_url = spawn_router(
+        Router::new()
+            .route("/api/v1/subtitles", get(handle_os_search))
+            .route("/api/v1/download", post(handle_os_download_ticket))
+            .with_state(prov_state),
+    )
+    .await;
+
+    let os = OpenSubtitlesProvider::new(OpenSubtitlesConfig::new(&prov_url, os_secret))
+        .expect("os provider");
+    assert!(!format!("{os:?}").contains(os_secret));
+    assert!(format!("{os:?}").contains("[REDACTED]"));
+
+    let dl_err = os
+        .download("999")
+        .await
+        .expect_err("cross-origin download link must be rejected");
+    assert!(matches!(dl_err, ExtensionError::Unavailable { .. }));
+    assert!(!dl_err.to_string().contains(os_secret));
+
+    let subdl = SubdlProvider::new(SubdlConfig::new(&prov_url, subdl_secret)).expect("subdl");
+    assert!(!format!("{subdl:?}").contains(subdl_secret));
+    let trav_err = subdl
+        .download("../etc/passwd")
+        .await
+        .expect_err("path traversal rejected");
+    assert!(matches!(trav_err, ExtensionError::InvalidInput { .. }));
+
+    let llm_state = Arc::new(Mutex::new(MockLlmState {
+        expected_token: llm_secret.to_owned(),
+        response_mode: "ok".to_owned(),
+        redirect_to: Some(format!("{third_party_url}/steal")),
+    }));
+    let llm_url = spawn_router(
+        Router::new()
+            .route("/v1/chat/completions", post(handle_llm_chat))
+            .with_state(llm_state),
+    )
+    .await;
+    let translator = LlmTranslator::new(LlmTranslatorConfig::new(&llm_url, llm_secret, "test-llm"))
+        .expect("llm translator");
+    assert!(!format!("{translator:?}").contains(llm_secret));
+    let cues = vec![rustarrr_subtitles::Cue {
+        index: 1,
+        start_ms: 1_000,
+        end_ms: 3_000,
+        text: "Hello world".to_owned(),
+    }];
+    let llm_err = translator
+        .translate_cues(&cues, "en", "th", &GuardConfig::default())
+        .await
+        .expect_err("cross-origin LLM redirect rejected");
+    assert!(!llm_err.to_string().contains(llm_secret));
+    assert_eq!(*third_party_hits.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn pipeline_guards_syncs_translates_and_emits_library_ready_only_when_all_pass() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let cache_dir = dir.path().join("cache");
+    let movie_dir = lib_root.join("Orbital Horizon (2025)");
+    std::fs::create_dir_all(&movie_dir).expect("create movie dir");
+
+    let mkv_path = movie_dir.join("Orbital Horizon (2025).mkv");
+    let mkv_bytes = build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
+        track_number: 1,
+        codec_id: "S_TEXT/UTF8",
+        language: "eng",
+        name: Some("Full Dialogue"),
+        forced: false,
+        default: true,
+        commentary: false,
+        zlib_compress: false,
+        blocks: vec![
+            (
+                10_000,
+                2_500,
+                b"Captain, the orbital sensors detected an incoming vessel.".to_vec(),
+            ),
+            (
+                15_000,
+                3_000,
+                b"Raise the navigation shields and open a hailing frequency.".to_vec(),
+            ),
+            (
+                22_000,
+                2_800,
+                b"Prepare the entire crew before entering the atmosphere.".to_vec(),
+            ),
+            (
+                28_000,
+                2_600,
+                b"Main thruster power output is stable across all decks.".to_vec(),
+            ),
+        ],
+    }]);
+    std::fs::write(&mkv_path, &mkv_bytes).expect("write mkv");
+
+    let store = Store::connect_memory().await.expect("connect store");
+    store
+        .upsert_title(&Title {
+            id: "title-orbital".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Orbital Horizon".to_owned(),
+            sort_name: "orbital horizon".to_owned(),
+            year: Some(2025),
+            aliases: vec![],
+            external_ids: ExternalIds {
+                imdb: Some("tt1234567".to_owned()),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("upsert title");
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "title-orbital".to_owned(),
+            },
+            None,
+            &MediaFile {
+                id: "mf-orbital".to_owned(),
+                path: mkv_path.to_string_lossy().into_owned(),
+                size_bytes: mkv_bytes.len() as u64,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: MediaProbeSummary::default(),
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned(), "th".to_owned()],
+        )
+        .await
+        .expect("import media file");
+
+    let wrong_en_srt = b"1\n00:00:10,000 --> 00:00:12,500\nGrandmother baked three apple pies for the village festival.\n";
+    let sinhala_as_thai = "1\n00:00:10,000 --> 00:00:13,000\nආයුබෝවන් කොහොමද ඔයාට අද දවස හොඳයි\n"
+        .as_bytes()
+        .to_vec();
+
+    let prov_state = Arc::new(Mutex::new(MockProviderState {
+        os_api_key: "os-key-1".to_owned(),
+        os_items: vec![
+            json!({
+                "attributes": {
+                    "language": "en",
+                    "release": "Wrong.Movie.1080p",
+                    "moviehash_match": false,
+                    "download_count": 100,
+                    "files": [{"file_id": 101}]
+                }
+            }),
+            json!({
+                "attributes": {
+                    "language": "th",
+                    "release": "Sinhala.Mislabeled.Thai",
+                    "moviehash_match": false,
+                    "download_count": 200,
+                    "files": [{"file_id": 202}]
+                }
+            }),
+        ],
+        os_files: HashMap::from([(101, wrong_en_srt.to_vec()), (202, sinhala_as_thai)]),
+        subdl_api_key: "subdl-key-1".to_owned(),
+        ..Default::default()
+    }));
+    let os_url = spawn_router(
+        Router::new()
+            .route("/api/v1/subtitles", get(handle_os_search))
+            .route("/api/v1/download", post(handle_os_download_ticket))
+            .route("/files/{file_id}", get(handle_os_file))
+            .with_state(prov_state.clone()),
+    )
+    .await;
+    prov_state.lock().unwrap().os_base_url = os_url.clone();
+
+    let os_provider: Arc<dyn SubtitleProvider> = Arc::new(
+        OpenSubtitlesProvider::new(OpenSubtitlesConfig::new(&os_url, "os-key-1")).expect("os"),
+    );
+
+    let pipeline = SubtitlePipeline::new(
+        store.clone(),
+        SubtitlePipelineConfig {
+            library_roots: vec![lib_root.clone()],
+            cache_dir: cache_dir.clone(),
+            guard: GuardConfig::default(),
+            sync: SyncConfig {
+                candidate_scales: vec![1.0],
+                ..SyncConfig::default()
+            },
+            enable_audio_sync: false,
+        },
+        vec![os_provider.clone()],
+        None,
+    )
+    .expect("init pipeline");
+
+    let query = SubtitleQuery {
+        title: "Orbital Horizon".to_owned(),
+        kind: MediaKind::Movie,
+        external_ids: ExternalIds {
+            imdb: Some("tt1234567".to_owned()),
+            ..ExternalIds::default()
+        },
+        season: None,
+        episode: None,
+        file_hash: None,
+        file_size_bytes: None,
+        languages: vec!["en".to_owned(), "th".to_owned()],
+    };
+
+    let report1 = pipeline
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-orbital".to_owned(),
+            media_path: mkv_path.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["th".to_owned(), "en".to_owned()],
+        })
+        .await
+        .expect("run 1");
+
+    assert_eq!(report1.outcomes[0].language, "en");
+    assert!(matches!(
+        report1.outcomes[0].state,
+        SubtitleJobState::Ready { ref source, .. } if source.starts_with("embedded:")
+    ));
+    assert!(!report1.outcomes[0].embedded_cache_hit);
+    assert!(movie_dir.join("Orbital Horizon (2025).en.srt").exists());
+
+    assert_eq!(report1.outcomes[1].language, "th");
+    assert!(matches!(
+        report1.outcomes[1].state,
+        SubtitleJobState::Failed { .. }
+    ));
+    assert!(!movie_dir.join("Orbital Horizon (2025).th.srt").exists());
+
+    let events_after_1 = store.events_after(0).await.expect("events after 1");
+    assert!(
+        !events_after_1
+            .iter()
+            .any(|e| e.event_type == "library.ready"),
+        "library.ready must NOT fire before Thai passes the guard"
+    );
+
+    let shifted_thai_srt = "1\n00:00:12,500 --> 00:00:15,000\nกัปตัน เซ็นเซอร์วงโคจรตรวจพบยานที่กำลังเข้ามา\n\n2\n00:00:17,500 --> 00:00:20,500\nเปิดเกราะนำทางและเปิดช่องสัญญาณสื่อสารทันที\n\n3\n00:00:24,500 --> 00:00:27,300\nเตรียมความพร้อมลูกเรือทุกคนก่อนเข้าสู่ชั้นบรรยากาศ\n\n4\n00:00:30,500 --> 00:00:33,100\nพลังงานเครื่องยนต์หลักอยู่ในระดับเสถียรแล้วครับ\n";
+    let (win874_bytes, _, _) = WINDOWS_874.encode(shifted_thai_srt);
+    let (mojibake_str, _, _) = WINDOWS_1252.decode(&win874_bytes);
+    let zipped_thai = make_zip_bytes("orbital.th.srt", mojibake_str.as_bytes());
+
+    let subdl_state = Arc::new(Mutex::new(MockProviderState {
+        subdl_api_key: "subdl-key-1".to_owned(),
+        subdl_items: vec![json!({
+            "url": "orbital_th.zip",
+            "lang": "TH",
+            "release_name": "Orbital.Horizon.2025.1080p",
+            "hi": false
+        })],
+        subdl_files: HashMap::from([("orbital_th.zip".to_owned(), zipped_thai)]),
+        ..Default::default()
+    }));
+    let subdl_url = spawn_router(
+        Router::new()
+            .route("/api/v1/subtitles", get(handle_subdl_search))
+            .route("/subtitle/{name}", get(handle_subdl_file))
+            .with_state(subdl_state),
+    )
+    .await;
+    let subdl_provider: Arc<dyn SubtitleProvider> =
+        Arc::new(SubdlProvider::new(SubdlConfig::new(&subdl_url, "subdl-key-1")).expect("subdl"));
+
+    let pipeline2 = SubtitlePipeline::new(
+        store.clone(),
+        SubtitlePipelineConfig {
+            library_roots: vec![lib_root.clone()],
+            cache_dir: cache_dir.clone(),
+            guard: GuardConfig::default(),
+            sync: SyncConfig {
+                candidate_scales: vec![1.0],
+                ..SyncConfig::default()
+            },
+            enable_audio_sync: false,
+        },
+        vec![os_provider, subdl_provider],
+        None,
+    )
+    .expect("pipeline 2");
+
+    let report2 = pipeline2
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-orbital".to_owned(),
+            media_path: mkv_path.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["th".to_owned()],
+        })
+        .await
+        .expect("run 2");
+    assert!(report2.outcomes[0].embedded_cache_hit);
+    assert_eq!(
+        report2.outcomes[0].repaired_encoding.as_deref(),
+        Some("windows-874-mojibake")
+    );
+    assert!(matches!(
+        report2.outcomes[0].state,
+        SubtitleJobState::Ready { synced: true, .. }
+    ));
+
+    let th_sidecar = movie_dir.join("Orbital Horizon (2025).th.srt");
+    let saved_th_cues =
+        parse_srt(&std::fs::read_to_string(&th_sidecar).expect("read th srt")).expect("parse th");
+    assert_eq!(saved_th_cues.len(), 4);
+    assert!((saved_th_cues[0].start_ms - 10_000).abs() <= 100);
+
+    let events_after_2 = store.events_after(0).await.expect("events after 2");
+    let ready_events: Vec<_> = events_after_2
+        .iter()
+        .filter(|e| e.event_type == "library.ready" && e.entity_id.as_deref() == Some("mf-orbital"))
+        .collect();
+    assert_eq!(ready_events.len(), 1);
+
+    let mkv_path_2 = movie_dir.join("Orbital Horizon Part 2 (2025).mkv");
+    std::fs::write(&mkv_path_2, &mkv_bytes).expect("write mkv 2");
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "title-orbital".to_owned(),
+            },
+            None,
+            &MediaFile {
+                id: "mf-orbital-2".to_owned(),
+                path: mkv_path_2.to_string_lossy().into_owned(),
+                size_bytes: mkv_bytes.len() as u64,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: MediaProbeSummary::default(),
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned(), "th".to_owned()],
+        )
+        .await
+        .expect("import media file 2");
+
+    let llm_state = Arc::new(Mutex::new(MockLlmState {
+        expected_token: "llm-token-1".to_owned(),
+        response_mode: "dropped_line".to_owned(),
+        redirect_to: None,
+    }));
+    let llm_url = spawn_router(
+        Router::new()
+            .route("/v1/chat/completions", post(handle_llm_chat))
+            .with_state(llm_state.clone()),
+    )
+    .await;
+    let translator = Arc::new(
+        LlmTranslator::new(LlmTranslatorConfig::new(
+            &llm_url,
+            "llm-token-1",
+            "test-model",
+        ))
+        .expect("translator"),
+    );
+
+    let pipeline_llm = SubtitlePipeline::new(
+        store.clone(),
+        SubtitlePipelineConfig {
+            library_roots: vec![lib_root.clone()],
+            cache_dir,
+            guard: GuardConfig::default(),
+            sync: SyncConfig::default(),
+            enable_audio_sync: false,
+        },
+        vec![],
+        Some(translator),
+    )
+    .expect("pipeline llm");
+
+    let bad_llm_report = pipeline_llm
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-orbital-2".to_owned(),
+            media_path: mkv_path_2.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned(), "th".to_owned()],
+        })
+        .await
+        .expect("bad llm handled");
+    assert!(matches!(
+        bad_llm_report.outcomes[1].state,
+        SubtitleJobState::Failed { .. }
+    ));
+    assert!(
+        !movie_dir
+            .join("Orbital Horizon Part 2 (2025).th.srt")
+            .exists()
+    );
+
+    llm_state.lock().unwrap().response_mode = "ok".to_owned();
+    let good_llm_report = pipeline_llm
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-orbital-2".to_owned(),
+            media_path: mkv_path_2.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned(), "th".to_owned()],
+        })
+        .await
+        .expect("good llm succeeds");
+    assert!(matches!(
+        good_llm_report.outcomes[1].state,
+        SubtitleJobState::Ready { ref source, synced: true, .. } if source == "llm-translate"
+    ));
+
+    let translated_cues = parse_srt(
+        &std::fs::read_to_string(movie_dir.join("Orbital Horizon Part 2 (2025).th.srt"))
+            .expect("read translated srt"),
+    )
+    .expect("parse translated");
+    assert_eq!(translated_cues.len(), 4);
+    assert_eq!(translated_cues[0].start_ms, 10_000);
+    assert_eq!(translated_cues[0].end_ms, 12_500);
+    assert_eq!(translated_cues[3].start_ms, 28_000);
+    assert_eq!(translated_cues[3].end_ms, 30_600);
+
+    let ready_2 = store
+        .events_after(0)
+        .await
+        .expect("events after llm")
+        .into_iter()
+        .filter(|e| {
+            e.event_type == "library.ready" && e.entity_id.as_deref() == Some("mf-orbital-2")
+        })
+        .count();
+    assert_eq!(ready_2, 1);
+
+    let outside_path = dir.path().join("escaped.mkv");
+    std::fs::write(&outside_path, &mkv_bytes).expect("write outside");
+    let escape_err = pipeline_llm
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-escape".to_owned(),
+            media_path: outside_path,
+            query,
+            wanted_languages: vec!["en".to_owned()],
+        })
+        .await
+        .expect_err("path outside library_roots must be rejected");
+    assert!(matches!(escape_err, SubtitleError::PathContainment { .. }));
+}

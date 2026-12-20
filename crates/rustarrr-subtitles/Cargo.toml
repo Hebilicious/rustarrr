@@ -9,4 +9,25 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+encoding_rs = "0.8.44"
+flate2 = "1.1.11"
+matroska-demuxer = "0.8.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query"] }
 rustarrr-domain.workspace = true
+rustarrr-store.workspace = true
+rustfft = "6.4.1"
+serde.workspace = true
+serde_json.workspace = true
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "mkv", "isomp4", "wav", "pcm", "aac", "mp3", "flac", "vorbis"] }
+thiserror.workspace = true
+tokio = { version = "1.54.2", features = ["rt", "sync"] }
+url = "2.5.9"
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+axum = "0.8.9"
+chrono = { workspace = true, features = ["clock", "std"] }
+proptest = "1.12.0"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
