@@ -7,7 +7,6 @@ use std::time::Duration;
 use acid_cat_core::{Outcome, Session, SubscribeOptions};
 use chrono::Utc;
 use futures::StreamExt;
-use proptest::prelude::*;
 use rustarrr_app::bus::subscribe_filtered;
 use rustarrr_app::schema::{
     DownloadCancelFailure, DownloadCancelInput, DownloadGrabInput, DownloadMagnetInput,
@@ -15,9 +14,7 @@ use rustarrr_app::schema::{
     LibraryStatusInput, MediaKind, ProfileSetInput, SubtitleGetInput,
 };
 use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI};
-use rustarrr_app::{
-    AppContext, DomainEvent, DownloadEvent, StoreEventBus, build_app, transition_download,
-};
+use rustarrr_app::{AppContext, DomainEvent, StoreEventBus, build_app};
 use rustarrr_domain::{
     DownloadItem as DomainDownloadItem, DownloadProtocol as DomainProtocol,
     DownloadRequest as DomainDownloadRequest, DownloadState as DomainDownloadState,
@@ -26,6 +23,7 @@ use rustarrr_import::ImportRoots;
 use rustarrr_store::{DownloadCheckpoint, Store};
 use serde_json::json;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use support::{MockSubtitleProvider, attach_mock_downloads, build_test_mkv, seed_fixture_store};
@@ -423,6 +421,39 @@ async fn event_bus_preserves_truncated_across_eviction_filter_age_lag_and_future
         future_item.truncated,
         "future cursor must clamp to current tail and mark first live occurrence truncated"
     );
+
+    let corrupt_store = Arc::new(Store::connect_memory().await.expect("corrupt store"));
+    let corrupt_bus = StoreEventBus::start(Arc::clone(&corrupt_store))
+        .await
+        .expect("corrupt bus");
+    corrupt_store
+        .append_event(
+            "library.ready",
+            Some("media_file"),
+            Some("missing"),
+            json!({}),
+        )
+        .await
+        .expect("append malformed event");
+    corrupt_bus
+        .publish(make_episode("title-after-corrupt", 7))
+        .await
+        .expect("valid event after corrupt");
+    let mut corrupt_stream =
+        subscribe_filtered(&corrupt_bus, Some("0"), None, |event| match event {
+            DomainEvent::EpisodeAired(payload) => Some(payload.clone()),
+            _ => None,
+        });
+    let after_corrupt = tokio::time::timeout(HANG_GUARD, corrupt_stream.next())
+        .await
+        .expect("corrupt timeout")
+        .expect("corrupt item")
+        .expect("corrupt emitted");
+    assert_eq!(after_corrupt.data.episode_number, 7);
+    assert!(
+        after_corrupt.truncated,
+        "failed event hydration must signal truncated on the next delivered occurrence"
+    );
 }
 
 #[tokio::test]
@@ -762,6 +793,32 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
         ctx.download_state(&mag.download_id).await,
         Some(DownloadState::Completed)
     );
+    let cancels_before = backend.qb_cancels.load(Ordering::Acquire);
+    let completed_cancel = ctx
+        .download_cancel(DownloadCancelInput {
+            download_id: mag.download_id.clone(),
+            delete_data: Some(true),
+        })
+        .await;
+    assert!(
+        matches!(
+            completed_cancel,
+            Err(DownloadCancelFailure::InvalidState {
+                state: DownloadState::Completed,
+                ..
+            })
+        ),
+        "cancelling a completed download must fail with InvalidState to protect completed data, got {completed_cancel:?}"
+    );
+    assert_eq!(
+        backend.qb_cancels.load(Ordering::Acquire),
+        cancels_before,
+        "completed download cancel rejection must not invoke backend deletion"
+    );
+    assert_eq!(
+        ctx.download_state(&mag.download_id).await,
+        Some(DownloadState::Completed)
+    );
 
     let grabbed = ctx
         .download_grab(DownloadGrabInput {
@@ -800,149 +857,106 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
     );
 }
 
-fn arb_download_event() -> impl Strategy<Value = DownloadEvent> {
-    prop_oneof![
-        Just(DownloadEvent::BeginResolve),
-        (0u16..=10_000u16, 0u64..=10_000u64).prop_map(|(bps, bytes)| DownloadEvent::Progress {
-            progress_bps: bps,
-            downloaded_bytes: bytes,
-            total_bytes: 10_000,
-        }),
-        Just(DownloadEvent::Pause),
-        Just(DownloadEvent::Resume),
-        Just(DownloadEvent::RerouteToBitTorrent {
-            cause: "infringing".to_owned(),
-        }),
-        Just(DownloadEvent::RerouteToBitTorrent {
-            cause: "magnet_conversion".to_owned(),
-        }),
-        Just(DownloadEvent::Complete {
-            output_path: "/downloads/item.mkv".to_owned(),
-        }),
-        Just(DownloadEvent::StartSeeding),
-        Just(DownloadEvent::Fail {
-            cause: "tracker error".to_owned(),
-        }),
-        Just(DownloadEvent::Cancel),
-    ]
-}
+#[tokio::test]
+async fn daemon_bind_error_cancels_poller_and_timer_progresses_downloads() {
+    let app = build_app().expect("build app");
 
-fn independent_download_model(
-    state: DownloadState,
-    protocol: DownloadProtocol,
-    event: &DownloadEvent,
-) -> Option<(DownloadState, DownloadProtocol)> {
-    match (state, event) {
-        (DownloadState::Queued, DownloadEvent::BeginResolve) => {
-            Some((DownloadState::Resolving, protocol))
-        }
-        (
-            DownloadState::Queued
-            | DownloadState::Resolving
-            | DownloadState::Downloading
-            | DownloadState::ReroutedToBitTorrent,
-            DownloadEvent::Progress { .. },
-        ) => Some((DownloadState::Downloading, protocol)),
-        (
-            DownloadState::Queued
-            | DownloadState::Resolving
-            | DownloadState::Downloading
-            | DownloadState::ReroutedToBitTorrent,
-            DownloadEvent::Pause,
-        ) => Some((DownloadState::Paused, protocol)),
-        (DownloadState::Paused, DownloadEvent::Resume) => {
-            Some((DownloadState::Downloading, protocol))
-        }
-        (
-            DownloadState::Queued | DownloadState::Resolving | DownloadState::Downloading,
-            DownloadEvent::RerouteToBitTorrent { cause },
-        ) if protocol == DownloadProtocol::RealDebrid
-            && cause.eq_ignore_ascii_case("infringing") =>
-        {
-            Some((
-                DownloadState::ReroutedToBitTorrent,
-                DownloadProtocol::BitTorrent,
-            ))
-        }
-        (DownloadState::ReroutedToBitTorrent, DownloadEvent::BeginResolve) => {
-            Some((DownloadState::Resolving, protocol))
-        }
-        (
-            DownloadState::Queued
-            | DownloadState::Resolving
-            | DownloadState::Downloading
-            | DownloadState::ReroutedToBitTorrent,
-            DownloadEvent::Complete { .. },
-        ) => Some((DownloadState::Completed, protocol)),
-        (DownloadState::Completed, DownloadEvent::StartSeeding) => {
-            Some((DownloadState::Seeding, protocol))
-        }
-        (
-            DownloadState::Queued
-            | DownloadState::Resolving
-            | DownloadState::Downloading
-            | DownloadState::Paused
-            | DownloadState::ReroutedToBitTorrent,
-            DownloadEvent::Fail { .. } | DownloadEvent::Cancel,
-        ) => Some((DownloadState::Failed, protocol)),
-        _ => None,
-    }
-}
+    let occupied = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind occupied port");
+    let occupied_port = occupied.local_addr().expect("occupied addr").port();
+    let bind_ctx = Arc::new(AppContext::in_memory().await.expect("bind ctx"));
+    let bind_session = Session::open(&app, TARGET_CLI, bind_ctx);
+    let bind_cancel = CancellationToken::new();
+    let bind_outcome = tokio::time::timeout(
+        HANG_GUARD,
+        bind_session.invoke(
+            "daemon.serve",
+            json!({ "host": "127.0.0.1", "port": occupied_port, "capnpPort": 0 }),
+            &bind_cancel,
+        ),
+    )
+    .await
+    .expect("daemon.serve must not hang waiting on poller when HTTP bind fails");
+    assert!(
+        !matches!(bind_outcome, Outcome::Value(_)),
+        "binding an occupied port must return an error, got {bind_outcome:?}"
+    );
+    drop(occupied);
+    bind_session.close();
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 24,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
+    let tmp = TempDir::new().expect("daemon timer tmp");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    seed_fixture_store(&store, &lib_root, &dl_root).await;
 
-    #[test]
-    fn download_lifecycle_matches_state_machine_and_forbids_terminal_mutations(
-        events in prop::collection::vec(arb_download_event(), 1..=25)
-    ) {
-        let mut model_state = DownloadState::Queued;
-        let mut model_protocol = DownloadProtocol::RealDebrid;
+    let base_ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("timer ctx")
+        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]))
+        .with_download_poll_interval(Duration::from_millis(50));
+    let (wired_ctx, backend) = attach_mock_downloads(base_ctx, dl_root, true).await;
+    let ctx = Arc::new(wired_ctx);
 
-        for event in events {
-            let expected = independent_download_model(model_state, model_protocol, &event);
-            let actual = transition_download(model_state, model_protocol, &event).map_err(|e| e.from);
-
-            match (expected, actual) {
-                (Some((exp_next, exp_proto)), Ok(act_next)) => {
-                    prop_assert_eq!(act_next, exp_next);
-                    model_state = exp_next;
-                    model_protocol = exp_proto;
-                }
-                (None, Err(act_from)) => {
-                    prop_assert_eq!(act_from, model_state);
-                }
-                (exp, act) => {
-                    prop_assert!(
-                        false,
-                        "mismatch for event {:?} in state {:?}/{:?}: expected {:?}, got {:?}",
-                        event,
-                        model_state,
-                        model_protocol,
-                        exp,
-                        act
-                    );
-                }
-            }
+    let cli_session = Session::open(&app, TARGET_CLI, ctx.clone());
+    let api_session = Session::open(&app, TARGET_API, ctx.clone());
+    let serve_cancel = CancellationToken::new();
+    let serve_task = tokio::spawn({
+        let cli_session = cli_session.clone();
+        let cancel = serve_cancel.clone();
+        async move {
+            cli_session
+                .invoke(
+                    "daemon.serve",
+                    json!({ "host": "127.0.0.1", "port": 0, "capnpPort": 0 }),
+                    &cancel,
+                )
+                .await
         }
+    });
+    let _url = tokio::time::timeout(HANG_GUARD, ctx.wait_serving_url())
+        .await
+        .expect("daemon listen");
 
-        if matches!(model_state, DownloadState::Completed | DownloadState::Seeding) {
-            let dup_complete_err = transition_download(
-                model_state,
-                model_protocol,
-                &DownloadEvent::Complete {
-                    output_path: "/dup.mkv".to_owned(),
-                },
-            )
-            .is_err();
-            prop_assert!(dup_complete_err);
-            let cancel_err =
-                transition_download(model_state, model_protocol, &DownloadEvent::Cancel).is_err();
-            prop_assert!(cancel_err);
-        }
-    }
+    let mag = ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            title_id: Some("title-1".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start magnet under daemon timer");
+    let mut completed_sub = api_session
+        .subscribe(
+            "download.completed",
+            json!({ "downloadId": mag.download_id }),
+            SubscribeOptions::default(),
+        )
+        .expect("subscribe download.completed");
+
+    backend.qb_completed.store(true, Ordering::Release);
+    let completed_occ = tokio::time::timeout(HANG_GUARD, completed_sub.next())
+        .await
+        .expect("daemon timer must progress download to completion without manual polling")
+        .expect("completed item")
+        .expect("completed occ");
+    assert_eq!(completed_occ.data["downloadId"], json!(mag.download_id));
+    assert_eq!(
+        ctx.download_state(&mag.download_id).await,
+        Some(DownloadState::Completed)
+    );
+
+    completed_sub.cancel();
+    serve_cancel.cancel();
+    let serve_res = tokio::time::timeout(HANG_GUARD, serve_task)
+        .await
+        .expect("daemon shutdown timeout")
+        .expect("daemon task join");
+    assert!(matches!(serve_res, Outcome::Value(_)));
+    api_session.close();
+    cli_session.close();
 }

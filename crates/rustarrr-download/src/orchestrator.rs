@@ -1445,6 +1445,7 @@ impl DownloadOrchestrator {
                 "download.failed",
                 json!({
                     "download_id": job.download_id,
+                    "protocol": job.machine.protocol(),
                     "cancelled": true,
                     "delete_files": delete_files,
                 }),

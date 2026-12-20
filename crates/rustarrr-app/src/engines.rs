@@ -1,11 +1,10 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use futures::future::join_all;
 use rustarrr_domain::{
     CanonStatus as DomainCanonStatus, DownloadProtocol as DomainProtocol,
     DownloadState as DomainDownloadState, Episode, EpisodeMetadata, ExtensionError,
@@ -14,11 +13,10 @@ use rustarrr_domain::{
     MediaKind as DomainMediaKind, PolicyDecision, RuleScore as DomainRuleScore, SubtitleFile,
     Title, TitleMetadata,
 };
-use rustarrr_indexers::backoff::classify_error;
 use rustarrr_indexers::{
-    AttemptGate, BackoffEvent, BackoffMachine, BackoffPolicy, BackoffState, CardigannIndexer,
-    CardigannOptions, DefinitionLoader, FailureKind, FanoutReport, IndexerOutcome, KnabenConfig,
-    KnabenIndexer, SubsPleaseConfig, SubsPleaseIndexer, TorznabConfig, TorznabIndexer,
+    BackoffPolicy, BackoffState, CardigannIndexer, CardigannOptions, DefinitionLoader,
+    FanoutReport, IndexerManager, KnabenConfig, KnabenIndexer, SubsPleaseConfig, SubsPleaseIndexer,
+    TorznabConfig, TorznabIndexer,
 };
 use rustarrr_meta::{MetadataRouter, evaluate_aired_guard};
 use rustarrr_parse::parse_release;
@@ -99,44 +97,8 @@ impl Indexer for NamedIndexer {
     }
 }
 
-pub struct ManagedIndexerTarget {
-    pub indexer: Arc<dyn Indexer>,
-    pub backoff: Arc<Mutex<BackoffMachine>>,
-    pub timeout: Duration,
-}
-
-struct ProbeGuard {
-    backoff: Arc<Mutex<BackoffMachine>>,
-    attempt_id: u64,
-    is_probe: bool,
-    settled: bool,
-}
-
-impl ProbeGuard {
-    fn disarm(&mut self) {
-        self.settled = true;
-    }
-}
-
-impl Drop for ProbeGuard {
-    fn drop(&mut self) {
-        if self.is_probe
-            && !self.settled
-            && let Ok(mut guard) = self.backoff.lock()
-        {
-            guard.apply(
-                BackoffEvent::ProbeCancelled {
-                    attempt_id: self.attempt_id,
-                },
-                Utc::now(),
-            );
-        }
-    }
-}
-
 pub struct IndexerRuntime {
-    entries: HashMap<String, ManagedIndexerTarget>,
-    policy: BackoffPolicy,
+    pub manager: IndexerManager,
     pub definition_loader: Option<DefinitionLoader>,
     pub default_timeout: Duration,
 }
@@ -144,79 +106,39 @@ pub struct IndexerRuntime {
 impl IndexerRuntime {
     pub fn new(default_timeout: Duration, definition_loader: Option<DefinitionLoader>) -> Self {
         Self {
-            entries: HashMap::new(),
-            policy: BackoffPolicy::default(),
+            manager: IndexerManager::new(BackoffPolicy::default(), default_timeout),
             definition_loader,
             default_timeout,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.manager.is_empty()
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.entries.contains_key(id)
+        self.manager.contains(id)
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<dyn Indexer>> {
-        self.entries.get(id).map(|e| Arc::clone(&e.indexer))
+        self.manager.get(id)
     }
 
     pub fn register(&mut self, indexer: Arc<dyn Indexer>) {
-        let id = indexer.id().to_owned();
-        if let Some(existing) = self.entries.get_mut(&id) {
-            existing.indexer = indexer;
-        } else {
-            self.entries.insert(
-                id,
-                ManagedIndexerTarget {
-                    indexer,
-                    backoff: Arc::new(Mutex::new(BackoffMachine::new(self.policy))),
-                    timeout: self.default_timeout,
-                },
-            );
-        }
+        self.manager.upsert(indexer);
     }
 
     pub fn seed_backoff(
-        &mut self,
+        &self,
         indexer_id: &str,
         until: Option<DateTime<Utc>>,
         cause: Option<String>,
     ) {
-        let Some(entry) = self.entries.get(indexer_id) else {
-            return;
-        };
-        let now = Utc::now();
-        let Ok(mut guard) = entry.backoff.lock() else {
-            return;
-        };
-        match until {
-            Some(dt) if dt > now => {
-                let remaining = (dt - now).num_seconds().max(1) as u64;
-                guard.apply(
-                    BackoffEvent::Failure {
-                        attempt_id: None,
-                        cause: cause.unwrap_or_else(|| "Indexer backed off".to_owned()),
-                        kind: FailureKind::Other,
-                        retry_after_secs: Some(remaining),
-                    },
-                    now,
-                );
-            }
-            _ => {
-                guard.apply(BackoffEvent::Success { attempt_id: None }, now);
-            }
-        }
+        self.manager.seed_backoff(indexer_id, until, cause);
     }
 
     pub fn record_test_success(&self, indexer_id: &str) {
-        if let Some(entry) = self.entries.get(indexer_id)
-            && let Ok(mut guard) = entry.backoff.lock()
-        {
-            guard.apply(BackoffEvent::Success { attempt_id: None }, Utc::now());
-        }
+        self.manager.record_test_success(indexer_id);
     }
 
     pub fn record_test_failure(
@@ -224,61 +146,23 @@ impl IndexerRuntime {
         indexer_id: &str,
         err: &ExtensionError,
     ) -> Option<DateTime<Utc>> {
-        let entry = self.entries.get(indexer_id)?;
-        let (kind, cause, retry_after_secs) = classify_error(err);
-        let Ok(mut guard) = entry.backoff.lock() else {
-            return None;
-        };
-        let state = guard.apply(
-            BackoffEvent::Failure {
-                attempt_id: None,
-                cause,
-                kind,
-                retry_after_secs,
-            },
-            Utc::now(),
-        );
-        match state {
-            BackoffState::Degraded { next_retry_at, .. }
-            | BackoffState::Tripped { next_retry_at, .. }
-            | BackoffState::Probing { next_retry_at, .. } => Some(*next_retry_at),
-            BackoffState::Healthy => None,
-        }
+        self.manager.record_test_failure(indexer_id, err)
     }
 
-    pub fn snapshot_targets(&self, filter_ids: Option<&[String]>) -> Vec<ManagedIndexerTarget> {
-        let ids: Vec<String> = match filter_ids {
-            Some(requested) => requested.to_vec(),
-            None => {
-                let mut all: Vec<String> = self.entries.keys().cloned().collect();
-                all.sort();
-                all
-            }
-        };
-        ids.into_iter()
-            .filter_map(|id| {
-                self.entries.get(&id).map(|e| ManagedIndexerTarget {
-                    indexer: Arc::clone(&e.indexer),
-                    backoff: Arc::clone(&e.backoff),
-                    timeout: e.timeout,
-                })
-            })
-            .collect()
+    pub fn backoff_state(&self, indexer_id: &str) -> Option<BackoffState> {
+        self.manager.backoff_state(indexer_id)
+    }
+
+    pub async fn search_filtered(
+        &self,
+        query: &IndexerQuery,
+        filter_ids: Option<&[String]>,
+    ) -> FanoutReport {
+        self.manager.search_filtered(query, filter_ids).await
     }
 
     pub fn health_issues(&self) -> Vec<DomainHealthIssue> {
-        let mut ids: Vec<&String> = self.entries.keys().collect();
-        ids.sort();
-        let mut issues = Vec::new();
-        for id in ids {
-            if let Some(entry) = self.entries.get(id)
-                && let Ok(guard) = entry.backoff.lock()
-                && let Some(issue) = guard.health_issue(&format!("indexer:{id}"))
-            {
-                issues.push(issue);
-            }
-        }
-        issues
+        self.manager.health_issues()
     }
 
     pub async fn instantiate_from_record(
@@ -364,156 +248,6 @@ impl IndexerRuntime {
                 }))
             }
         }
-    }
-}
-
-pub async fn run_indexer_fanout(
-    targets: Vec<ManagedIndexerTarget>,
-    query: &IndexerQuery,
-) -> FanoutReport {
-    let now = Utc::now();
-    let futures = targets.into_iter().map(|target| async move {
-        let indexer_id = target.indexer.id().to_owned();
-        let reserved = {
-            let Ok(mut guard) = target.backoff.lock() else {
-                return IndexerOutcome::Failed {
-                    indexer_id,
-                    cause: "indexer backoff lock poisoned".to_owned(),
-                    retry_after: None,
-                };
-            };
-            match guard.begin_attempt(now) {
-                AttemptGate::Allowed { attempt_id } => Ok((attempt_id, false)),
-                AttemptGate::ProbeReserved { attempt_id } => Ok((attempt_id, true)),
-                AttemptGate::Blocked { retry_after, cause }
-                | AttemptGate::ProbeInFlight { retry_after, cause } => Err((retry_after, cause)),
-            }
-        };
-        let (attempt_id, is_probe) = match reserved {
-            Ok(pair) => pair,
-            Err((retry_after, cause)) => {
-                return IndexerOutcome::BackedOff {
-                    indexer_id,
-                    cause,
-                    retry_after,
-                };
-            }
-        };
-
-        let mut guard = ProbeGuard {
-            backoff: Arc::clone(&target.backoff),
-            attempt_id,
-            is_probe,
-            settled: false,
-        };
-        let result = tokio::time::timeout(target.timeout, target.indexer.search(query)).await;
-        let settled_at = Utc::now();
-        let attempt_opt = (attempt_id > 0).then_some(attempt_id);
-
-        let outcome = match result {
-            Ok(Ok(releases)) => {
-                if let Ok(mut b) = target.backoff.lock() {
-                    b.apply(
-                        BackoffEvent::Success {
-                            attempt_id: attempt_opt,
-                        },
-                        settled_at,
-                    );
-                }
-                IndexerOutcome::Succeeded {
-                    indexer_id,
-                    releases,
-                }
-            }
-            Ok(Err(err)) => {
-                let (kind, cause, retry_after_secs) = classify_error(&err);
-                let retry_after = record_backoff_failure(
-                    &target.backoff,
-                    attempt_opt,
-                    cause.clone(),
-                    kind,
-                    retry_after_secs,
-                    settled_at,
-                );
-                IndexerOutcome::Failed {
-                    indexer_id,
-                    cause,
-                    retry_after,
-                }
-            }
-            Err(_) => {
-                let cause = format!("indexer timed out after {}ms", target.timeout.as_millis());
-                let retry_after = record_backoff_failure(
-                    &target.backoff,
-                    attempt_opt,
-                    cause.clone(),
-                    FailureKind::Timeout,
-                    None,
-                    settled_at,
-                );
-                IndexerOutcome::Failed {
-                    indexer_id,
-                    cause,
-                    retry_after,
-                }
-            }
-        };
-        guard.disarm();
-        outcome
-    });
-
-    let outcomes = join_all(futures).await;
-    let mut seen = HashSet::new();
-    let mut releases = Vec::new();
-    for outcome in &outcomes {
-        if let IndexerOutcome::Succeeded {
-            releases: batch, ..
-        } = outcome
-        {
-            for rel in batch {
-                let key = rel
-                    .info_hash
-                    .as_deref()
-                    .map(|h| format!("ih:{}", h.to_ascii_lowercase()))
-                    .or_else(|| {
-                        rel.magnet_uri
-                            .as_deref()
-                            .map(|m| format!("mag:{}", m.to_ascii_lowercase()))
-                    })
-                    .unwrap_or_else(|| format!("guid:{}:{}", rel.indexer_id, rel.guid));
-                if seen.insert(key) {
-                    releases.push(rel.clone());
-                }
-            }
-        }
-    }
-    FanoutReport { releases, outcomes }
-}
-
-fn record_backoff_failure(
-    backoff: &Mutex<BackoffMachine>,
-    attempt_id: Option<u64>,
-    cause: String,
-    kind: FailureKind,
-    retry_after_secs: Option<u64>,
-    now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    let Ok(mut guard) = backoff.lock() else {
-        return None;
-    };
-    match guard.apply(
-        BackoffEvent::Failure {
-            attempt_id,
-            cause,
-            kind,
-            retry_after_secs,
-        },
-        now,
-    ) {
-        BackoffState::Degraded { next_retry_at, .. }
-        | BackoffState::Tripped { next_retry_at, .. }
-        | BackoffState::Probing { next_retry_at, .. } => Some(*next_retry_at),
-        BackoffState::Healthy => None,
     }
 }
 

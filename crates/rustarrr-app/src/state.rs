@@ -20,14 +20,14 @@ use rustarrr_import::{
     ImportError as MediaImportError, ImportMode, ImportRequest, ImportRoots, ImportRunner,
     JellyfinClient, JellyfinConfig, LibraryDeleter, MediaNaming,
 };
-use rustarrr_indexers::{DefinitionLoader, IndexerOutcome};
+use rustarrr_indexers::{BackoffState, DefinitionLoader, IndexerOutcome};
 use rustarrr_meta::{
     MetadataRouter, MetadataRouterConfig, RadarrProxyConfig, RadarrProxyProvider, SkyHookConfig,
     SkyHookProvider, SurrealMetadataCache, TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider,
 };
 use rustarrr_store::{
-    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, ProfileRecord, RecordRef,
-    RulePackRecord, Store, StoreConfig, StoreCredentials, StoreError, StoreResult,
+    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, ProfileRecord, RulePackRecord,
+    Store, StoreConfig, StoreCredentials, StoreError, StoreResult,
 };
 use rustarrr_subtitles::{
     GuardConfig, LlmTranslator, LlmTranslatorConfig, OpenSubtitlesConfig, OpenSubtitlesProvider,
@@ -39,7 +39,7 @@ use rustarrr_subtitles::{
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
-use tokio::sync::{RwLock as AsyncRwLock, watch};
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::bus::{DomainEvent, EventBus, EventEnvelope, StoreEventBus};
 use crate::engines::{
@@ -49,8 +49,7 @@ use crate::engines::{
     from_domain_external_ids, from_domain_health_issue, from_domain_kind, from_domain_media_file,
     from_domain_protocol, from_domain_subtitle, indexer_record_to_schema,
     parse_external_ids_from_title_id, profile_record_to_policy_profile, profile_record_to_schema,
-    rule_pack_to_schema, run_indexer_fanout, to_domain_kind, to_domain_protocol,
-    validate_policy_source,
+    rule_pack_to_schema, to_domain_kind, to_domain_protocol, validate_policy_source,
 };
 use crate::importer::{
     AppEndpointConfig, CategoryCount, ImportConfig, ImportError, ImportReport, run_dry_run_import,
@@ -270,9 +269,11 @@ pub struct AppContext {
     import_sources: Option<Arc<ImportConfig>>,
     metadata_router: Option<Arc<MetadataRouter>>,
     indexers: Arc<AsyncRwLock<IndexerRuntime>>,
+    backoff_persist_lock: Arc<AsyncMutex<()>>,
     download_orchestrator: Option<Arc<DownloadOrchestrator>>,
     download_clients: Arc<HashMap<DomainProtocol, Arc<dyn DownloadClient>>>,
     configured_protocols: Arc<HashSet<DomainProtocol>>,
+    download_poll_interval: Duration,
     import_roots: Option<ImportRoots>,
     media_server: Option<Arc<JellyfinClient>>,
     subtitle_providers: Arc<Vec<Arc<dyn SubtitleProvider>>>,
@@ -301,9 +302,11 @@ impl AppContext {
                 Duration::from_secs(30),
                 None,
             ))),
+            backoff_persist_lock: Arc::new(AsyncMutex::new(())),
             download_orchestrator: None,
             download_clients: Arc::new(HashMap::new()),
             configured_protocols: Arc::new(HashSet::new()),
+            download_poll_interval: Duration::from_secs(5),
             import_roots: None,
             media_server: None,
             subtitle_providers: Arc::new(Vec::new()),
@@ -414,8 +417,28 @@ impl AppContext {
             ) {
                 continue;
             }
+            if self
+                .store
+                .get_download(&snap.download_id)
+                .await
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                continue;
+            }
             let _ = orch.poll_download(&snap.download_id).await;
         }
+    }
+
+    pub fn with_download_poll_interval(&self, interval: Duration) -> Self {
+        let mut next = self.clone();
+        next.download_poll_interval = interval.max(Duration::from_millis(10));
+        next
+    }
+
+    pub fn download_poll_interval(&self) -> Duration {
+        self.download_poll_interval
     }
 
     fn record_startup_issue(&self, issue: HealthIssue) {
@@ -910,13 +933,6 @@ impl AppContext {
             added_at: Utc::now(),
         };
 
-        self.store
-            .upsert_title(&title)
-            .await
-            .map_err(|_| LibraryAddFailure::TitleNotFound {
-                title_id: input.title_id.clone(),
-            })?;
-
         let mut season_numbers: BTreeSet<u32> =
             input.seasons.unwrap_or_default().into_iter().collect();
         if let Some(meta) = &enriched {
@@ -928,67 +944,56 @@ impl AppContext {
             season_numbers.insert(1);
         }
 
-        let mut created_records = vec![RecordRef {
-            table: "title".to_owned(),
-            id: title.id.clone(),
-        }];
-
-        for season_number in &season_numbers {
-            let season = Season {
+        let seasons: Vec<Season> = season_numbers
+            .iter()
+            .map(|season_number| Season {
                 id: format!("{}-s{season_number:02}", title.id),
                 title_id: title.id.clone(),
                 season_number: *season_number,
                 monitored,
-            };
-            if self.store.upsert_season(&season).await.is_err() {
-                let _ = self
-                    .store
-                    .delete_records_atomic(&created_records, None)
-                    .await;
-                return Err(LibraryAddFailure::TitleNotFound {
+            })
+            .collect();
+
+        let episodes: Vec<(String, Episode)> = enriched
+            .map(|meta| {
+                meta.episodes
+                    .into_iter()
+                    .map(|ep| {
+                        let season_id = format!("{}-s{:02}", title.id, ep.season_number);
+                        let episode = Episode {
+                            id: format!(
+                                "{}-s{:02}e{:02}",
+                                title.id, ep.season_number, ep.episode_number
+                            ),
+                            title_id: title.id.clone(),
+                            season_number: ep.season_number,
+                            episode_number: ep.episode_number,
+                            absolute_number: ep.absolute_number,
+                            name: ep.name,
+                            air_date: ep.air_date,
+                            monitored,
+                            canon_status: ep.canon_status,
+                        };
+                        (season_id, episode)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        match self
+            .store
+            .create_title_graph_atomic(&title, &seasons, &episodes)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(LibraryAddFailure::AlreadyInLibrary {
                     title_id: input.title_id,
                 });
             }
-            created_records.push(RecordRef {
-                table: "season".to_owned(),
-                id: season.id,
-            });
-        }
-
-        if let Some(meta) = enriched {
-            for ep in meta.episodes {
-                let season_id = format!("{}-s{:02}", title.id, ep.season_number);
-                let episode = Episode {
-                    id: format!(
-                        "{}-s{:02}e{:02}",
-                        title.id, ep.season_number, ep.episode_number
-                    ),
-                    title_id: title.id.clone(),
-                    season_number: ep.season_number,
-                    episode_number: ep.episode_number,
-                    absolute_number: ep.absolute_number,
-                    name: ep.name,
-                    air_date: ep.air_date,
-                    monitored,
-                    canon_status: ep.canon_status,
-                };
-                if self
-                    .store
-                    .upsert_episode(&season_id, &episode)
-                    .await
-                    .is_err()
-                {
-                    let _ = self
-                        .store
-                        .delete_records_atomic(&created_records, None)
-                        .await;
-                    return Err(LibraryAddFailure::TitleNotFound {
-                        title_id: input.title_id,
-                    });
-                }
-                created_records.push(RecordRef {
-                    table: "episode".to_owned(),
-                    id: episode.id,
+            Err(_) => {
+                return Err(LibraryAddFailure::TitleNotFound {
+                    title_id: input.title_id,
                 });
             }
         }
@@ -1236,8 +1241,16 @@ impl AppContext {
         if cancel_downloads {
             for dl_id in &targets.active_download_ids {
                 if let Some(orch) = &self.download_orchestrator
-                    && orch.get_snapshot(dl_id).await.is_some()
+                    && let Some(snap) = orch.get_snapshot(dl_id).await
                 {
+                    if matches!(
+                        snap.state,
+                        OrchestratorState::Failed
+                            | OrchestratorState::Cancelled
+                            | OrchestratorState::Imported
+                    ) {
+                        continue;
+                    }
                     orch.cancel_download(dl_id, delete_files, Some("Title removed".to_owned()))
                         .await
                         .map_err(|err| LibraryRemoveFailure::CleanupFailed {
@@ -1256,12 +1269,16 @@ impl AppContext {
                             message: err.to_string(),
                         })?
                 {
+                    if cp.item.state == rustarrr_domain::DownloadState::Failed || cp.imported {
+                        continue;
+                    }
                     if let Some(client) = self.download_clients.get(&cp.item.protocol) {
                         let ext_id = cp.external_id.as_deref().unwrap_or(dl_id.as_str());
                         match client.cancel(ext_id, delete_files).await {
-                            Ok(()) | Err(ExtensionError::NotFound { .. }) => {
+                            Ok(()) => {
                                 cancelled_downloads += 1;
                             }
+                            Err(ExtensionError::NotFound { .. }) => {}
                             Err(err) => {
                                 return Err(LibraryRemoveFailure::CleanupFailed {
                                     stage: "download".to_owned(),
@@ -1582,42 +1599,74 @@ impl AppContext {
         Ok((engine, profile))
     }
 
-    async fn persist_indexer_outcomes(&self, outcomes: &[IndexerOutcome]) {
-        for outcome in outcomes {
-            match outcome {
-                IndexerOutcome::Succeeded { indexer_id, .. } => {
-                    if let Ok(Some(mut rec)) = self.store.get_indexer(indexer_id).await
-                        && (rec.backoff_until.is_some() || rec.last_error.is_some())
-                    {
-                        rec.backoff_until = None;
-                        rec.last_error = None;
-                        let _ = self.store.upsert_indexer(&rec).await;
+    async fn sync_indexer_backoff_to_store(&self, indexer_ids: &[String]) {
+        let _guard = self.backoff_persist_lock.lock().await;
+        for indexer_id in indexer_ids {
+            let state = {
+                let rt = self.indexers.read().await;
+                rt.backoff_state(indexer_id)
+            };
+            let Some(state) = state else {
+                continue;
+            };
+            let (next_retry, last_error) = match state {
+                BackoffState::Healthy => (None, None),
+                BackoffState::Degraded {
+                    next_retry_at,
+                    last_cause,
+                    ..
+                }
+                | BackoffState::Tripped {
+                    next_retry_at,
+                    last_cause,
+                    ..
+                }
+                | BackoffState::Probing {
+                    next_retry_at,
+                    last_cause,
+                    ..
+                } => (Some(next_retry_at), Some(last_cause)),
+            };
+            let component = format!("indexer:backoff:{indexer_id}");
+            match self.store.get_indexer(indexer_id).await {
+                Ok(Some(mut rec)) => {
+                    if rec.backoff_until != next_retry || rec.last_error != last_error {
+                        rec.backoff_until = next_retry;
+                        rec.last_error = last_error;
+                        match self.store.upsert_indexer(&rec).await {
+                            Ok(_) => self.clear_startup_issue(&component),
+                            Err(err) => self.record_startup_issue(HealthIssue {
+                                component,
+                                severity: HealthSeverity::Warning,
+                                cause: format!("Failed persisting indexer backoff state: {err}"),
+                                retry_after: None,
+                            }),
+                        }
+                    } else {
+                        self.clear_startup_issue(&component);
                     }
                 }
-                IndexerOutcome::Failed {
-                    indexer_id,
-                    cause,
-                    retry_after,
-                } => {
-                    if let Ok(Some(mut rec)) = self.store.get_indexer(indexer_id).await {
-                        rec.backoff_until = *retry_after;
-                        rec.last_error = Some(cause.clone());
-                        let _ = self.store.upsert_indexer(&rec).await;
-                    }
-                }
-                IndexerOutcome::BackedOff {
-                    indexer_id,
-                    cause,
-                    retry_after,
-                } => {
-                    if let Ok(Some(mut rec)) = self.store.get_indexer(indexer_id).await {
-                        rec.backoff_until = Some(*retry_after);
-                        rec.last_error = Some(cause.clone());
-                        let _ = self.store.upsert_indexer(&rec).await;
-                    }
-                }
+                Ok(None) => self.clear_startup_issue(&component),
+                Err(err) => self.record_startup_issue(HealthIssue {
+                    component,
+                    severity: HealthSeverity::Warning,
+                    cause: format!("Failed reading indexer record for backoff sync: {err}"),
+                    retry_after: None,
+                }),
             }
         }
+    }
+
+    async fn persist_indexer_outcomes(&self, outcomes: &[IndexerOutcome]) {
+        let ids: Vec<String> = outcomes
+            .iter()
+            .map(|o| match o {
+                IndexerOutcome::Succeeded { indexer_id, .. }
+                | IndexerOutcome::Failed { indexer_id, .. }
+                | IndexerOutcome::BackedOff { indexer_id, .. } => indexer_id.clone(),
+            })
+            .collect();
+        self.sync_indexer_backoff_to_store(&ids).await;
     }
 
     pub async fn download_releases(
@@ -1646,22 +1695,24 @@ impl AppContext {
 
         let mut evaluated_by_guid: BTreeMap<String, EvaluatedRelease> = BTreeMap::new();
 
-        let targets = self.indexers.read().await.snapshot_targets(None);
-        let live_report = if targets.is_empty() {
-            None
-        } else {
-            let query = IndexerQuery {
-                text: Some(title.name.clone()),
-                kind: Some(title.kind),
-                imdb_id: title.external_ids.imdb.clone(),
-                tmdb_id: title.external_ids.tmdb,
-                tvdb_id: title.external_ids.tvdb,
-                season: input.season,
-                episode: input.episode,
-                categories: Vec::new(),
-                limit: Some(100),
-            };
-            Some(run_indexer_fanout(targets, &query).await)
+        let live_report = {
+            let rt = self.indexers.read().await;
+            if rt.is_empty() {
+                None
+            } else {
+                let query = IndexerQuery {
+                    text: Some(title.name.clone()),
+                    kind: Some(title.kind),
+                    imdb_id: title.external_ids.imdb.clone(),
+                    tmdb_id: title.external_ids.tmdb,
+                    tvdb_id: title.external_ids.tvdb,
+                    season: input.season,
+                    episode: input.episode,
+                    categories: Vec::new(),
+                    limit: Some(100),
+                };
+                Some(rt.search_filtered(&query, None).await)
+            }
         };
 
         if let Some(report) = live_report {
@@ -1980,7 +2031,7 @@ impl AppContext {
             });
         };
 
-        if orch.get_snapshot(&input.download_id).await.is_none() {
+        let Some(snap) = orch.get_snapshot(&input.download_id).await else {
             if matches!(
                 cur_state,
                 DownloadState::Completed | DownloadState::Seeding | DownloadState::Failed
@@ -1995,6 +2046,25 @@ impl AppContext {
                 message: format!(
                     "Download '{}' is not managed by the active orchestrator.",
                     input.download_id
+                ),
+            });
+        };
+
+        if matches!(
+            snap.state,
+            OrchestratorState::Completed
+                | OrchestratorState::Seeding
+                | OrchestratorState::Imported
+                | OrchestratorState::Failed
+                | OrchestratorState::Cancelled
+        ) {
+            let snap_state = from_domain_download_state(snap.state.to_domain_state());
+            return Err(DownloadCancelFailure::InvalidState {
+                download_id: input.download_id,
+                state: snap_state,
+                message: format!(
+                    "cannot cancel download in completed or terminal state {:?}",
+                    snap.state
                 ),
             });
         }
@@ -2146,7 +2216,7 @@ impl AppContext {
         &self,
         input: IndexerTestInput,
     ) -> Result<IndexerTestOutput, IndexerTestFailure> {
-        let Some(mut record) = self
+        let Some(record) = self
             .store
             .get_indexer(&input.indexer_id)
             .await
@@ -2172,15 +2242,12 @@ impl AppContext {
         let started = Instant::now();
         let test_res = instance.test().await;
         if let Err(err) = test_res {
-            let retry_after = {
+            {
                 let rt = self.indexers.read().await;
-                rt.record_test_failure(&record.id, &err)
-            };
-            record.last_error = Some(err.to_string());
-            if let Some(until) = retry_after {
-                record.backoff_until = Some(until);
+                let _ = rt.record_test_failure(&record.id, &err);
             }
-            let _ = self.store.upsert_indexer(&record).await;
+            self.sync_indexer_backoff_to_store(std::slice::from_ref(&record.id))
+                .await;
             let msg = err.to_string();
             if msg.to_ascii_lowercase().contains("solver")
                 || msg.to_ascii_lowercase().contains("cloudflare")
@@ -2202,12 +2269,8 @@ impl AppContext {
             rt.record_test_success(&record.id);
         }
         self.clear_startup_issue(&format!("indexer:{}", record.id));
-
-        if record.last_error.is_some() || record.backoff_until.is_some() {
-            record.last_error = None;
-            record.backoff_until = None;
-            let _ = self.store.upsert_indexer(&record).await;
-        }
+        self.sync_indexer_backoff_to_store(std::slice::from_ref(&record.id))
+            .await;
 
         Ok(IndexerTestOutput {
             indexer_id: input.indexer_id,
@@ -2239,12 +2302,11 @@ impl AppContext {
             ..IndexerQuery::default()
         };
 
-        let targets = self
-            .indexers
-            .read()
-            .await
-            .snapshot_targets(input.indexer_ids.as_deref());
-        let report = run_indexer_fanout(targets, &query).await;
+        let report = {
+            let rt = self.indexers.read().await;
+            rt.search_filtered(&query, input.indexer_ids.as_deref())
+                .await
+        };
         self.persist_indexer_outcomes(&report.outcomes).await;
         let releases = report.releases;
         let outcomes = report.outcomes;
@@ -2907,6 +2969,13 @@ impl AppContext {
             for snap in orch.list_snapshots().await {
                 if snap.state == OrchestratorState::Failed
                     && let Some(cause) = snap.failure_cause
+                    && self
+                        .store
+                        .get_download(&snap.download_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some()
                 {
                     let component = format!("download:{}", snap.download_id);
                     if seen_components.insert(component.clone()) {

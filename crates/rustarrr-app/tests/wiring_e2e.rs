@@ -12,10 +12,10 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use rustarrr_app::schema::{
-    DownloadGrabFailure, DownloadGrabInput, DownloadListInput, DownloadMagnetInput,
-    DownloadProtocol, DownloadReleasesInput, IndexerSearchInput, LibraryAddInput,
-    LibraryImportInput, LibraryRemoveInput, MediaKind, PolicyKind, PolicySetInput, ProfileSetInput,
-    SubtitleGetInput, TitleFindInput,
+    DownloadCancelInput, DownloadGrabFailure, DownloadGrabInput, DownloadListInput,
+    DownloadMagnetInput, DownloadProtocol, DownloadReleasesInput, IndexerSearchInput,
+    LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind, PolicyKind, PolicySetInput,
+    ProfileSetInput, SubtitleGetInput, TitleFindInput,
 };
 use rustarrr_app::surfaces::TARGET_API;
 use rustarrr_app::{AppContext, build_app};
@@ -29,7 +29,7 @@ use rustarrr_download::{
 };
 use rustarrr_import::{ImportRoots, JellyfinClient, JellyfinConfig};
 use rustarrr_meta::{MetadataRouter, MetadataRouterConfig, SurrealMetadataCache};
-use rustarrr_store::{IndexerRecord, MediaTarget, Store};
+use rustarrr_store::{IndexerRecord, MediaTarget, RecordRef, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -764,7 +764,7 @@ async fn library_remove_cleans_db_files_jellyfin_and_downloads_and_title_find_me
         })
         .await
         .expect("add keep-dl title");
-    dl_ctx
+    let keep_dl = dl_ctx
         .download_magnet(DownloadMagnetInput {
             magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
             title_id: Some("keep-dl-film".to_owned()),
@@ -788,6 +788,57 @@ async fn library_remove_cleans_db_files_jellyfin_and_downloads_and_title_find_me
         0,
         "library.remove with cancelDownloads=false must not cancel remote downloads"
     );
+    dl_ctx.poll_downloads_once().await;
+    assert!(
+        store
+            .get_download(&keep_dl.download_id)
+            .await
+            .expect("check deleted download after poll")
+            .is_none(),
+        "subsequent poll must not resurrect a download deleted by library.remove(cancelDownloads=false)"
+    );
+
+    dl_ctx
+        .library_add(LibraryAddInput {
+            title_id: "failed-dl-film".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Failed Download Film".to_owned(),
+            year: Some(2025),
+            profile_id: None,
+            seasons: None,
+            monitored: Some(true),
+            search_now: Some(false),
+        })
+        .await
+        .expect("add failed-dl title");
+    let failed_dl = dl_ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            title_id: Some("failed-dl-film".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start download for failed-dl-film");
+    dl_ctx
+        .download_cancel(DownloadCancelInput {
+            download_id: failed_dl.download_id.clone(),
+            delete_data: Some(false),
+        })
+        .await
+        .expect("cancel download so it is terminal before library.remove");
+    let removed_with_failed = dl_ctx
+        .library_remove(LibraryRemoveInput {
+            title_id: "failed-dl-film".to_owned(),
+            delete_files: Some(true),
+            cancel_downloads: Some(true),
+        })
+        .await
+        .expect(
+            "default library.remove must succeed when title has already-cancelled/failed downloads",
+        );
+    assert!(removed_with_failed.removed_from_db);
+    assert_eq!(removed_with_failed.cancelled_downloads, 0);
 
     jf_handle.abort();
 }
@@ -1045,6 +1096,53 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
         "historical download.progressed replay must preserve original state, not overwrite with final Completed state"
     );
 
+    let qb_mag = ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd".to_owned(),
+            title_id: Some("dmca-film".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start qb magnet for cancel replay test");
+    ctx.download_cancel(DownloadCancelInput {
+        download_id: qb_mag.download_id.clone(),
+        delete_data: Some(false),
+    })
+    .await
+    .expect("cancel qb magnet");
+    store
+        .delete_records_atomic(
+            &[RecordRef {
+                table: "download".to_owned(),
+                id: qb_mag.download_id.clone(),
+            }],
+            None,
+        )
+        .await
+        .expect("delete cancelled download row before replay");
+    let mut replay_cancel = session
+        .subscribe(
+            "download.failed",
+            json!({ "downloadId": qb_mag.download_id }),
+            SubscribeOptions {
+                cursor: Some("0".to_owned()),
+                ..SubscribeOptions::default()
+            },
+        )
+        .expect("replay cancelled download.failed");
+    let replayed_cancel = tokio::time::timeout(HANG_GUARD, replay_cancel.next())
+        .await
+        .expect("cancel replay timeout")
+        .expect("cancel replay item")
+        .expect("cancel replay occ");
+    assert_eq!(
+        replayed_cancel.data["protocol"],
+        json!("q_bittorrent"),
+        "historical cancellation replay must preserve original protocol after download row deletion"
+    );
+
+    replay_cancel.cancel();
     replay_prog.cancel();
     completed_sub.cancel();
     failed_sub.cancel();

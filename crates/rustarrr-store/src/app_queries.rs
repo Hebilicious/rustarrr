@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
 use rustarrr_domain::{
-    DownloadItem, IndexerRelease, MediaFile, MediaProbeSummary, PolicyDecision, Season,
-    SubtitleFile,
+    DownloadItem, Episode, IndexerRelease, MediaFile, MediaProbeSummary, PolicyDecision, Season,
+    SubtitleFile, Title,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
+use serde_json::{Value as JsonValue, json};
 use surrealdb::types::{Datetime, RecordId, SurrealValue};
 
 use crate::Store;
 use crate::codec::{
     DownloadRow, HistoryEntryRow, IndexerRow, ReleaseRow, RuleScoreRow, SeasonRow, SubtitleFileRow,
-    record_id_key_string,
+    canon_status_to_str, media_kind_to_str, record_id_key_string,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::types::{HistoryEntryRecord, IndexerRecord, MediaTarget};
@@ -490,5 +490,125 @@ impl Store {
             .check()?;
         let rows: Vec<SeqRow> = response.take(0)?;
         Ok(rows.len() as u64)
+    }
+
+    pub async fn create_title_graph_atomic(
+        &self,
+        title: &Title,
+        seasons: &[Season],
+        episodes: &[(String, Episode)],
+    ) -> StoreResult<bool> {
+        let _guard = self.write_lock.lock().await;
+        let external_ids = serde_json::to_value(&title.external_ids)?;
+        let season_payload: Vec<JsonValue> = seasons
+            .iter()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "title_id": s.title_id,
+                    "season_number": i64::from(s.season_number),
+                    "monitored": s.monitored,
+                })
+            })
+            .collect();
+        let episode_payload: Vec<JsonValue> = episodes
+            .iter()
+            .map(|(season_id, ep)| {
+                json!({
+                    "season_id": season_id,
+                    "id": ep.id,
+                    "title_id": ep.title_id,
+                    "season_number": i64::from(ep.season_number),
+                    "episode_number": i64::from(ep.episode_number),
+                    "absolute_number": ep.absolute_number.map(i64::from),
+                    "name": ep.name,
+                    "air_date": ep.air_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                    "monitored": ep.monitored,
+                    "canon_status": canon_status_to_str(ep.canon_status),
+                })
+            })
+            .collect();
+
+        let query_res = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $t = type::record('title', $title_id); \
+                 IF (SELECT VALUE id FROM ONLY $t) != NONE { \
+                    THROW 'title_already_exists'; \
+                 }; \
+                 CREATE ONLY $t SET \
+                    kind = $kind, \
+                    name = $name, \
+                    sort_name = $sort_name, \
+                    year = $year, \
+                    aliases = $aliases, \
+                    external_ids = $external_ids, \
+                    monitored = $monitored, \
+                    profile_id = $profile_id, \
+                    root_path = $root_path, \
+                    aired_episode_count = $aired_episode_count, \
+                    added_at = $added_at; \
+                 FOR $s IN $seasons { \
+                    LET $srec = type::record('season', $s.id); \
+                    UPSERT ONLY $srec SET \
+                        title_id = $s.title_id, \
+                        season_number = $s.season_number, \
+                        monitored = $s.monitored; \
+                    DELETE has_season WHERE out = $srec AND in != $t; \
+                    IF array::len(SELECT VALUE id FROM has_season WHERE in = $t AND out = $srec) = 0 { \
+                        RELATE $t->has_season->$srec; \
+                    }; \
+                 }; \
+                 FOR $e IN $episodes { \
+                    LET $srec = type::record('season', $e.season_id); \
+                    IF (SELECT VALUE id FROM ONLY $srec) = NONE { \
+                        THROW 'season not found'; \
+                    }; \
+                    LET $erec = type::record('episode', $e.id); \
+                    UPSERT ONLY $erec SET \
+                        title_id = $e.title_id, \
+                        season_number = $e.season_number, \
+                        episode_number = $e.episode_number, \
+                        absolute_number = $e.absolute_number, \
+                        name = $e.name, \
+                        air_date = $e.air_date, \
+                        monitored = $e.monitored, \
+                        canon_status = $e.canon_status; \
+                    DELETE has_episode WHERE out = $erec AND in != $srec; \
+                    IF array::len(SELECT VALUE id FROM has_episode WHERE in = $srec AND out = $erec) = 0 { \
+                        RELATE $srec->has_episode->$erec; \
+                    }; \
+                 }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("title_id", title.id.clone()))
+            .bind(("kind", media_kind_to_str(title.kind).to_owned()))
+            .bind(("name", title.name.clone()))
+            .bind(("sort_name", title.sort_name.clone()))
+            .bind(("year", title.year.map(i64::from)))
+            .bind(("aliases", title.aliases.clone()))
+            .bind(("external_ids", external_ids))
+            .bind(("monitored", title.monitored))
+            .bind(("profile_id", title.profile_id.clone()))
+            .bind(("root_path", title.root_path.clone()))
+            .bind((
+                "aired_episode_count",
+                title.aired_episode_count.map(i64::from),
+            ))
+            .bind(("added_at", Datetime::from(title.added_at)))
+            .bind(("seasons", season_payload))
+            .bind(("episodes", episode_payload))
+            .await;
+
+        match query_res {
+            Ok(resp) => match resp.check() {
+                Ok(_) => Ok(true),
+                Err(err) if err.to_string().contains("title_already_exists") => Ok(false),
+                Err(err) => Err(StoreError::Database(err.to_string())),
+            },
+            Err(err) if err.to_string().contains("title_already_exists") => Ok(false),
+            Err(err) => Err(StoreError::Database(err.to_string())),
+        }
     }
 }

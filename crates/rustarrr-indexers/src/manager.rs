@@ -194,6 +194,90 @@ impl IndexerManager {
         });
     }
 
+    pub fn upsert(&mut self, indexer: Arc<dyn Indexer>) {
+        let id = indexer.id();
+        if let Some(existing) = self.indexers.iter_mut().find(|m| m.indexer.id() == id) {
+            existing.indexer = indexer;
+        } else {
+            self.register(indexer);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.indexers.is_empty()
+    }
+
+    pub fn contains(&self, indexer_id: &str) -> bool {
+        self.indexers.iter().any(|m| m.indexer.id() == indexer_id)
+    }
+
+    pub fn get(&self, indexer_id: &str) -> Option<Arc<dyn Indexer>> {
+        self.indexers
+            .iter()
+            .find(|m| m.indexer.id() == indexer_id)
+            .map(|m| Arc::clone(&m.indexer))
+    }
+
+    pub fn seed_backoff(
+        &self,
+        indexer_id: &str,
+        until: Option<DateTime<Utc>>,
+        cause: Option<String>,
+    ) {
+        let Some(entry) = self.indexers.iter().find(|m| m.indexer.id() == indexer_id) else {
+            return;
+        };
+        let now = self.clock.now();
+        let Ok(mut guard) = entry.backoff.lock() else {
+            return;
+        };
+        match until {
+            Some(dt) if dt > now => {
+                let remaining = (dt - now).num_seconds().max(1) as u64;
+                guard.apply(
+                    BackoffEvent::Failure {
+                        attempt_id: None,
+                        cause: cause.unwrap_or_else(|| "Indexer backed off".to_owned()),
+                        kind: FailureKind::Other,
+                        retry_after_secs: Some(remaining),
+                    },
+                    now,
+                );
+            }
+            _ => {
+                guard.apply(BackoffEvent::Success { attempt_id: None }, now);
+            }
+        }
+    }
+
+    pub fn record_test_success(&self, indexer_id: &str) {
+        if let Some(entry) = self.indexers.iter().find(|m| m.indexer.id() == indexer_id)
+            && let Ok(mut guard) = entry.backoff.lock()
+        {
+            guard.apply(BackoffEvent::Success { attempt_id: None }, self.clock.now());
+        }
+    }
+
+    pub fn record_test_failure(
+        &self,
+        indexer_id: &str,
+        err: &ExtensionError,
+    ) -> Option<DateTime<Utc>> {
+        let entry = self
+            .indexers
+            .iter()
+            .find(|m| m.indexer.id() == indexer_id)?;
+        let (kind, cause, retry_after_secs) = classify_error(err);
+        record_failure(
+            &entry.backoff,
+            None,
+            cause,
+            kind,
+            retry_after_secs,
+            self.clock.now(),
+        )
+    }
+
     pub fn backoff_state(&self, indexer_id: &str) -> Option<BackoffState> {
         let entry = self
             .indexers
@@ -215,14 +299,28 @@ impl IndexerManager {
     }
 
     pub async fn search(&self, query: &IndexerQuery) -> FanoutReport {
+        self.search_filtered(query, None).await
+    }
+
+    pub async fn search_filtered(
+        &self,
+        query: &IndexerQuery,
+        filter_ids: Option<&[String]>,
+    ) -> FanoutReport {
         let now = self.clock.now();
-        let futures = self.indexers.iter().map(|entry| {
-            let indexer = Arc::clone(&entry.indexer);
-            let backoff = Arc::clone(&entry.backoff);
-            let timeout = entry.timeout;
-            let clock = Arc::clone(&self.clock);
-            async move { run_one_search(indexer, backoff, timeout, clock, now, query).await }
-        });
+        let futures = self
+            .indexers
+            .iter()
+            .filter(|entry| {
+                filter_ids.is_none_or(|ids| ids.iter().any(|id| id == entry.indexer.id()))
+            })
+            .map(|entry| {
+                let indexer = Arc::clone(&entry.indexer);
+                let backoff = Arc::clone(&entry.backoff);
+                let timeout = entry.timeout;
+                let clock = Arc::clone(&self.clock);
+                async move { run_one_search(indexer, backoff, timeout, clock, now, query).await }
+            });
 
         let outcomes = join_all(futures).await;
         let releases = collect_and_dedup(&outcomes);
