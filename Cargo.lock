@@ -5626,7 +5626,7 @@ dependencies = [
  "axum",
  "chrono",
  "proptest",
- "quick-xml",
+ "quick-xml 0.42.0",
  "reqwest",
  "rustarrr-domain",
  "rustarrr-parse",
