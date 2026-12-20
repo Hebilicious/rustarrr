@@ -9,4 +9,12 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+regex = "1.13.2"
+regorus = { version = "0.15.0", default-features = false, features = ["std", "arc", "regex", "cache"] }
 rustarrr-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"
