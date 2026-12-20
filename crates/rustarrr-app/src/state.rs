@@ -324,6 +324,7 @@ pub struct AppContext {
     serving_url: Arc<watch::Sender<Option<String>>>,
     store: Option<Arc<Store>>,
     store_is_durable: bool,
+    shadow_mode: bool,
     import_sources: Option<Arc<ImportConfig>>,
 }
 
@@ -338,8 +339,9 @@ impl AppContext {
         Self::with_bus(Arc::new(InMemoryEventBus::default()))
     }
 
-    pub fn from_env() -> Self {
-        let mut ctx = Self::new();
+    pub async fn from_env_async() -> Result<Self, StoreError> {
+        let shadow_mode = shadow_mode_from_env()?;
+        let mut ctx = Self::new().with_shadow_mode(shadow_mode);
         if let Ok(token) = std::env::var("RUSTARRR_API_TOKEN")
             && !token.trim().is_empty()
         {
@@ -348,11 +350,6 @@ impl AppContext {
         if let Some(import_cfg) = load_import_sources_from_env() {
             ctx = ctx.with_import_sources(import_cfg);
         }
-        ctx
-    }
-
-    pub async fn from_env_async() -> Result<Self, StoreError> {
-        let ctx = Self::from_env();
         let (store, is_durable) = open_store_from_env().await?;
         if is_durable {
             Ok(ctx.with_store(Arc::new(store)))
@@ -371,6 +368,7 @@ impl AppContext {
             serving_url: Arc::new(serving_url),
             store: None,
             store_is_durable: false,
+            shadow_mode: false,
             import_sources: None,
         }
     }
@@ -384,6 +382,7 @@ impl AppContext {
             serving_url: self.serving_url.clone(),
             store: Some(store),
             store_is_durable: true,
+            shadow_mode: self.shadow_mode,
             import_sources: self.import_sources.clone(),
         }
     }
@@ -397,8 +396,33 @@ impl AppContext {
             serving_url: self.serving_url.clone(),
             store: Some(store),
             store_is_durable: false,
+            shadow_mode: self.shadow_mode,
             import_sources: self.import_sources.clone(),
         }
+    }
+
+    pub fn with_shadow_mode(&self, enabled: bool) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: self.store.clone(),
+            store_is_durable: self.store_is_durable,
+            shadow_mode: enabled,
+            import_sources: self.import_sources.clone(),
+        }
+    }
+
+    pub fn guard_shadow_mode(&self, capability: &str) -> Result<(), CallFailure> {
+        if self.shadow_mode {
+            return Err(CallFailure::new(
+                Kind::Forbidden,
+                format!("Capability '{capability}' is disabled while RUSTARRR_SHADOW_MODE=true."),
+            ));
+        }
+        Ok(())
     }
 
     pub fn with_import_sources(&self, config: ImportConfig) -> Self {
@@ -410,6 +434,7 @@ impl AppContext {
             serving_url: self.serving_url.clone(),
             store: self.store.clone(),
             store_is_durable: self.store_is_durable,
+            shadow_mode: self.shadow_mode,
             import_sources: Some(Arc::new(config)),
         }
     }
@@ -423,6 +448,7 @@ impl AppContext {
             serving_url: self.serving_url.clone(),
             store: self.store.clone(),
             store_is_durable: self.store_is_durable,
+            shadow_mode: self.shadow_mode,
             import_sources: self.import_sources.clone(),
         }
     }
@@ -1697,6 +1723,29 @@ fn load_import_sources_from_env() -> Option<ImportConfig> {
     })
 }
 
+fn parse_shadow_mode_value(raw: &str) -> Result<bool, StoreError> {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "false" | "0" | "no" | "off" => Ok(false),
+        "true" | "1" | "yes" | "on" => Ok(true),
+        _ => Err(StoreError::InvalidInput(format!(
+            "invalid RUSTARRR_SHADOW_MODE value '{trimmed}' (expected true or false)"
+        ))),
+    }
+}
+
+pub fn shadow_mode_from_env() -> Result<bool, StoreError> {
+    match std::env::var_os("RUSTARRR_SHADOW_MODE") {
+        None => Ok(false),
+        Some(raw) => {
+            let text = raw.into_string().map_err(|_| {
+                StoreError::InvalidInput("RUSTARRR_SHADOW_MODE must be valid UTF-8".to_owned())
+            })?;
+            parse_shadow_mode_value(&text)
+        }
+    }
+}
+
 fn validate_websocket_db_url(raw: &str) -> Result<String, StoreError> {
     let trimmed = raw.trim();
     let parsed = url::Url::parse(trimmed)
@@ -1829,7 +1878,7 @@ fn slugify(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_websocket_db_url;
+    use super::{parse_shadow_mode_value, validate_websocket_db_url};
 
     #[test]
     fn db_url_validation_rejects_mem_and_non_ws_schemes() {
@@ -1839,5 +1888,17 @@ mod tests {
         assert!(validate_websocket_db_url("ws://").is_err());
         assert!(validate_websocket_db_url("ws://127.0.0.1:8000").is_ok());
         assert!(validate_websocket_db_url("wss://db.example.invalid:8443").is_ok());
+    }
+
+    #[test]
+    fn shadow_mode_parser_accepts_booleans_and_rejects_typos() {
+        assert!(!parse_shadow_mode_value("").unwrap());
+        assert!(!parse_shadow_mode_value("false").unwrap());
+        assert!(!parse_shadow_mode_value("0").unwrap());
+        assert!(parse_shadow_mode_value("true").unwrap());
+        assert!(parse_shadow_mode_value("TRUE").unwrap());
+        assert!(parse_shadow_mode_value("1").unwrap());
+        assert!(parse_shadow_mode_value("tru").is_err());
+        assert!(parse_shadow_mode_value("enabled").is_err());
     }
 }
