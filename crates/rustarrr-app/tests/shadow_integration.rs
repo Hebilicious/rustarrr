@@ -919,7 +919,11 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     );
 
     let app = build_app().expect("build app");
-    let ctx = Arc::new(AppContext::new().with_store(reopened));
+    let ctx = Arc::new(
+        AppContext::from_store(reopened, true)
+            .await
+            .expect("app context"),
+    );
     let session = Session::open(&app, TARGET_API, ctx);
     let cancel = CancellationToken::new();
 

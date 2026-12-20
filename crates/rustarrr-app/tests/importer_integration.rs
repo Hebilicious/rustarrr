@@ -922,8 +922,9 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
 
     let app = build_app().expect("build app");
     let ctx = Arc::new(
-        AppContext::new()
-            .with_store(reopened.clone())
+        AppContext::from_store(reopened.clone(), true)
+            .await
+            .expect("app context")
             .with_import_sources(base_config.clone()),
     );
     let session = Session::open(&app, TARGET_API, ctx);
@@ -975,7 +976,11 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
         "configured API key must never be sent to untrusted caller-supplied URL"
     );
 
-    let unconfigured_ctx = Arc::new(AppContext::new().with_store(reopened.clone()));
+    let unconfigured_ctx = Arc::new(
+        AppContext::from_store(reopened.clone(), true)
+            .await
+            .expect("unconfigured ctx"),
+    );
     let unconfigured_session = Session::open(&app, TARGET_API, unconfigured_ctx);
     let unconfigured_override = unconfigured_session
         .invoke(
@@ -993,8 +998,9 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
 
     let ephemeral_store = Arc::new(Store::connect_memory().await.expect("ephemeral mem store"));
     let ephemeral_ctx = Arc::new(
-        AppContext::new()
-            .with_ephemeral_store(ephemeral_store)
+        AppContext::from_store(ephemeral_store, false)
+            .await
+            .expect("ephemeral ctx")
             .with_import_sources(base_config.clone()),
     );
     let ephemeral_session = Session::open(&app, TARGET_API, ephemeral_ctx);
