@@ -1776,6 +1776,71 @@ async fn record_release_evaluations_batch_writes_atomically_and_updates_edges() 
         .expect("rel_batch_1 after reeval");
     assert_eq!(c1_after.score, 750);
 
+    let rollback_batch = vec![
+        ReleaseEvaluationInput {
+            release_id: "rel_batch_rollback_1".to_owned(),
+            release: IndexerRelease {
+                guid: "batch-guid-rollback-ok".to_owned(),
+                indexer_id: "idx_knaben".to_owned(),
+                title: "Batch.Film.2026.2160p".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: Some("batch_rb_1".to_owned()),
+                size_bytes: Some(8_000_000_000),
+                seeders: Some(15),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![2000],
+            },
+            parsed: None,
+            target: target.clone(),
+            decision: PolicyDecision {
+                accepted: true,
+                total_score: 900,
+                matched_rules: vec![],
+                rejections: vec![],
+            },
+        },
+        ReleaseEvaluationInput {
+            release_id: "rel_batch_duplicate_guid".to_owned(),
+            release: IndexerRelease {
+                guid: "batch-guid-1".to_owned(),
+                indexer_id: "idx_knaben".to_owned(),
+                title: "Batch.Film.2026.Duplicate".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: Some("batch_dup".to_owned()),
+                size_bytes: Some(4_000_000_000),
+                seeders: Some(10),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![2000],
+            },
+            parsed: None,
+            target: target.clone(),
+            decision: PolicyDecision {
+                accepted: true,
+                total_score: 100,
+                matched_rules: vec![],
+                rejections: vec![],
+            },
+        },
+    ];
+    let rollback_err = store
+        .record_release_evaluations_batch(&rollback_batch)
+        .await
+        .unwrap_err();
+    assert!(matches!(rollback_err, StoreError::Database(_)));
+
+    let after_rollback = store.grab_provenance(&target).await.unwrap();
+    assert_eq!(after_rollback.candidates.len(), 2);
+    assert!(
+        after_rollback
+            .candidates
+            .iter()
+            .all(|c| c.release_id != "rel_batch_rollback_1")
+    );
+
     store.shutdown().await.unwrap();
 }
 

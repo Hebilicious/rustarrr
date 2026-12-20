@@ -184,25 +184,29 @@ Publishes multi-arch (`linux/arm64` + `linux/amd64`) container images built in C
 **Reproducible commands (optimized embedded `surrealkv://`):**
 
 ```sh
-# 1. Cross-compile stripped aarch64 release binaries (opt-level="z" default in Cargo.toml; override with CARGO_PROFILE_RELEASE_OPT_LEVEL=s for A/B)
+# 1. Cross-compile both stripped aarch64 release binaries (`opt-level="z"` default in Cargo.toml; `"s"` via override)
 cargo build --locked --release --target aarch64-unknown-linux-gnu -p rustarrr-store --example store_bench
+cp target/aarch64-unknown-linux-gnu/release/examples/store_bench store_bench-z
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build --locked --release --target aarch64-unknown-linux-gnu -p rustarrr-store --example store_bench
+cp target/aarch64-unknown-linux-gnu/release/examples/store_bench store_bench-s
 
-# 2. Seed 30-day realistic dataset (Store::connect_surrealkv applies bounded 16M/8M/16M + wal_preallocation=false defaults)
-store_bench --mode embedded --phase seed --scale full --data-dir /bench-data/opt-z > seed-z.json
+# 2. Seed 30-day realistic dataset once (Store::connect_surrealkv applies bounded 16M/8M/16M + wal_preallocation=false defaults) and clone for A/B
+./store_bench-s --mode embedded --phase seed --scale full --data-dir /bench-data/opt-s > seed-s.json
+cp -a /bench-data/opt-s /bench-data/opt-z
 
 # 3. Idle RSS (5 alternating fresh-process rounds)
 for r in 1 2 3 4 5; do
-  store_bench --mode embedded --phase idle --scale full --settle-ms 2000 --data-dir /bench-data/opt-s > idle-s-$r.json
-  store_bench --mode embedded --phase idle --scale full --settle-ms 2000 --data-dir /bench-data/opt-z > idle-z-$r.json
+  ./store_bench-s --mode embedded --phase idle --scale full --settle-ms 2000 --data-dir /bench-data/opt-s > idle-s-$r.json
+  ./store_bench-z --mode embedded --phase idle --scale full --settle-ms 2000 --data-dir /bench-data/opt-z > idle-z-$r.json
 done
 
 # 4. Steady-state 5-day workload
-store_bench --mode embedded --phase steady --scale full --day-index 31 --days 5 --data-dir /bench-data/opt-s > steady-s.json
-store_bench --mode embedded --phase steady --scale full --day-index 31 --days 5 --data-dir /bench-data/opt-z > steady-z.json
+./store_bench-s --mode embedded --phase steady --scale full --day-index 31 --days 5 --data-dir /bench-data/opt-s > steady-s.json
+./store_bench-z --mode embedded --phase steady --scale full --day-index 31 --days 5 --data-dir /bench-data/opt-z > steady-z.json
 
 # 5. Fresh-process persistence verification (expected 35 days = 2,740 contiguous events, 0 errors)
-store_bench --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/opt-s > verify-s.json
-store_bench --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/opt-z > verify-z.json
+./store_bench-s --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/opt-s > verify-s.json
+./store_bench-z --mode embedded --phase verify --scale full --expected-days-total 35 --data-dir /bench-data/opt-z > verify-z.json
 ```
 
 **Raw ARM64 Raspberry Pi 5 results (median and min–max range across `n = 5` runs/days; `errors = 0` on all runs):**
@@ -217,10 +221,10 @@ store_bench --mode embedded --phase verify --scale full --expected-days-total 35
 
 **Root-cause limiters and fixes:**
 
-1. **RSS limiter (`RssFile` 55.36 MiB → 18.98 MiB):** Baseline embedded `surrealdb` 4.1.2 unconditionally enabled 19 optional `surrealdb-core` features in `surrealdb-engine-local` (`vector-index`, `geo`, `html-sanitize`, `cjk-tokenizer`, `egraph`, `text-diff`, `files`, `scram`, `crypto-password`, `observability`, etc.) plus `protocol-ws`/`rustls`, producing a 104 MiB stripped `aarch64` binary that demand-paged **55.36 MiB** of `RssFile` at idle. Making those 19 `surrealdb-engine-local` features optional (enabling only `fulltext` and `search`), feature-gating `protocol-ws` off by default, bounding SurrealKV caches (`16M/8M/16M`), and tuning `[profile.release]` (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) shrank the binary to **27.36 MiB** (-74%), cut `RssFile` to **18.98 MiB** (-66%), and dropped idle VmRSS from **76.42 MiB** to **36.62 MiB** (PSS **35.84 MiB**). Choosing `opt-level = "z"` over `"s"` saves 5.46 MiB of idle RSS (crossing under the `< 40 MiB` gate) at the cost of slower CPU execution per simulated 24-hour day (30.1 s vs 11.0 s across 77 synchronous commits and 80 graph/FTS queries, ~190 ms/op average — well within the `< 60 s` feed-sync and `< 2 s` startup targets).
-2. **Block-I/O write-amplification limiter (`write_bytes` 185.60 MB/day → 0.60 MB/day, 308× reduction):** Baseline `surrealdb-kvs-surrealkv` 4.1.2 hardcoded `.with_wal_preallocation(true)`, causing `surrealkv` 1.4.0 to zero-preallocate 32 MiB WAL segments in 1 MiB chunks (`PreallocFile::zeros()`). On Linux 6.18 XFS, each subsequent `fdatasync()` flushed a full 1 MiB page-cache folio (`655×` write amplification: 185.60 MB/day for 283.6 KB/day logical `wchar`, and 5.99 GB `write_bytes` to seed the 9.23 MB DB). Exposing `surrealkv_wal_preallocation` (`?wal_preallocation=false`) via `[patch.crates-io]` and batching daily RSS release evaluations into a single atomic transaction (`record_release_evaluations_batch`) cut daily `write_bytes` from **185.60 MB/day** to **0.60 MB/day** (`2.15×` write amplification: 602–639 KB/day for 280 KB/day `wchar`) and seed `write_bytes` from **5.99 GB** to **48.27 MB** (124× reduction).
+1. **RSS limiter (`RssFile` 55.36 MiB → 18.98 MiB):** Baseline embedded `surrealdb` 4.1.2 unconditionally enabled 19 optional `surrealdb-core` features in `surrealdb-engine-local` (`vector-index`, `geo`, `html-sanitize`, `cjk-tokenizer`, `egraph`, `text-diff`, `files`, `scram`, `crypto-password`, `observability`, etc.) plus `protocol-ws`/`rustls`, producing a 104 MiB stripped `aarch64` binary that demand-paged **55.36 MiB** of `RssFile` at idle. Making those 19 `surrealdb-engine-local` features optional (enabling only `fulltext` and `search`), feature-gating `protocol-ws` off by default, bounding SurrealKV caches (`16M/8M/16M`), and tuning `[profile.release]` (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) shrank `store_bench` to **27.36 MiB** (-74%), cut `RssFile` to **18.98 MiB** (-66%), and dropped idle VmRSS from **76.42 MiB** to **36.62 MiB** (PSS **35.84 MiB**). Choosing `opt-level = "z"` over `"s"` saves 5.46 MiB of idle RSS (crossing under the `< 40 MiB` storage gate) at the cost of slower CPU execution in this storage benchmark (`30.1 s` vs `11.0 s` per simulated day of 77 synchronous transactions and 80 graph/FTS queries; whole-app startup and end-to-end feed-sync latency remain to be measured on the full `rustarrr` binary).
+2. **Block-I/O write-amplification limiter (`write_bytes` 185.60 MB/day → 0.60 MB/day, 308× reduction in `store_bench`):** Baseline `surrealdb-kvs-surrealkv` 4.1.2 hardcoded `.with_wal_preallocation(true)`, causing `surrealkv` 1.4.0 to zero-preallocate 32 MiB WAL segments in 1 MiB chunks (`PreallocFile::zeros()`), which on Linux 6.18 XFS correlated with 1 MiB/sync block-I/O flushes in the earlier standalone XFS control test (`655×` write amplification: 185.60 MB/day for 283.6 KB/day logical `wchar`, and 5.99 GB `write_bytes` to seed the 9.23 MB DB). Exposing `surrealkv_wal_preallocation` (`?wal_preallocation=false`) via `[patch.crates-io]` and batching `store_bench`'s 96 daily release evaluations into one atomic transaction (`record_release_evaluations_batch`) cut benchmark `write_bytes` from **185.60 MB/day** to **0.60 MB/day** (`2.15×` write amplification: 602–639 KB/day for 280 KB/day `wchar`) and seed `write_bytes` from **5.99 GB** to **48.27 MB** (124× reduction). Application callers (such as `rustarrr-app` shadow mode) still record evaluations individually until wired to `record_release_evaluations_batch` in a follow-up change.
 
-**Storage decision:** Keep native embedded **SurrealDB 4.1.2 (`surrealkv://`)** as the production storage backend for Raspberry Pi 5. Both storage gates pass with comfortable margin (**36.62 MiB** idle RSS < 40 MiB, leaving 43.4 MiB headroom under the 80 MiB whole-app idle goal; **0.60 MB/day** block-I/O writes < 50 MB/day), preserving native graph `RELATE` queries, `DEFINE EVENT`, `LIVE SELECT`, and `FULLTEXT BM25` without maintaining a second SQLite backend.
+**Storage decision:** Keep native embedded **SurrealDB 4.1.2 (`surrealkv://`)** as the production storage backend for Raspberry Pi 5. Both storage benchmark gates pass with margin (**36.62 MiB** idle RSS < 40 MiB; **0.60 MB/day** block-I/O writes < 50 MB/day), preserving native graph `RELATE` queries, `DEFINE EVENT`, `LIVE SELECT`, and `FULLTEXT BM25` without maintaining a second SQLite backend.
 
 ## Milestones
 

@@ -453,24 +453,78 @@ pub struct ShadowDivergenceLinks {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+
+    fn parse_surrealkv_uri(uri: &str) -> (&str, BTreeMap<String, String>) {
+        let rest = uri
+            .strip_prefix("surrealkv://")
+            .expect("expected surrealkv:// scheme");
+        let (path, query) = rest.split_once('?').expect("expected query string");
+        let mut params = BTreeMap::new();
+        for pair in query.split('&') {
+            let (k, v) = pair.split_once('=').expect("expected key=value pair");
+            let prev = params.insert(k.to_ascii_lowercase(), v.to_owned());
+            assert!(prev.is_none(), "duplicate query parameter `{k}` in `{uri}`");
+        }
+        (path, params)
+    }
 
     #[test]
     fn surrealkv_connect_uri_applies_bounded_defaults_and_preserves_overrides() {
         let default_uri =
             StoreEndpoint::SurrealKv(PathBuf::from("/data/rustarrr")).to_connect_uri();
+        let (path, params) = parse_surrealkv_uri(&default_uri);
+        assert_eq!(path, "/data/rustarrr");
+        assert_eq!(params.len(), 4);
         assert_eq!(
-            default_uri,
-            "surrealkv:///data/rustarrr?block_cache_capacity=16777216&max_memtable_size=8388608&vlog_max_file_size=16777216&wal_preallocation=false"
+            params.get("block_cache_capacity").map(String::as_str),
+            Some("16777216")
+        );
+        assert_eq!(
+            params.get("max_memtable_size").map(String::as_str),
+            Some("8388608")
+        );
+        assert_eq!(
+            params.get("vlog_max_file_size").map(String::as_str),
+            Some("16777216")
+        );
+        assert_eq!(
+            params.get("wal_preallocation").map(String::as_str),
+            Some("false")
         );
 
         let override_uri = StoreEndpoint::SurrealKv(PathBuf::from(
             "/data/rustarrr?WAL_PREALLOCATION=true&sync=every&block_cache_capacity=33554432",
         ))
         .to_connect_uri();
+        let (override_path, override_params) = parse_surrealkv_uri(&override_uri);
+        assert_eq!(override_path, "/data/rustarrr");
+        assert_eq!(override_params.len(), 5);
         assert_eq!(
-            override_uri,
-            "surrealkv:///data/rustarrr?WAL_PREALLOCATION=true&sync=every&block_cache_capacity=33554432&max_memtable_size=8388608&vlog_max_file_size=16777216"
+            override_params.get("wal_preallocation").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            override_params.get("sync").map(String::as_str),
+            Some("every")
+        );
+        assert_eq!(
+            override_params
+                .get("block_cache_capacity")
+                .map(String::as_str),
+            Some("33554432")
+        );
+        assert_eq!(
+            override_params.get("max_memtable_size").map(String::as_str),
+            Some("8388608")
+        );
+        assert_eq!(
+            override_params
+                .get("vlog_max_file_size")
+                .map(String::as_str),
+            Some("16777216")
         );
     }
 }
