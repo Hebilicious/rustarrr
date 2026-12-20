@@ -14,7 +14,6 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "skills/**"
-      - "catalog/**"
       - ".github/workflows/container.yml"
   workflow_dispatch:
 
@@ -35,8 +34,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.build.outputs.digest }}
@@ -90,16 +87,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          provenance: mode=max
-          sbom: true
-
-      - name: Attest build provenance
-        if: github.event_name != 'pull_request'
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-name: ${{ steps.image.outputs.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
 
       - name: Record pinned OCI index digest
         if: github.event_name != 'pull_request'
@@ -107,15 +94,15 @@ jobs:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          {
-            echo "### Published multi-arch container image"
-            echo ""
-            echo "- Platforms: \`linux/amd64\`, \`linux/arm64\`"
-            echo "- Pinned reference: \`${IMAGE_NAME}@${IMAGE_DIGEST}\`"
-            echo ""
-            echo '```yaml'
-            echo "images:"
-            echo "  - name: ${IMAGE_NAME}"
-            echo "    digest: ${IMAGE_DIGEST}"
-            echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
+          cat <<EOF >> "${GITHUB_STEP_SUMMARY}"
+          ### Published multi-arch container image
+
+          - Platforms: \`linux/amd64\`, \`linux/arm64\`
+          - Pinned reference: \`${IMAGE_NAME}@${IMAGE_DIGEST}\`
+
+          \`\`\`yaml
+          images:
+            - name: ${IMAGE_NAME}
+              digest: ${IMAGE_DIGEST}
+          \`\`\`
+          EOF

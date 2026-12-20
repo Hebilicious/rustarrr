@@ -31,20 +31,11 @@ spec:
         - name: rustarrr
           # Pin to the multi-arch OCI index digest emitted by .github/workflows/container.yml via Kustomize images[].digest.
           image: ghcr.io/hebilicious/rustarrr@sha256:0000000000000000000000000000000000000000000000000000000000000000
-          imagePullPolicy: IfNotPresent
-          args:
-            - serve
-            - --host
-            - "0.0.0.0"
-            - --port
-            - "8080"
           ports:
             - name: http
               containerPort: 8080
               protocol: TCP
           envFrom:
-            - configMapRef:
-                name: rustarrr-shadow-config
             - secretRef:
                 name: rustarrr-secrets
           env:
@@ -63,12 +54,6 @@ spec:
             - name: media
               mountPath: /media
               readOnly: true
-          startupProbe:
-            httpGet:
-              path: /api/capabilities
-              port: http
-            periodSeconds: 5
-            failureThreshold: 12
           readinessProbe:
             httpGet:
               path: /api/capabilities

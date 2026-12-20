@@ -4,6 +4,7 @@ use std::time::Duration;
 use acid_cat_core::cli::cli_main;
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{Outcome, Provider};
+use rustarrr_app::state::shadow_mode_from_env;
 use rustarrr_app::surfaces::cli_options;
 use rustarrr_app::{AppContext, build_app, build_forwarded_app};
 
@@ -48,8 +49,19 @@ async fn main() {
         std::process::exit(run_healthcheck(url).await);
     }
 
+    let shadow_mode = shadow_mode_from_env().unwrap_or_else(|err| {
+        eprintln!("failed to initialize rustarrr context: {err}");
+        std::process::exit(3);
+    });
+
     let app = match std::env::var("RUSTARRR_URL") {
         Ok(url) if !url.trim().is_empty() => {
+            if shadow_mode {
+                eprintln!(
+                    "RUSTARRR_URL cannot be combined with RUSTARRR_SHADOW_MODE=true (forwarded calls bypass local shadow guards)"
+                );
+                std::process::exit(2);
+            }
             let mut client = HttpClient::new(url.trim()).unwrap_or_else(|problem| {
                 eprintln!("RUSTARRR_URL: {problem}");
                 std::process::exit(2);

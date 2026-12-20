@@ -4,7 +4,7 @@ Generic Kustomize base for deploying `rustarrr` in shadow mode beside existing `
 
 ## Safety invariants
 
-- `RUSTARRR_SHADOW_MODE=true` is pinned in both `ConfigMap/rustarrr-shadow-config` and the container `env` block. At runtime `rustarrr` rejects invalid values at startup and refuses `download.grab`, `download.magnet`, `download.cancel`, `library.import`, `library.remove`, `subtitle.get`, and `subtitle.sync`.
+- `RUSTARRR_SHADOW_MODE=true` is pinned in the container `env` block (overriding `envFrom`). At runtime `rustarrr` rejects invalid values or `RUSTARRR_URL` forwarding combinations at startup and refuses `download.grab`, `download.magnet`, `download.cancel`, `library.import`, `library.remove`, `subtitle.get`, and `subtitle.sync`.
 - The `/media` volume mount and PVC reference both set `readOnly: true`.
 - The container runs as non-root UID/GID `65532` (`distroless/cc-debian13:nonroot`) with `readOnlyRootFilesystem: true`, dropped Linux capabilities, and a writable `/data` PVC only.
 

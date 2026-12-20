@@ -339,8 +339,9 @@ impl AppContext {
         Self::with_bus(Arc::new(InMemoryEventBus::default()))
     }
 
-    pub fn from_env() -> Self {
-        let mut ctx = Self::new();
+    pub async fn from_env_async() -> Result<Self, StoreError> {
+        let shadow_mode = shadow_mode_from_env()?;
+        let mut ctx = Self::new().with_shadow_mode(shadow_mode);
         if let Ok(token) = std::env::var("RUSTARRR_API_TOKEN")
             && !token.trim().is_empty()
         {
@@ -349,15 +350,6 @@ impl AppContext {
         if let Some(import_cfg) = load_import_sources_from_env() {
             ctx = ctx.with_import_sources(import_cfg);
         }
-        if matches!(shadow_mode_from_env(), Ok(true)) {
-            ctx = ctx.with_shadow_mode(true);
-        }
-        ctx
-    }
-
-    pub async fn from_env_async() -> Result<Self, StoreError> {
-        let shadow_mode = shadow_mode_from_env()?;
-        let ctx = Self::from_env().with_shadow_mode(shadow_mode);
         let (store, is_durable) = open_store_from_env().await?;
         if is_durable {
             Ok(ctx.with_store(Arc::new(store)))
@@ -1742,10 +1734,15 @@ fn parse_shadow_mode_value(raw: &str) -> Result<bool, StoreError> {
     }
 }
 
-fn shadow_mode_from_env() -> Result<bool, StoreError> {
-    match std::env::var("RUSTARRR_SHADOW_MODE") {
-        Ok(val) => parse_shadow_mode_value(&val),
-        Err(_) => Ok(false),
+pub fn shadow_mode_from_env() -> Result<bool, StoreError> {
+    match std::env::var_os("RUSTARRR_SHADOW_MODE") {
+        None => Ok(false),
+        Some(raw) => {
+            let text = raw.into_string().map_err(|_| {
+                StoreError::InvalidInput("RUSTARRR_SHADOW_MODE must be valid UTF-8".to_owned())
+            })?;
+            parse_shadow_mode_value(&text)
+        }
     }
 }
 

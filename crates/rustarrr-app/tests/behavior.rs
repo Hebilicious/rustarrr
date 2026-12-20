@@ -323,11 +323,16 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
     assert!(url.starts_with("http://127.0.0.1:"));
 
     let bin = env!("CARGO_BIN_EXE_rustarrr");
-    let health_ok = tokio::process::Command::new(bin)
-        .args(["--healthcheck", &format!("{url}/api")])
-        .output()
-        .await
-        .expect("run --healthcheck against live daemon");
+    let health_ok = tokio::time::timeout(
+        HANG_GUARD,
+        tokio::process::Command::new(bin)
+            .args(["--healthcheck", &format!("{url}/api")])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("--healthcheck live timeout")
+    .expect("run --healthcheck against live daemon");
     assert!(
         health_ok.status.success(),
         "--healthcheck must succeed against live daemon: {}",
@@ -347,22 +352,32 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
         "daemon shutdown must clear serving_url"
     );
 
-    let health_down = tokio::process::Command::new(bin)
-        .args(["--healthcheck", &format!("{url}/api")])
-        .output()
-        .await
-        .expect("run --healthcheck against stopped daemon");
+    let health_down = tokio::time::timeout(
+        HANG_GUARD,
+        tokio::process::Command::new(bin)
+            .args(["--healthcheck", &format!("{url}/api")])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("--healthcheck stopped timeout")
+    .expect("run --healthcheck against stopped daemon");
     assert!(
         !health_down.status.success(),
         "--healthcheck must fail once daemon stops"
     );
 
-    let bad_shadow = tokio::process::Command::new(bin)
-        .arg("health")
-        .env("RUSTARRR_SHADOW_MODE", "tru")
-        .output()
-        .await
-        .expect("run rustarrr with invalid RUSTARRR_SHADOW_MODE");
+    let bad_shadow = tokio::time::timeout(
+        HANG_GUARD,
+        tokio::process::Command::new(bin)
+            .arg("health")
+            .env("RUSTARRR_SHADOW_MODE", "tru")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("invalid RUSTARRR_SHADOW_MODE timeout")
+    .expect("run rustarrr with invalid RUSTARRR_SHADOW_MODE");
     assert!(
         !bad_shadow.status.success(),
         "invalid RUSTARRR_SHADOW_MODE must fail at startup"
@@ -371,6 +386,28 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
         String::from_utf8_lossy(&bad_shadow.stderr).contains("RUSTARRR_SHADOW_MODE"),
         "expected RUSTARRR_SHADOW_MODE error, got: {}",
         String::from_utf8_lossy(&bad_shadow.stderr)
+    );
+
+    let forwarded_shadow = tokio::time::timeout(
+        HANG_GUARD,
+        tokio::process::Command::new(bin)
+            .arg("health")
+            .env("RUSTARRR_SHADOW_MODE", "true")
+            .env("RUSTARRR_URL", format!("{url}/api"))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("forwarded shadow mode timeout")
+    .expect("run rustarrr with RUSTARRR_URL and RUSTARRR_SHADOW_MODE=true");
+    assert!(
+        !forwarded_shadow.status.success(),
+        "RUSTARRR_URL combined with RUSTARRR_SHADOW_MODE=true must fail at startup"
+    );
+    assert!(
+        String::from_utf8_lossy(&forwarded_shadow.stderr).contains("RUSTARRR_URL"),
+        "expected RUSTARRR_URL shadow rejection error, got: {}",
+        String::from_utf8_lossy(&forwarded_shadow.stderr)
     );
 
     session.close();

@@ -20,7 +20,6 @@ ENV CARGO_PROFILE_RELEASE_LTO=thin \
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY skills ./skills
-COPY catalog ./catalog
 
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
@@ -31,11 +30,6 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     && chown 65532:65532 /data
 
 FROM gcr.io/distroless/cc-debian13:nonroot
-
-LABEL org.opencontainers.image.title="rustarrr" \
-      org.opencontainers.image.description="Headless Rust media automation daemon" \
-      org.opencontainers.image.source="https://github.com/Hebilicious/rustarrr" \
-      org.opencontainers.image.licenses="MIT"
 
 COPY --from=builder /out/rustarrr /usr/local/bin/rustarrr
 COPY --from=builder --chown=65532:65532 /data /data
