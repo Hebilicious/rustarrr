@@ -22,10 +22,11 @@ use tokio::sync::Mutex;
 
 use crate::codec::{
     BlocklistEntryRow, CountRow, DownloadCheckpointRow, DownloadRow, EpisodeRow, EventLogRow,
-    HistoryEntryRow, IndexerRow, MediaFileRow, MetadataCacheRow, ProfileRow, ReleaseRow,
-    RulePackRow, RuleScoreRow, SeasonRow, ShadowDivergenceRow, ShadowRunRow, SubtitleFileRow,
-    TitleRow, canon_status_to_str, download_protocol_to_str, download_state_from_str,
-    download_state_to_str, media_kind_to_str, record_id_key_string, record_ref,
+    HistoryEntryRow, ImportJournalRow, IndexerRow, MediaFileRow, MetadataCacheRow, ProfileRow,
+    ReleaseRow, RulePackRow, RuleScoreRow, SeasonRow, ShadowDivergenceRow, ShadowRunRow,
+    SubtitleFileRow, TitleRow, canon_status_to_str, download_protocol_to_str,
+    download_state_from_str, download_state_to_str, import_journal_mode_to_str,
+    import_journal_state_to_str, media_kind_to_str, record_id_key_string, record_ref,
 };
 use crate::download_lifecycle::{
     DownloadLifecycle, transition_grab, transition_import, transition_progress,
@@ -34,10 +35,11 @@ pub use crate::error::{StoreError, StoreResult};
 pub use crate::events::EventSubscription;
 pub use crate::types::{
     BlocklistEntryRecord, DeleteScope, DeleteTargets, DownloadCheckpoint, DownloadStateUpdate,
-    EventRecord, GrabAttempt, GrabProvenance, HistoryEntryRecord, IndexerRecord, MediaTarget,
-    MetadataCacheEntry, MissingSubtitleTarget, ProfileRecord, RecordRef, ReleaseEvaluationSummary,
-    RulePackRecord, ShadowDivergenceLinks, ShadowDivergenceRecord, ShadowRunRecord, StoreConfig,
-    StoreCredentials, StoreEndpoint, TitleSearchHit,
+    EventRecord, GrabAttempt, GrabProvenance, HistoryEntryRecord, ImportJournalMode,
+    ImportJournalRecord, ImportJournalState, IndexerRecord, MediaTarget, MetadataCacheEntry,
+    MissingSubtitleTarget, ProfileRecord, RecordRef, ReleaseEvaluationSummary, RulePackRecord,
+    ShadowDivergenceLinks, ShadowDivergenceRecord, ShadowRunRecord, StoreConfig, StoreCredentials,
+    StoreEndpoint, TitleSearchHit,
 };
 pub use rustarrr_domain;
 
@@ -47,6 +49,7 @@ const SCHEMA_0003_DOWNLOAD_CHECKPOINTS: &str =
     include_str!("../schema/0003_download_checkpoints.surql");
 const SCHEMA_0004_IMPORTER_AND_SHADOW: &str =
     include_str!("../schema/0004_importer_and_shadow.surql");
+const SCHEMA_0005_IMPORT_JOURNAL: &str = include_str!("../schema/0005_import_journal.surql");
 
 fn metadata_cache_record_id(namespace: &str, cache_key: &str) -> String {
     format!("{}:{}:{}", namespace.len(), namespace, cache_key)
@@ -121,6 +124,7 @@ impl Store {
         db.query(SCHEMA_0002_METADATA_CACHE).await?.check()?;
         db.query(SCHEMA_0003_DOWNLOAD_CHECKPOINTS).await?.check()?;
         db.query(SCHEMA_0004_IMPORTER_AND_SHADOW).await?.check()?;
+        db.query(SCHEMA_0005_IMPORT_JOURNAL).await?.check()?;
         Ok(Self {
             db,
             write_lock: Arc::new(Mutex::new(())),
@@ -956,6 +960,24 @@ impl Store {
         media_file: &MediaFile,
         required_subtitle_languages: &[String],
     ) -> StoreResult<(MediaFile, EventRecord)> {
+        self.import_media_file_atomic_with_job(
+            target,
+            download_id,
+            media_file,
+            required_subtitle_languages,
+            None,
+        )
+        .await
+    }
+
+    pub async fn import_media_file_atomic_with_job(
+        &self,
+        target: &MediaTarget,
+        download_id: Option<&str>,
+        media_file: &MediaFile,
+        required_subtitle_languages: &[String],
+        import_job_id: Option<&str>,
+    ) -> StoreResult<(MediaFile, EventRecord)> {
         let _guard = self.write_lock.lock().await;
         let (dl_transition, expected_dl_state, expected_dl_imported) = match download_id {
             Some(dl_id) => match self.load_download_lifecycle(dl_id).await? {
@@ -1008,6 +1030,7 @@ impl Store {
                     size_bytes = $size_bytes, \
                     crc32 = $crc32, \
                     jellyfin_item_id = $jellyfin_item_id, \
+                    import_job_id = $import_job_id, \
                     probe = $probe, \
                     required_subtitle_languages = $required_subtitle_languages, \
                     ready_emitted = $next_ready_emitted, \
@@ -1054,6 +1077,7 @@ impl Store {
             .bind(("size_bytes", size_bytes))
             .bind(("crc32", media_file.crc32.map(i64::from)))
             .bind(("jellyfin_item_id", media_file.jellyfin_item_id.clone()))
+            .bind(("import_job_id", import_job_id.map(str::to_owned)))
             .bind(("probe", probe_json))
             .bind((
                 "required_subtitle_languages",
@@ -1253,6 +1277,52 @@ impl Store {
         Ok(rows.len() as u64)
     }
 
+    pub async fn get_media_file(&self, id: &str) -> StoreResult<Option<MediaFile>> {
+        Ok(self
+            .get_media_file_commit_record(id)
+            .await?
+            .map(|(mf, _)| mf))
+    }
+
+    pub async fn get_media_file_commit_record(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<(MediaFile, Option<String>)>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('media_file', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<MediaFileRow> = response.take(0)?;
+        row.map(MediaFileRow::into_domain_with_job).transpose()
+    }
+
+    pub async fn update_media_file_jellyfin_id(
+        &self,
+        media_file_id: &str,
+        jellyfin_item_id: Option<&str>,
+    ) -> StoreResult<MediaFile> {
+        let _guard = self.write_lock.lock().await;
+        let mut response = self
+            .db
+            .query(
+                "UPDATE ONLY type::record('media_file', $id) \
+                 SET jellyfin_item_id = $jellyfin_item_id \
+                 RETURN AFTER",
+            )
+            .bind(("id", media_file_id.to_owned()))
+            .bind(("jellyfin_item_id", jellyfin_item_id.map(str::to_owned)))
+            .await?
+            .check()?;
+        let row: Option<MediaFileRow> = response.take(0)?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "media_file",
+            id: media_file_id.to_owned(),
+        })?
+        .into_domain()
+    }
+
     pub async fn upsert_media_file(
         &self,
         target: &MediaTarget,
@@ -1312,6 +1382,74 @@ impl Store {
             id: media_file.id.clone(),
         })?
         .into_domain()
+    }
+
+    pub async fn upsert_import_journal(
+        &self,
+        record: &ImportJournalRecord,
+    ) -> StoreResult<ImportJournalRecord> {
+        let _guard = self.write_lock.lock().await;
+        let source_size_bytes = record
+            .source_size_bytes
+            .map(|n| {
+                i64::try_from(n).map_err(|_| {
+                    StoreError::InvalidInput(format!("source_size_bytes overflow: {n}"))
+                })
+            })
+            .transpose()?;
+        let mut response = self
+            .db
+            .query(
+                "UPSERT ONLY type::record('import_journal', $id) SET \
+                    state = $state, \
+                    target_table = $target_table, \
+                    target_id = $target_id, \
+                    download_id = $download_id, \
+                    media_file_id = $media_file_id, \
+                    source_path = $source_path, \
+                    stage_path = $stage_path, \
+                    dest_path = $dest_path, \
+                    mode = $mode, \
+                    source_size_bytes = $source_size_bytes, \
+                    source_crc32 = $source_crc32, \
+                    staged_crc32 = $staged_crc32, \
+                    required_subtitle_languages = $required_subtitle_languages, \
+                    error = $error, \
+                    created_at = $created_at, \
+                    updated_at = $updated_at \
+                 RETURN AFTER",
+            )
+            .bind(("id", record.id.clone()))
+            .bind((
+                "state",
+                import_journal_state_to_str(record.state).to_owned(),
+            ))
+            .bind(("target_table", record.target.table().to_owned()))
+            .bind(("target_id", record.target.id().to_owned()))
+            .bind(("download_id", record.download_id.clone()))
+            .bind(("media_file_id", record.media_file_id.clone()))
+            .bind(("source_path", record.source_path.clone()))
+            .bind(("stage_path", record.stage_path.clone()))
+            .bind(("dest_path", record.dest_path.clone()))
+            .bind(("mode", import_journal_mode_to_str(record.mode).to_owned()))
+            .bind(("source_size_bytes", source_size_bytes))
+            .bind(("source_crc32", record.source_crc32.map(i64::from)))
+            .bind(("staged_crc32", record.staged_crc32.map(i64::from)))
+            .bind((
+                "required_subtitle_languages",
+                record.required_subtitle_languages.clone(),
+            ))
+            .bind(("error", record.error.clone()))
+            .bind(("created_at", Datetime::from(record.created_at)))
+            .bind(("updated_at", Datetime::from(record.updated_at)))
+            .await?
+            .check()?;
+        let row: Option<ImportJournalRow> = response.take(0)?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "import_journal",
+            id: record.id.clone(),
+        })?
+        .into_record()
     }
 
     pub async fn link_media_file(
@@ -1394,6 +1532,150 @@ impl Store {
             id,
         })?
         .into_record()
+    }
+
+    pub async fn get_import_journal(&self, id: &str) -> StoreResult<Option<ImportJournalRecord>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('import_journal', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<ImportJournalRow> = response.take(0)?;
+        row.map(ImportJournalRow::into_record).transpose()
+    }
+
+    pub async fn list_pending_import_journals(&self) -> StoreResult<Vec<ImportJournalRecord>> {
+        let mut response = self
+            .db
+            .query(
+                "SELECT * FROM import_journal \
+                 WHERE state IN ['planned', 'staging', 'verifying', 'committing', 'aborting', 'rolling_back'] \
+                 ORDER BY created_at ASC",
+            )
+            .await?
+            .check()?;
+        let rows: Vec<ImportJournalRow> = response.take(0)?;
+        rows.into_iter()
+            .map(ImportJournalRow::into_record)
+            .collect()
+    }
+
+    pub async fn list_import_journals_for_targets(
+        &self,
+        title_ids: &[String],
+        episode_ids: &[String],
+        media_file_ids: &[String],
+        download_ids: &[String],
+    ) -> StoreResult<Vec<ImportJournalRecord>> {
+        if title_ids.is_empty()
+            && episode_ids.is_empty()
+            && media_file_ids.is_empty()
+            && download_ids.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let mut response = self
+            .db
+            .query(
+                "SELECT * FROM import_journal \
+                 WHERE (target_table = 'title' AND target_id IN $title_ids) \
+                    OR (target_table = 'episode' AND target_id IN $episode_ids) \
+                    OR media_file_id IN $media_file_ids \
+                    OR (download_id IS NOT NONE AND download_id IN $download_ids) \
+                 ORDER BY created_at ASC",
+            )
+            .bind(("title_ids", title_ids.to_vec()))
+            .bind(("episode_ids", episode_ids.to_vec()))
+            .bind(("media_file_ids", media_file_ids.to_vec()))
+            .bind(("download_ids", download_ids.to_vec()))
+            .await?
+            .check()?;
+        let rows: Vec<ImportJournalRow> = response.take(0)?;
+        rows.into_iter()
+            .map(ImportJournalRow::into_record)
+            .collect()
+    }
+
+    pub async fn delete_records_atomic(
+        &self,
+        records: &[RecordRef],
+        event: Option<(&str, Option<&str>, JsonValue)>,
+    ) -> StoreResult<Option<EventRecord>> {
+        if records.is_empty() && event.is_none() {
+            return Ok(None);
+        }
+        let mut rec_ids = Vec::with_capacity(records.len());
+        for r in records {
+            match r.table.as_str() {
+                "title" | "season" | "episode" | "media_file" | "subtitle_file" | "download"
+                | "release" | "import_journal" => {
+                    rec_ids.push(RecordId::new(r.table.as_str(), r.id.clone()));
+                }
+                other => {
+                    return Err(StoreError::InvalidInput(format!(
+                        "unsupported table in delete_records_atomic: {other}"
+                    )));
+                }
+            }
+        }
+
+        let _guard = self.write_lock.lock().await;
+        let query = if event.is_some() {
+            "BEGIN TRANSACTION; \
+             DELETE has_season WHERE in IN $recs OR out IN $recs; \
+             DELETE has_episode WHERE in IN $recs OR out IN $recs; \
+             DELETE backed_by WHERE in IN $recs OR out IN $recs; \
+             DELETE has_subtitle WHERE in IN $recs OR out IN $recs; \
+             DELETE evaluated_for WHERE in IN $recs OR out IN $recs; \
+             DELETE grabbed_as WHERE in IN $recs OR out IN $recs; \
+             DELETE grabbed_for WHERE in IN $recs OR out IN $recs; \
+             DELETE imported_as WHERE in IN $recs OR out IN $recs; \
+             FOR $r IN $recs { DELETE $r; }; \
+             LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+             LET $ev = (CREATE ONLY event_log SET \
+                seq = $counter.seq, \
+                event_type = $event_type, \
+                entity_id = $entity_id, \
+                payload = $payload, \
+                occurred_at = time::now() \
+             RETURN AFTER); \
+             RETURN $ev; \
+             COMMIT TRANSACTION;"
+        } else {
+            "BEGIN TRANSACTION; \
+             DELETE has_season WHERE in IN $recs OR out IN $recs; \
+             DELETE has_episode WHERE in IN $recs OR out IN $recs; \
+             DELETE backed_by WHERE in IN $recs OR out IN $recs; \
+             DELETE has_subtitle WHERE in IN $recs OR out IN $recs; \
+             DELETE evaluated_for WHERE in IN $recs OR out IN $recs; \
+             DELETE grabbed_as WHERE in IN $recs OR out IN $recs; \
+             DELETE grabbed_for WHERE in IN $recs OR out IN $recs; \
+             DELETE imported_as WHERE in IN $recs OR out IN $recs; \
+             FOR $r IN $recs { DELETE $r; }; \
+             RETURN NONE; \
+             COMMIT TRANSACTION;"
+        };
+
+        let mut builder = self.db.query(query).bind(("recs", rec_ids));
+        let has_event = if let Some((event_type, entity_id, payload)) = event {
+            builder = builder
+                .bind(("event_type", event_type.to_owned()))
+                .bind(("entity_id", entity_id.map(str::to_owned)))
+                .bind(("payload", payload));
+            true
+        } else {
+            false
+        };
+        let mut response = builder.await?.check()?;
+        if !has_event {
+            return Ok(None);
+        }
+        let row: Option<EventLogRow> = response.take(txn_return_index(&response))?;
+        let ev = row
+            .ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
+            .into_record()?;
+        Ok(Some(ev))
     }
 
     pub async fn count_history_entries(&self, source_app: Option<&str>) -> StoreResult<u64> {

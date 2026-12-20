@@ -1,2 +1,3 @@
 dependsOn:
   - "rustarrr-domain"
+  - "rustarrr-store"

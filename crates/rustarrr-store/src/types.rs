@@ -292,6 +292,48 @@ pub struct MetadataCacheEntry {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportJournalState {
+    Planned,
+    Staging,
+    Verifying,
+    Committing,
+    Aborting,
+    RollingBack,
+    Committed,
+    Failed,
+    RolledBack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportJournalMode {
+    MoveAndRemove,
+    Hardlink,
+    HardlinkOrCopy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportJournalRecord {
+    pub id: String,
+    pub state: ImportJournalState,
+    pub target: MediaTarget,
+    pub download_id: Option<String>,
+    pub media_file_id: String,
+    pub source_path: String,
+    pub stage_path: String,
+    pub dest_path: String,
+    pub mode: ImportJournalMode,
+    pub source_size_bytes: Option<u64>,
+    pub source_crc32: Option<u32>,
+    pub staged_crc32: Option<u32>,
+    pub required_subtitle_languages: Vec<String>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntryRecord {
     pub id: String,
