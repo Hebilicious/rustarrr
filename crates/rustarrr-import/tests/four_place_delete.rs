@@ -783,4 +783,103 @@ async fn remove_cleans_interrupted_manual_import_orphaned_dest_and_journal() {
             "Deleted".to_owned()
         )]
     );
+
+    store
+        .upsert_title(&Title {
+            id: "title-retry-unrelated".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Retry Unrelated".to_owned(),
+            sort_name: "retry unrelated".to_owned(),
+            year: Some(2025),
+            aliases: vec![],
+            external_ids: ExternalIds {
+                jellyfin: Some("jf-retry-unrelated".to_owned()),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("upsert retry title");
+
+    let unrelated_dir = lib_root.join("Retry Unrelated (2025)");
+    std::fs::create_dir_all(&unrelated_dir).expect("create unrelated dir");
+    let unrelated_dest = unrelated_dir.join("Retry Unrelated (2025).mkv");
+    let unpublished_stage = unrelated_dir.join(".rustarrr-stage.job-retry-unrelated.part");
+    std::fs::write(&unrelated_dest, &mkv_bytes).expect("write unrelated identical dest");
+    std::fs::write(&unpublished_stage, &mkv_bytes).expect("write unpublished distinct stage");
+    let (same_size, same_crc) = rustarrr_import::crc32_file(&unrelated_dest).expect("crc");
+
+    store
+        .upsert_import_journal(&ImportJournalRecord {
+            id: "job-retry-unrelated".to_owned(),
+            state: ImportJournalState::Committing,
+            target: MediaTarget::Title {
+                id: "title-retry-unrelated".to_owned(),
+            },
+            download_id: None,
+            media_file_id: "mf-retry-unrelated".to_owned(),
+            source_path: dl_root
+                .join("Retry.Source.mkv")
+                .to_string_lossy()
+                .into_owned(),
+            stage_path: unpublished_stage.to_string_lossy().into_owned(),
+            dest_path: unrelated_dest.to_string_lossy().into_owned(),
+            mode: ImportMode::MoveAndRemove.to_journal_mode(),
+            source_size_bytes: Some(same_size),
+            source_crc32: Some(same_crc),
+            staged_crc32: Some(same_crc),
+            required_subtitle_languages: vec![],
+            error: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        })
+        .await
+        .expect("insert committing journal");
+
+    jf_state.fail_delete.store(true, Ordering::SeqCst);
+    let retry_scope = DeleteScope::Title {
+        id: "title-retry-unrelated".to_owned(),
+    };
+    let first_err = deleter
+        .remove(&retry_scope, true)
+        .await
+        .expect_err("first delete attempt fails transiently on jellyfin");
+    assert!(matches!(first_err, ImportError::PartialDelete { .. }));
+    assert!(
+        unrelated_dest.exists(),
+        "first delete attempt must not delete unrelated identical destination"
+    );
+    assert!(!unpublished_stage.exists());
+    assert_eq!(
+        store
+            .get_import_journal("job-retry-unrelated")
+            .await
+            .expect("get journal after first attempt")
+            .expect("journal retained for retry")
+            .state,
+        ImportJournalState::Aborting
+    );
+
+    jf_state.fail_delete.store(false, Ordering::SeqCst);
+    let second_report = deleter
+        .remove(&retry_scope, true)
+        .await
+        .expect("retry delete succeeds");
+    assert!(second_report.db_deleted);
+    assert!(second_report.failures.is_empty());
+    assert!(
+        unrelated_dest.exists(),
+        "retried delete must still preserve unrelated identical destination"
+    );
+    assert!(
+        store
+            .get_import_journal("job-retry-unrelated")
+            .await
+            .expect("get journal after retry")
+            .is_none()
+    );
 }

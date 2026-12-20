@@ -13,11 +13,18 @@ enum DestState {
     VerifiedThisJob,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StageState {
+    Absent,
+    ForeignFile,
+    OwnedMatching,
+    OwnedCorrupt,
+}
+
 #[derive(Debug, Clone)]
 struct PhysicalWorld {
     source_exists: bool,
-    stage_exists: bool,
-    stage_matches_source: bool,
+    stage: StageState,
     dest: DestState,
     db_has_older_record: bool,
     db_committed_this_job: bool,
@@ -29,15 +36,26 @@ struct PhysicalWorld {
 }
 
 impl PhysicalWorld {
+    fn stage_exists(&self) -> bool {
+        self.stage != StageState::Absent
+    }
+
+    fn has_owned_stage(&self) -> bool {
+        matches!(
+            self.stage,
+            StageState::OwnedMatching | StageState::OwnedCorrupt
+        )
+    }
+
     fn observation(&self) -> RecoveryObservation {
         let dest_exists = self.dest != DestState::Absent;
         let dest_verified_this_job = match self.dest {
             DestState::VerifiedThisJob => true,
-            DestState::OlderIdenticalBytes => !self.stage_exists,
+            DestState::OlderIdenticalBytes => !self.stage_exists(),
             DestState::Absent | DestState::OlderOtherFile => false,
         };
         RecoveryObservation {
-            stage_exists: self.stage_exists,
+            stage_exists: self.stage_exists(),
             dest_exists,
             dest_verified_this_job,
             db_committed_this_job: self.db_committed_this_job,
@@ -52,31 +70,50 @@ impl PhysicalWorld {
         now: chrono::DateTime<Utc>,
     ) -> Result<(), String> {
         for effect in effects {
-            self.apply_one_effect(machine, effect, corrupt_stage_on_write, now)?;
+            self.apply_one_effect(machine, effect, corrupt_stage_on_write)?;
+            if matches!(effect, ImportEffect::CleanupStageFile)
+                && matches!(
+                    machine.state,
+                    ImportState::Aborting { .. } | ImportState::RollingBack { .. }
+                )
+            {
+                let fin_effects = machine
+                    .transition(ImportEvent::CleanupComplete, now)
+                    .map_err(|e| format!("CleanupComplete failed: {e}"))?;
+                for fin in &fin_effects {
+                    self.apply_one_effect(machine, fin, false)?;
+                }
+            }
         }
         Ok(())
     }
 
     fn apply_one_effect(
         &mut self,
-        machine: &mut ImportMachine,
+        machine: &ImportMachine,
         effect: &ImportEffect,
         corrupt_stage_on_write: bool,
-        now: chrono::DateTime<Utc>,
     ) -> Result<(), String> {
         match effect {
             ImportEffect::StageFile => {
                 if !self.source_exists {
                     return Err("StageFile emitted when source does not exist".to_owned());
                 }
-                self.stage_exists = true;
-                self.stage_matches_source = !corrupt_stage_on_write;
+                if self.stage == StageState::ForeignFile {
+                    return Err("StageFile entered with foreign pre-existing stage".to_owned());
+                }
+                self.stage = if corrupt_stage_on_write {
+                    StageState::OwnedCorrupt
+                } else {
+                    StageState::OwnedMatching
+                };
             }
             ImportEffect::VerifyStagedFile => {}
             ImportEffect::CommitAtomic => {
-                if !self.stage_exists || !self.stage_matches_source {
+                if self.stage != StageState::OwnedMatching {
                     return Err(
-                        "CommitAtomic emitted without verified matching stage file".to_owned()
+                        "CommitAtomic emitted without verified matching owned stage file"
+                            .to_owned(),
                     );
                 }
             }
@@ -92,17 +129,10 @@ impl PhysicalWorld {
                 }
             }
             ImportEffect::CleanupStageFile => {
-                self.stage_exists = false;
-                self.stage_matches_source = false;
-                if matches!(
-                    machine.state,
-                    ImportState::Aborting { .. } | ImportState::RollingBack { .. }
-                ) {
-                    machine
-                        .transition(ImportEvent::CleanupComplete, now)
-                        .map_err(|e| format!("CleanupComplete failed: {e}"))?;
-                    self.durable_journal = machine.to_journal();
+                if self.stage == StageState::ForeignFile {
+                    return Err("CleanupStageFile attempted to delete foreign stage".to_owned());
                 }
+                self.stage = StageState::Absent;
             }
             ImportEffect::CleanupSourceIfMove => {
                 if self.is_hardlink_mode {
@@ -128,8 +158,7 @@ impl PhysicalWorld {
     }
 
     fn can_publish(&self) -> bool {
-        self.stage_exists
-            && self.stage_matches_source
+        self.stage == StageState::OwnedMatching
             && (self.dest == DestState::Absent || self.replace_existing)
     }
 
@@ -167,6 +196,7 @@ enum ScenarioStep {
     CrashBeforeRename,
     CrashMidRecovery {
         effects_before_crash: usize,
+        crash_before_final_persist: bool,
     },
     CrashAfterRenameBeforeDbCommit,
     CrashAfterDbCommitBeforeSourceCleanup,
@@ -186,9 +216,14 @@ fn arb_step() -> impl Strategy<Value = ScenarioStep> {
         }),
         Just(ScenarioStep::CompleteCommit),
         Just(ScenarioStep::CrashBeforeRename),
-        (0usize..4).prop_map(|effects_before_crash| ScenarioStep::CrashMidRecovery {
-            effects_before_crash,
-        }),
+        (0usize..4, any::<bool>()).prop_map(
+            |(effects_before_crash, crash_before_final_persist)| {
+                ScenarioStep::CrashMidRecovery {
+                    effects_before_crash,
+                    crash_before_final_persist,
+                }
+            }
+        ),
         Just(ScenarioStep::CrashAfterRenameBeforeDbCommit),
         Just(ScenarioStep::CrashAfterDbCommitBeforeSourceCleanup),
         Just(ScenarioStep::StepFailed),
@@ -222,6 +257,10 @@ fn arb_initial_dest() -> impl Strategy<Value = DestState> {
     ]
 }
 
+fn arb_initial_stage() -> impl Strategy<Value = StageState> {
+    prop_oneof![Just(StageState::Absent), Just(StageState::ForeignFile),]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -231,6 +270,7 @@ proptest! {
         source_size in 1u64..1_000_000,
         source_crc in any::<u32>(),
         initial_dest in arb_initial_dest(),
+        initial_stage in arb_initial_stage(),
         db_has_older_record in any::<bool>(),
         replace_existing in any::<bool>(),
         steps in prop::collection::vec(arb_step(), 1..30),
@@ -252,8 +292,7 @@ proptest! {
         let initial_journal = machine.to_journal();
         let mut world = PhysicalWorld {
             source_exists: true,
-            stage_exists: false,
-            stage_matches_source: false,
+            stage: initial_stage,
             dest: initial_dest,
             db_has_older_record,
             db_committed_this_job: false,
@@ -271,26 +310,46 @@ proptest! {
 
             match step {
                 ScenarioStep::BeginStaging => {
-                    let expect_ok = matches!(machine.state, ImportState::Planned);
-                    let res = machine.transition(
-                        ImportEvent::BeginStaging {
-                            source_size_bytes: world.source_size,
-                            source_crc32: world.source_crc,
-                        },
-                        now,
-                    );
-                    prop_assert_eq!(res.is_ok(), expect_ok);
-                    if let Ok(effects) = res {
+                    if matches!(machine.state, ImportState::Planned)
+                        && world.stage == StageState::ForeignFile
+                    {
+                        let effects = machine
+                            .transition(
+                                ImportEvent::StepFailed {
+                                    reason: "stage already exists".to_owned(),
+                                    stage_owned: false,
+                                },
+                                now,
+                            )
+                            .expect("StepFailed from Planned");
                         world
                             .apply_effects(&mut machine, &effects, false, now)
                             .map_err(TestCaseError::fail)?;
+                    } else {
+                        let expect_ok = matches!(machine.state, ImportState::Planned);
+                        let res = machine.transition(
+                            ImportEvent::BeginStaging {
+                                source_size_bytes: world.source_size,
+                                source_crc32: world.source_crc,
+                            },
+                            now,
+                        );
+                        prop_assert_eq!(res.is_ok(), expect_ok);
+                        if let Ok(effects) = res {
+                            world
+                                .apply_effects(&mut machine, &effects, false, now)
+                                .map_err(TestCaseError::fail)?;
+                        }
                     }
                 }
                 ScenarioStep::FinishStaging { corrupt_stage } => {
                     let expect_ok = matches!(machine.state, ImportState::Staging { .. });
                     if expect_ok {
-                        world.stage_exists = true;
-                        world.stage_matches_source = !corrupt_stage;
+                        world.stage = if corrupt_stage {
+                            StageState::OwnedCorrupt
+                        } else {
+                            StageState::OwnedMatching
+                        };
                     }
                     let res = machine.transition(ImportEvent::Staged, now);
                     prop_assert_eq!(res.is_ok(), expect_ok);
@@ -305,13 +364,17 @@ proptest! {
                     bit_flip_crc,
                 } => {
                     let expect_ok = matches!(machine.state, ImportState::Verifying { .. });
-                    let corrupted = !world.stage_matches_source || bit_flip_size || bit_flip_crc;
+                    let corrupted = world.stage != StageState::OwnedMatching
+                        || bit_flip_size
+                        || bit_flip_crc;
                     let staged_size = if corrupted && bit_flip_size {
                         world.source_size.wrapping_add(1)
                     } else {
                         world.source_size
                     };
-                    let staged_crc = if corrupted && (bit_flip_crc || !world.stage_matches_source) {
+                    let staged_crc = if corrupted
+                        && (bit_flip_crc || world.stage != StageState::OwnedMatching)
+                    {
                         world.source_crc ^ 0xdead_beef
                     } else {
                         world.source_crc
@@ -336,7 +399,7 @@ proptest! {
                         if corrupted {
                             let is_failed = matches!(machine.state, ImportState::Failed { .. });
                             prop_assert!(is_failed);
-                            prop_assert!(!world.stage_exists);
+                            prop_assert!(!world.has_owned_stage());
                         }
                     }
                 }
@@ -344,7 +407,7 @@ proptest! {
                     let expect_ok = matches!(machine.state, ImportState::Committing { .. });
                     if expect_ok {
                         if world.can_publish() {
-                            world.stage_exists = false;
+                            world.stage = StageState::Absent;
                             world.dest = DestState::VerifiedThisJob;
                             world.db_committed_this_job = true;
                             if !world.is_hardlink_mode {
@@ -361,7 +424,7 @@ proptest! {
                                 .transition(
                                     ImportEvent::StepFailed {
                                         reason: "destination already exists".to_owned(),
-                                        stage_owned: world.stage_exists,
+                                        stage_owned: world.has_owned_stage(),
                                     },
                                     now,
                                 )
@@ -388,11 +451,12 @@ proptest! {
                     world
                         .apply_effects(&mut machine, &effects, false, now)
                         .map_err(TestCaseError::fail)?;
-                    prop_assert!(!world.stage_exists);
+                    prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
                 }
                 ScenarioStep::CrashMidRecovery {
                     effects_before_crash,
+                    crash_before_final_persist,
                 } => {
                     machine = ImportMachine::from_journal(world.durable_journal.clone())
                         .expect("reload durable journal before crash");
@@ -402,8 +466,24 @@ proptest! {
                         .expect("Recover is valid in all states");
                     for effect in effects.iter().take(effects_before_crash) {
                         world
-                            .apply_one_effect(&mut machine, effect, false, now)
+                            .apply_one_effect(&machine, effect, false)
                             .map_err(TestCaseError::fail)?;
+                        if matches!(effect, ImportEffect::CleanupStageFile)
+                            && !crash_before_final_persist
+                            && matches!(
+                                machine.state,
+                                ImportState::Aborting { .. } | ImportState::RollingBack { .. }
+                            )
+                        {
+                            let fin_effects = machine
+                                .transition(ImportEvent::CleanupComplete, now)
+                                .expect("CleanupComplete");
+                            for fin in &fin_effects {
+                                world
+                                    .apply_one_effect(&machine, fin, false)
+                                    .map_err(TestCaseError::fail)?;
+                            }
+                        }
                     }
                     machine = ImportMachine::from_journal(world.durable_journal.clone())
                         .expect("reload durable journal after mid-recovery crash");
@@ -422,14 +502,14 @@ proptest! {
                             .apply_effects(&mut machine, &fin, false, now)
                             .map_err(TestCaseError::fail)?;
                     }
-                    prop_assert!(!world.stage_exists);
+                    prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
                 }
                 ScenarioStep::CrashAfterRenameBeforeDbCommit => {
                     let in_commit_window = matches!(machine.state, ImportState::Committing { .. })
                         && world.can_publish();
                     if in_commit_window {
-                        world.stage_exists = false;
+                        world.stage = StageState::Absent;
                         world.dest = DestState::VerifiedThisJob;
                     }
                     let obs = world.observation();
@@ -450,14 +530,14 @@ proptest! {
                             .apply_effects(&mut machine, &fin, false, now)
                             .map_err(TestCaseError::fail)?;
                     }
-                    prop_assert!(!world.stage_exists);
+                    prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
                 }
                 ScenarioStep::CrashAfterDbCommitBeforeSourceCleanup => {
                     let in_commit_window = matches!(machine.state, ImportState::Committing { .. })
                         && world.can_publish();
                     if in_commit_window {
-                        world.stage_exists = false;
+                        world.stage = StageState::Absent;
                         world.dest = DestState::VerifiedThisJob;
                         world.db_committed_this_job = true;
                     }
@@ -476,7 +556,7 @@ proptest! {
                     world
                         .apply_effects(&mut machine, &effects, false, now)
                         .map_err(TestCaseError::fail)?;
-                    prop_assert!(!world.stage_exists);
+                    prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
                 }
                 ScenarioStep::StepFailed => {
@@ -490,7 +570,7 @@ proptest! {
                     let res = machine.transition(
                         ImportEvent::StepFailed {
                             reason: "simulated step failure".to_owned(),
-                            stage_owned: world.stage_exists,
+                            stage_owned: world.has_owned_stage(),
                         },
                         now,
                     );
@@ -517,11 +597,14 @@ proptest! {
                             .apply_effects(&mut machine, &fin, false, now)
                             .map_err(TestCaseError::fail)?;
                     }
-                    prop_assert!(!world.stage_exists);
+                    prop_assert!(!world.has_owned_stage());
                     prop_assert!(machine.state.is_terminal());
                 }
             }
 
+            if initial_stage == StageState::ForeignFile {
+                prop_assert_eq!(world.stage, StageState::ForeignFile);
+            }
             if was_terminal {
                 prop_assert_eq!(&machine.state, &prev_state);
             }

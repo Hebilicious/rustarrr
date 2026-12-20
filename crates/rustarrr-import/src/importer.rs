@@ -200,136 +200,103 @@ fn verify_same_inode(_source: &Path, _staged: &Path) -> ImportResult<()> {
     Ok(())
 }
 
-struct StageFailure {
-    error: ImportError,
-    stage_created: bool,
+enum AcquiredStage {
+    CopyWriter(File),
+    Hardlinked,
 }
 
-fn stage_copy_blocking(
+fn acquire_stage_blocking(
     source: &Path,
     stage: &Path,
-    crash_mid_write: bool,
-) -> Result<(), StageFailure> {
+    mode: ImportMode,
+) -> ImportResult<AcquiredStage> {
     if let Some(parent) = stage.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| StageFailure {
-            error: err.into(),
-            stage_created: false,
-        })?;
+        std::fs::create_dir_all(parent)?;
     }
-    let mut reader = File::open(source).map_err(|err| StageFailure {
-        error: err.into(),
-        stage_created: false,
-    })?;
-    let mut writer = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(stage)
-        .map_err(|err| StageFailure {
-            error: err.into(),
-            stage_created: false,
-        })?;
-
-    let mut buf = vec![0u8; IO_BUF_SIZE];
-    let mut wrote_any = false;
-    loop {
-        let read = reader.read(&mut buf).map_err(|err| StageFailure {
-            error: err.into(),
-            stage_created: true,
-        })?;
-        if read == 0 {
-            break;
+    match mode {
+        ImportMode::MoveAndRemove => {
+            let writer = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(stage)?;
+            Ok(AcquiredStage::CopyWriter(writer))
         }
-        if crash_mid_write {
-            let partial = (read / 2).max(1);
-            writer
-                .write_all(&buf[..partial])
-                .and_then(|()| writer.flush())
-                .map_err(|err| StageFailure {
-                    error: err.into(),
-                    stage_created: true,
-                })?;
-            return Err(StageFailure {
-                error: ImportError::FaultInjected {
-                    stage: "mid_stage_write",
-                },
-                stage_created: true,
-            });
-        }
-        writer.write_all(&buf[..read]).map_err(|err| StageFailure {
-            error: err.into(),
-            stage_created: true,
-        })?;
-        wrote_any = true;
+        ImportMode::Hardlink {
+            allow_copy_fallback,
+        } => match std::fs::hard_link(source, stage) {
+            Ok(()) => {
+                if let Err(err) = verify_same_inode(source, stage) {
+                    let _ = remove_file_if_exists(stage);
+                    return Err(err);
+                }
+                Ok(AcquiredStage::Hardlinked)
+            }
+            Err(err) if is_cross_device(&err) => {
+                if allow_copy_fallback {
+                    let writer = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(stage)?;
+                    Ok(AcquiredStage::CopyWriter(writer))
+                } else {
+                    Err(ImportError::CrossDeviceHardlink {
+                        source_path: source.to_path_buf(),
+                        stage_path: stage.to_path_buf(),
+                    })
+                }
+            }
+            Err(err) => Err(err.into()),
+        },
     }
-    if !wrote_any && crash_mid_write {
-        return Err(StageFailure {
-            error: ImportError::FaultInjected {
-                stage: "mid_stage_write",
-            },
-            stage_created: true,
-        });
-    }
-    writer
-        .flush()
-        .and_then(|()| writer.sync_all())
-        .map_err(|err| StageFailure {
-            error: err.into(),
-            stage_created: true,
-        })?;
-    Ok(())
 }
 
-fn stage_hardlink_blocking(
+fn populate_stage_blocking(
     source: &Path,
     stage: &Path,
-    allow_copy_fallback: bool,
+    acquired: AcquiredStage,
     crash_mid_write: bool,
-) -> Result<(), StageFailure> {
-    if let Some(parent) = stage.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| StageFailure {
-            error: err.into(),
-            stage_created: false,
-        })?;
-    }
-    match std::fs::hard_link(source, stage) {
-        Ok(()) => {
-            verify_same_inode(source, stage).map_err(|error| StageFailure {
-                error,
-                stage_created: true,
-            })?;
+) -> ImportResult<()> {
+    match acquired {
+        AcquiredStage::Hardlinked => {
             if crash_mid_write {
-                return Err(StageFailure {
-                    error: ImportError::FaultInjected {
-                        stage: "mid_stage_write",
-                    },
-                    stage_created: true,
+                return Err(ImportError::FaultInjected {
+                    stage: "mid_stage_write",
                 });
             }
             if let Some(parent) = stage.parent() {
-                sync_dir(parent).map_err(|error| StageFailure {
-                    error,
-                    stage_created: true,
-                })?;
+                sync_dir(parent)?;
             }
             Ok(())
         }
-        Err(err) if is_cross_device(&err) => {
-            if allow_copy_fallback {
-                stage_copy_blocking(source, stage, crash_mid_write)
-            } else {
-                Err(StageFailure {
-                    error: ImportError::CrossDeviceHardlink {
-                        source_path: source.to_path_buf(),
-                        stage_path: stage.to_path_buf(),
-                    },
-                    stage_created: false,
-                })
+        AcquiredStage::CopyWriter(mut writer) => {
+            let mut reader = File::open(source)?;
+            let mut buf = vec![0u8; IO_BUF_SIZE];
+            let mut wrote_any = false;
+            loop {
+                let read = reader.read(&mut buf)?;
+                if read == 0 {
+                    break;
+                }
+                if crash_mid_write {
+                    let partial = (read / 2).max(1);
+                    writer.write_all(&buf[..partial])?;
+                    writer.flush()?;
+                    return Err(ImportError::FaultInjected {
+                        stage: "mid_stage_write",
+                    });
+                }
+                writer.write_all(&buf[..read])?;
+                wrote_any = true;
             }
+            if !wrote_any && crash_mid_write {
+                return Err(ImportError::FaultInjected {
+                    stage: "mid_stage_write",
+                });
+            }
+            writer.flush()?;
+            writer.sync_all()?;
+            Ok(())
         }
-        Err(err) => Err(StageFailure {
-            error: err.into(),
-            stage_created: false,
-        }),
     }
 }
 
@@ -349,33 +316,44 @@ fn corrupt_first_byte_blocking(stage: &Path) -> ImportResult<()> {
     Ok(())
 }
 
-fn publish_staged_file(stage: &Path, dest: &Path, replace_existing: bool) -> ImportResult<()> {
+enum PublishFailure {
+    NotPublished(ImportError),
+    AfterPublish(ImportError),
+}
+
+fn publish_staged_file(
+    stage: &Path,
+    dest: &Path,
+    replace_existing: bool,
+) -> Result<(), PublishFailure> {
     let parent = dest.parent().ok_or_else(|| {
-        ImportError::InvalidInput("destination path has no parent directory".to_owned())
+        PublishFailure::NotPublished(ImportError::InvalidInput(
+            "destination path has no parent directory".to_owned(),
+        ))
     })?;
     if replace_existing {
-        std::fs::rename(stage, dest)?;
-        sync_dir(parent)?;
+        std::fs::rename(stage, dest).map_err(|err| PublishFailure::NotPublished(err.into()))?;
+        sync_dir(parent).map_err(PublishFailure::AfterPublish)?;
         return Ok(());
     }
     match std::fs::hard_link(stage, dest) {
         Ok(()) => {
-            sync_dir(parent)?;
-            remove_file_if_exists(stage)?;
-            sync_dir(parent)?;
+            sync_dir(parent).map_err(PublishFailure::AfterPublish)?;
+            remove_file_if_exists(stage).map_err(PublishFailure::AfterPublish)?;
+            sync_dir(parent).map_err(PublishFailure::AfterPublish)?;
             Ok(())
         }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(ImportError::DestinationExists {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(
+            PublishFailure::NotPublished(ImportError::DestinationExists {
                 path: dest.to_path_buf(),
-            })
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
-            Err(ImportError::NoClobberUnsupported {
+            }),
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => Err(
+            PublishFailure::NotPublished(ImportError::NoClobberUnsupported {
                 path: dest.to_path_buf(),
-            })
-        }
-        Err(err) => Err(err.into()),
+            }),
+        ),
+        Err(err) => Err(PublishFailure::NotPublished(err.into())),
     }
 }
 
@@ -636,6 +614,23 @@ impl ImportRunner {
             }
         };
 
+        let src_for_acquire = canonical_source.clone();
+        let stage_for_acquire = stage_path.clone();
+        let mode = request.mode;
+        let acquired = match tokio::task::spawn_blocking(move || {
+            acquire_stage_blocking(&src_for_acquire, &stage_for_acquire, mode)
+        })
+        .await
+        .map_err(|err| ImportError::Io(std::io::Error::other(err.to_string())))?
+        {
+            Ok(stage_handle) => stage_handle,
+            Err(err) => {
+                self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), false)
+                    .await;
+                return Err(err);
+            }
+        };
+
         let _ = machine.transition(
             ImportEvent::BeginStaging {
                 source_size_bytes: source_size,
@@ -643,9 +638,15 @@ impl ImportRunner {
             },
             Utc::now(),
         )?;
-        self.store
+        if let Err(err) = self
+            .store
             .upsert_import_journal(&machine.to_journal())
-            .await?;
+            .await
+        {
+            drop(acquired);
+            let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
+            return Err(err.into());
+        }
 
         let crash_mid_write = matches!(
             self.fault_hook.check(FaultPoint::MidStageWrite),
@@ -654,35 +655,19 @@ impl ImportRunner {
 
         let src_for_stage = canonical_source.clone();
         let stage_for_write = stage_path.clone();
-        let mode = request.mode;
-        let stage_res = tokio::task::spawn_blocking(move || match mode {
-            ImportMode::MoveAndRemove => {
-                stage_copy_blocking(&src_for_stage, &stage_for_write, crash_mid_write)
-            }
-            ImportMode::Hardlink {
-                allow_copy_fallback,
-            } => stage_hardlink_blocking(
-                &src_for_stage,
-                &stage_for_write,
-                allow_copy_fallback,
-                crash_mid_write,
-            ),
+        let stage_res = tokio::task::spawn_blocking(move || {
+            populate_stage_blocking(&src_for_stage, &stage_for_write, acquired, crash_mid_write)
         })
         .await
         .map_err(|err| ImportError::Io(std::io::Error::other(err.to_string())))?;
 
-        if let Err(failure) = stage_res {
-            if matches!(failure.error, ImportError::FaultInjected { .. }) {
-                return Err(failure.error);
+        if let Err(err) = stage_res {
+            if matches!(err, ImportError::FaultInjected { .. }) {
+                return Err(err);
             }
-            self.fail_step_and_cleanup(
-                &mut machine,
-                &stage_path,
-                failure.error.to_string(),
-                failure.stage_created,
-            )
-            .await;
-            return Err(failure.error);
+            self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), true)
+                .await;
+            return Err(err);
         }
 
         if matches!(
@@ -750,15 +735,22 @@ impl ImportRunner {
         let stage_for_rename = stage_path.clone();
         let dest_for_rename = dest_path.clone();
         let replace_existing = request.replace_existing;
-        if let Err(err) = tokio::task::spawn_blocking(move || {
+        if let Err(failure) = tokio::task::spawn_blocking(move || {
             publish_staged_file(&stage_for_rename, &dest_for_rename, replace_existing)
         })
         .await
         .map_err(|err| ImportError::Io(std::io::Error::other(err.to_string())))?
         {
-            self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), true)
-                .await;
-            return Err(err);
+            match failure {
+                PublishFailure::NotPublished(err) => {
+                    self.fail_step_and_cleanup(&mut machine, &stage_path, err.to_string(), true)
+                        .await;
+                    return Err(err);
+                }
+                PublishFailure::AfterPublish(err) => {
+                    return Err(err);
+                }
+            }
         }
 
         if matches!(

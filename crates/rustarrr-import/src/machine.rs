@@ -425,8 +425,15 @@ impl ImportMachine {
                     Ok(vec![ImportEffect::PersistJournal])
                 }
             }
+            (ImportState::Planned, ImportEvent::Recover(_)) => {
+                self.state = ImportState::RolledBack {
+                    reason: format!("rolled back interrupted import from {state_label}"),
+                };
+                self.updated_at = now;
+                Ok(vec![ImportEffect::PersistJournal])
+            }
             (
-                ImportState::Planned | ImportState::Staging { .. } | ImportState::Verifying { .. },
+                ImportState::Staging { .. } | ImportState::Verifying { .. },
                 ImportEvent::Recover(obs),
             ) => {
                 let reason = format!("rolled back interrupted import from {state_label}");
