@@ -365,8 +365,41 @@ proptest! {
 
     #[test]
     fn subtitle_job_state_machine_matches_independent_model(
-        events in prop::collection::vec(arb_job_event(), 1..30),
+        use_guided_prefix in any::<bool>(),
+        commit_fails in any::<bool>(),
+        rollback_fails in any::<bool>(),
+        tail_events in prop::collection::vec(arb_job_event(), 1..25),
     ) {
+        let mut events = Vec::new();
+        if use_guided_prefix {
+            events.extend([
+                SubtitleJobEvent::StartSearch,
+                SubtitleJobEvent::CandidateDownloaded {
+                    source: "provider:os:1".to_owned(),
+                },
+                SubtitleJobEvent::GuardPassed,
+                SubtitleJobEvent::SyncCompleted { synced: true },
+                SubtitleJobEvent::SidecarWritten {
+                    path: "/lib/film.th.srt".to_owned(),
+                },
+            ]);
+            if commit_fails {
+                events.push(SubtitleJobEvent::RecordCommitFailed {
+                    reason: "db commit failed".to_owned(),
+                });
+                if rollback_fails {
+                    events.push(SubtitleJobEvent::RollbackFailed {
+                        reason: "disk rollback failed".to_owned(),
+                    });
+                } else {
+                    events.push(SubtitleJobEvent::RollbackCompleted);
+                }
+            } else {
+                events.push(SubtitleJobEvent::RecordCommitted);
+            }
+        }
+        events.extend(tail_events);
+
         let mut machine = SubtitleJobMachine::new("mf-1", "th");
         let mut model_phase = ModelPhase::Pending;
         let mut model_attempted = 0usize;
@@ -387,6 +420,16 @@ proptest! {
             prop_assert_eq!(machine.attempted_sources.len(), model_attempted);
             if model_phase == ModelPhase::Ready {
                 prop_assert!(model_attempted > 0);
+            }
+            if let SubtitleJobState::RollbackFailed {
+                ref path,
+                ref commit_error,
+                ref rollback_error,
+            } = machine.state
+            {
+                prop_assert_eq!(path, "/lib/film.th.srt");
+                prop_assert!(!commit_error.is_empty());
+                prop_assert!(!rollback_error.is_empty());
             }
         }
     }

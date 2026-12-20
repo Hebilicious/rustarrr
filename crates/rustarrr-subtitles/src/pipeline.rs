@@ -3,9 +3,11 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 
 static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static SIDECAR_LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
 
 use rustarrr_domain::{SubtitleCandidate, SubtitleFile, SubtitleProvider, SubtitleQuery};
 use rustarrr_store::Store;
@@ -62,7 +64,6 @@ pub struct SubtitlePipeline {
     cache: EmbeddedSubtitleCache,
     providers: Vec<Arc<dyn SubtitleProvider>>,
     translator: Option<Arc<LlmTranslator>>,
-    sidecar_locks: StdMutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl SubtitlePipeline {
@@ -79,12 +80,12 @@ impl SubtitlePipeline {
             cache,
             providers,
             translator,
-            sidecar_locks: StdMutex::new(HashMap::new()),
         })
     }
 
-    fn acquire_sidecar_lock(&self, sidecar_path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        let mut guard = self.sidecar_locks.lock().unwrap_or_else(|e| e.into_inner());
+    fn acquire_sidecar_lock(sidecar_path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let registry = SIDECAR_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+        let mut guard = registry.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, weak| weak.strong_count() > 0);
         if let Some(existing) = guard.get(sidecar_path).and_then(Weak::upgrade) {
             return existing;
@@ -565,7 +566,7 @@ impl SubtitlePipeline {
         };
 
         let sidecar_path = Self::sidecar_path_for(library_root, canonical_media, lang)?;
-        let sidecar_lock = self.acquire_sidecar_lock(&sidecar_path);
+        let sidecar_lock = Self::acquire_sidecar_lock(&sidecar_path);
         let _pub_guard = sidecar_lock.lock().await;
 
         let previous_sidecar = Self::snapshot_existing_sidecar(&sidecar_path)?;
