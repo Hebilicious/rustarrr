@@ -4,5 +4,6 @@ dependsOn:
 fileGroups:
   sources:
     - "src/**/*"
+    - "examples/**/*"
     - "schema/**/*"
     - "Cargo.toml"

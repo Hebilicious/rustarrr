@@ -414,45 +414,94 @@ struct DayWorkSummary {
     errors: u64,
 }
 
-fn parse_kib_field(content: &str, key: &str) -> Option<u64> {
-    content.lines().find_map(|line| {
-        let rest = line.strip_prefix(key)?;
-        rest.split_whitespace().next()?.parse::<u64>().ok()
+fn parse_required_kib_field(
+    content: &str,
+    path: &str,
+    key: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let line = content
+        .lines()
+        .find_map(|line| line.strip_prefix(key))
+        .ok_or_else(|| format!("missing `{key}` in {path}"))?;
+    let token = line
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| format!("empty `{key}` in {path}"))?;
+    token
+        .parse::<u64>()
+        .map_err(|e| format!("invalid `{key}` value `{token}` in {path}: {e}").into())
+}
+
+fn read_proc_status() -> Result<ProcStatusSnapshot, Box<dyn std::error::Error>> {
+    let status = fs::read_to_string("/proc/self/status")
+        .map_err(|e| format!("failed to read /proc/self/status: {e}"))?;
+    let smaps = fs::read_to_string("/proc/self/smaps_rollup")
+        .map_err(|e| format!("failed to read /proc/self/smaps_rollup: {e}"))?;
+    Ok(ProcStatusSnapshot {
+        vm_rss_kib: Some(parse_required_kib_field(
+            &status,
+            "/proc/self/status",
+            "VmRSS:",
+        )?),
+        vm_hwm_kib: Some(parse_required_kib_field(
+            &status,
+            "/proc/self/status",
+            "VmHWM:",
+        )?),
+        rss_anon_kib: Some(parse_required_kib_field(
+            &status,
+            "/proc/self/status",
+            "RssAnon:",
+        )?),
+        rss_file_kib: Some(parse_required_kib_field(
+            &status,
+            "/proc/self/status",
+            "RssFile:",
+        )?),
+        rss_shmem_kib: Some(parse_required_kib_field(
+            &status,
+            "/proc/self/status",
+            "RssShmem:",
+        )?),
+        pss_kib: Some(parse_required_kib_field(
+            &smaps,
+            "/proc/self/smaps_rollup",
+            "Pss:",
+        )?),
+        private_dirty_kib: Some(parse_required_kib_field(
+            &smaps,
+            "/proc/self/smaps_rollup",
+            "Private_Dirty:",
+        )?),
+        private_clean_kib: Some(parse_required_kib_field(
+            &smaps,
+            "/proc/self/smaps_rollup",
+            "Private_Clean:",
+        )?),
     })
 }
 
-fn read_proc_status() -> ProcStatusSnapshot {
-    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let smaps = fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
-    ProcStatusSnapshot {
-        vm_rss_kib: parse_kib_field(&status, "VmRSS:"),
-        vm_hwm_kib: parse_kib_field(&status, "VmHWM:"),
-        rss_anon_kib: parse_kib_field(&status, "RssAnon:"),
-        rss_file_kib: parse_kib_field(&status, "RssFile:"),
-        rss_shmem_kib: parse_kib_field(&status, "RssShmem:"),
-        pss_kib: parse_kib_field(&smaps, "Pss:"),
-        private_dirty_kib: parse_kib_field(&smaps, "Private_Dirty:"),
-        private_clean_kib: parse_kib_field(&smaps, "Private_Clean:"),
-    }
-}
-
-fn read_proc_io() -> ProcIoSnapshot {
-    let content = fs::read_to_string("/proc/self/io").unwrap_or_default();
-    let parse_u64 = |key: &str| -> u64 {
-        content
+fn read_proc_io() -> Result<ProcIoSnapshot, Box<dyn std::error::Error>> {
+    let content = fs::read_to_string("/proc/self/io")
+        .map_err(|e| format!("failed to read /proc/self/io: {e}"))?;
+    let parse_u64 = |key: &str| -> Result<u64, Box<dyn std::error::Error>> {
+        let raw = content
             .lines()
-            .find_map(|line| line.strip_prefix(key)?.trim().parse::<u64>().ok())
-            .unwrap_or(0)
+            .find_map(|line| line.strip_prefix(key))
+            .ok_or_else(|| format!("missing `{key}` in /proc/self/io"))?
+            .trim();
+        raw.parse::<u64>()
+            .map_err(|e| format!("invalid `{key}` value `{raw}` in /proc/self/io: {e}").into())
     };
-    ProcIoSnapshot {
-        rchar: parse_u64("rchar:"),
-        wchar: parse_u64("wchar:"),
-        syscr: parse_u64("syscr:"),
-        syscw: parse_u64("syscw:"),
-        read_bytes: parse_u64("read_bytes:"),
-        write_bytes: parse_u64("write_bytes:"),
-        cancelled_write_bytes: parse_u64("cancelled_write_bytes:"),
-    }
+    Ok(ProcIoSnapshot {
+        rchar: parse_u64("rchar:")?,
+        wchar: parse_u64("wchar:")?,
+        syscr: parse_u64("syscr:")?,
+        syscw: parse_u64("syscw:")?,
+        read_bytes: parse_u64("read_bytes:")?,
+        write_bytes: parse_u64("write_bytes:")?,
+        cancelled_write_bytes: parse_u64("cancelled_write_bytes:")?,
+    })
 }
 
 #[cfg(unix)]
@@ -466,18 +515,18 @@ fn allocated_bytes_for(meta: &fs::Metadata) -> u64 {
     meta.len()
 }
 
-fn measure_disk_usage(root: &Path) -> DiskUsageSnapshot {
-    fn walk(dir: &Path, snap: &mut DiskUsageSnapshot) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+fn measure_disk_usage(root: &Path) -> Result<DiskUsageSnapshot, Box<dyn std::error::Error>> {
+    fn walk(dir: &Path, snap: &mut DiskUsageSnapshot) -> Result<(), Box<dyn std::error::Error>> {
+        for entry in fs::read_dir(dir)
+            .map_err(|e| format!("failed to read directory `{}`: {e}", dir.display()))?
+        {
+            let entry =
+                entry.map_err(|e| format!("failed to read entry in `{}`: {e}", dir.display()))?;
             let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("failed to stat `{}`: {e}", path.display()))?;
             if meta.is_dir() {
-                walk(&path, snap);
+                walk(&path, snap)?;
             } else if meta.is_file() {
                 snap.logical_bytes = snap.logical_bytes.saturating_add(meta.len());
                 snap.allocated_bytes = snap
@@ -486,22 +535,37 @@ fn measure_disk_usage(root: &Path) -> DiskUsageSnapshot {
                 snap.file_count = snap.file_count.saturating_add(1);
             }
         }
+        Ok(())
     }
 
     let mut snap = DiskUsageSnapshot::default();
-    if root.exists() {
-        walk(root, &mut snap);
+    if root
+        .try_exists()
+        .map_err(|e| format!("failed to check `{}`: {e}", root.display()))?
+    {
+        walk(root, &mut snap)?;
     }
-    snap
+    Ok(snap)
 }
 
-fn flush_filesystem(data_dir: Option<&Path>) {
+fn flush_filesystem(data_dir: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = data_dir
-        && let Ok(file) = fs::File::open(dir)
+        && dir
+            .try_exists()
+            .map_err(|e| format!("failed to check `{}`: {e}", dir.display()))?
     {
-        let _ = file.sync_all();
+        let file = fs::File::open(dir)
+            .map_err(|e| format!("failed to open `{}` for fsync: {e}", dir.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("failed to fsync `{}`: {e}", dir.display()))?;
     }
-    let _ = Command::new("sync").status();
+    let status = Command::new("sync")
+        .status()
+        .map_err(|e| format!("failed to invoke `sync`: {e}"))?;
+    if !status.success() {
+        return Err(format!("`sync` exited with status {status}").into());
+    }
+    Ok(())
 }
 
 fn ts_for_day(day: usize, offset_secs: i64) -> DateTime<Utc> {
@@ -994,7 +1058,6 @@ async fn simulate_day(
         Vec::with_capacity(scale.grabs_per_day());
 
     for slot in 0..scale.evals_per_day {
-        let is_movie = slot < scale.movie_grabs_per_day || slot % 4 == 0;
         let is_grab_candidate = slot < scale.grabs_per_day();
         let target = if is_grab_candidate && slot < scale.movie_grabs_per_day {
             let m_idx = ((day - 1) * scale.movie_grabs_per_day + slot) % scale.movies;
@@ -1009,7 +1072,7 @@ async fn simulate_day(
             MediaTarget::Episode {
                 id: episode_id(show_idx, s_num, e_num),
             }
-        } else if is_movie {
+        } else if slot.is_multiple_of(4) {
             MediaTarget::Title {
                 id: movie_title_id((day * 7 + slot) % scale.movies),
             }
@@ -1021,16 +1084,18 @@ async fn simulate_day(
             }
         };
 
+        let is_movie_target = matches!(target, MediaTarget::Title { .. });
         let rel_id = format!("rel-d{day:03}-{slot:04}");
         let accepted = is_grab_candidate || slot % 3 != 0;
-        let (release, parsed, decision) = build_release_and_decision(day, slot, is_movie, accepted);
+        let (release, parsed, decision) =
+            build_release_and_decision(day, slot, is_movie_target, accepted);
         store
             .record_release_evaluation(&rel_id, &release, Some(&parsed), &target, &decision)
             .await?;
         summary.release_evaluations += 1;
 
         if is_grab_candidate {
-            grab_targets.push((rel_id, target, slot < scale.movie_grabs_per_day, slot));
+            grab_targets.push((rel_id, target, is_movie_target, slot));
         }
     }
 
@@ -1302,8 +1367,12 @@ async fn simulate_day(
 }
 
 async fn run_seed(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let io_start = read_proc_io();
-    let disk_before = args.data_dir.as_deref().map(measure_disk_usage);
+    let io_start = read_proc_io()?;
+    let disk_before = args
+        .data_dir
+        .as_deref()
+        .map(measure_disk_usage)
+        .transpose()?;
     let started = Instant::now();
 
     let store = Store::open(&args.store_config()).await?;
@@ -1319,15 +1388,19 @@ async fn run_seed(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
         total_errors += day_sum.errors;
     }
 
-    let status_before_shutdown = read_proc_status();
-    let io_before_shutdown = read_proc_io();
+    let status_before_shutdown = read_proc_status()?;
+    let io_before_shutdown = read_proc_io()?;
     store.shutdown().await?;
-    let io_after_shutdown = read_proc_io();
+    let io_after_shutdown = read_proc_io()?;
     if args.mode == BenchMode::Embedded {
-        flush_filesystem(args.data_dir.as_deref());
+        flush_filesystem(args.data_dir.as_deref())?;
     }
-    let io_after_sync = read_proc_io();
-    let disk_after = args.data_dir.as_deref().map(measure_disk_usage);
+    let io_after_sync = read_proc_io()?;
+    let disk_after = args
+        .data_dir
+        .as_deref()
+        .map(measure_disk_usage)
+        .transpose()?;
     let elapsed_ms = started.elapsed().as_millis();
 
     Ok(json!({
@@ -1355,19 +1428,25 @@ async fn run_seed(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
 }
 
 async fn run_idle(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let io_start = read_proc_io();
+    let io_start = read_proc_io()?;
     let started = Instant::now();
 
     let store = Store::open(&args.store_config()).await?;
-    let existing = store.events_after(0).await?;
-    let after_seq = existing.last().map_or(0, |e| e.seq);
+    let (events_present, after_seq) = {
+        let existing = store.events_after(0).await?;
+        (existing.len(), existing.last().map_or(0, |e| e.seq))
+    };
     let mut sub = store.subscribe_events(after_seq).await?;
     let found = store.get_title(&movie_title_id(0)).await?.is_some();
 
     tokio::time::sleep(Duration::from_millis(args.settle_ms)).await;
-    let rss_idle = read_proc_status();
-    let io_idle = read_proc_io();
-    let disk = args.data_dir.as_deref().map(measure_disk_usage);
+    let rss_idle = read_proc_status()?;
+    let io_idle = read_proc_io()?;
+    let disk = args
+        .data_dir
+        .as_deref()
+        .map(measure_disk_usage)
+        .transpose()?;
 
     sub.close();
     store.shutdown().await?;
@@ -1378,7 +1457,7 @@ async fn run_idle(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
         "mode": match args.mode { BenchMode::Embedded => "embedded", BenchMode::Ws => "ws" },
         "scale": args.scale.name,
         "settle_ms": args.settle_ms,
-        "events_present": existing.len(),
+        "events_present": events_present,
         "last_seq": after_seq,
         "spot_check_found": found,
         "errors": if found { 0 } else { 1 },
@@ -1391,16 +1470,20 @@ async fn run_idle(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::erro
 
 async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let start_day = args.day_index.unwrap_or(args.scale.history_days + 1);
-    let io_proc_start = read_proc_io();
-    let disk_before = args.data_dir.as_deref().map(measure_disk_usage);
+    let io_proc_start = read_proc_io()?;
+    let disk_before = args
+        .data_dir
+        .as_deref()
+        .map(measure_disk_usage)
+        .transpose()?;
     let started = Instant::now();
 
     let store = Store::open(&args.store_config()).await?;
     if args.mode == BenchMode::Embedded {
-        flush_filesystem(args.data_dir.as_deref());
+        flush_filesystem(args.data_dir.as_deref())?;
     }
-    let io_after_open = read_proc_io();
-    let rss_after_open = read_proc_status();
+    let io_after_open = read_proc_io()?;
+    let rss_after_open = read_proc_status()?;
 
     let mut per_day = Vec::with_capacity(args.days);
     let mut total_errors = 0u64;
@@ -1408,19 +1491,27 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
 
     for offset in 0..args.days {
         let day = start_day + offset;
-        let day_io_start = read_proc_io();
-        let day_disk_start = args.data_dir.as_deref().map(measure_disk_usage);
+        let day_io_start = read_proc_io()?;
+        let day_disk_start = args
+            .data_dir
+            .as_deref()
+            .map(measure_disk_usage)
+            .transpose()?;
         let day_started = Instant::now();
 
         let summary = simulate_day(&store, &args.scale, day, true, true).await?;
         let day_work_ms = day_started.elapsed().as_millis();
-        let day_rss_active = read_proc_status();
-        let day_io_before_sync = read_proc_io();
+        let day_rss_active = read_proc_status()?;
+        let day_io_before_sync = read_proc_io()?;
         if args.mode == BenchMode::Embedded {
-            flush_filesystem(args.data_dir.as_deref());
+            flush_filesystem(args.data_dir.as_deref())?;
         }
-        let day_io_after_sync = read_proc_io();
-        let day_disk_end = args.data_dir.as_deref().map(measure_disk_usage);
+        let day_io_after_sync = read_proc_io()?;
+        let day_disk_end = args
+            .data_dir
+            .as_deref()
+            .map(measure_disk_usage)
+            .transpose()?;
         let day_disk_delta = match (&day_disk_start, &day_disk_end) {
             (Some(b), Some(a)) => Some(a.delta_since(b)),
             _ => None,
@@ -1440,15 +1531,19 @@ async fn run_steady(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
     }
 
     let work_elapsed_ms = work_started.elapsed().as_millis();
-    let rss_active_final = read_proc_status();
-    let io_before_shutdown = read_proc_io();
+    let rss_active_final = read_proc_status()?;
+    let io_before_shutdown = read_proc_io()?;
     store.shutdown().await?;
-    let io_after_shutdown = read_proc_io();
+    let io_after_shutdown = read_proc_io()?;
     if args.mode == BenchMode::Embedded {
-        flush_filesystem(args.data_dir.as_deref());
+        flush_filesystem(args.data_dir.as_deref())?;
     }
-    let io_after_sync = read_proc_io();
-    let disk_after = args.data_dir.as_deref().map(measure_disk_usage);
+    let io_after_sync = read_proc_io()?;
+    let disk_after = args
+        .data_dir
+        .as_deref()
+        .map(measure_disk_usage)
+        .transpose()?;
     let disk_delta = match (&disk_before, &disk_after) {
         (Some(before), Some(after)) => Some(after.delta_since(before)),
         _ => None,
@@ -1532,7 +1627,7 @@ async fn run_verify(args: &CliArgs) -> Result<serde_json::Value, Box<dyn std::er
         errors += 1;
     }
 
-    let rss = read_proc_status();
+    let rss = read_proc_status()?;
     store.shutdown().await?;
 
     Ok(json!({
