@@ -1051,7 +1051,6 @@ fn live_radarr_and_sonarr_schema_select_options_compile_and_match_identically() 
     let oracle: SchemaDialectOracle =
         serde_json::from_str(&raw).expect("deserialize schema dialect oracle");
 
-    let mut verified_options = 0usize;
     for (dialect, specs) in [
         (AppDialect::Radarr, &oracle.radarr),
         (AppDialect::Sonarr, &oracle.sonarr),
@@ -1108,12 +1107,170 @@ fn live_radarr_and_sonarr_schema_select_options_compile_and_match_identically() 
                         "{dialect:?} {} mismatch between numeric {} and name {:?}",
                         spec_entry.implementation, opt.value, opt.name
                     );
-                    verified_options += 1;
                 }
             }
         }
     }
-    assert!(verified_options > 100);
+
+    let lookup_option_value = |specs: &[SchemaSpecEntry], impl_name: &str, opt_name: &str| -> i64 {
+        specs
+            .iter()
+            .find(|s| s.implementation == impl_name)
+            .and_then(|s| s.fields.iter().find_map(|f| f.select_options.as_ref()))
+            .and_then(|opts| opts.iter().find(|o| o.name == opt_name))
+            .map(|o| o.value)
+            .unwrap_or_else(|| panic!("missing {impl_name} option {opt_name} in live schema"))
+    };
+
+    for (opt_name, expected_px) in [("R360p", 360u32), ("R540p", 540u32)] {
+        let id = lookup_option_value(&oracle.sonarr, "ResolutionSpecification", opt_name);
+        let cf = CustomFormatSpec {
+            app: AppDialect::Sonarr,
+            name: "res-check".to_owned(),
+            specifications: vec![cf_spec(
+                opt_name,
+                "ResolutionSpecification",
+                false,
+                true,
+                [("value", json!(id))],
+            )],
+        };
+        let engine = ScoringEngine::from_custom_formats(&[cf]).unwrap();
+        let profile = simple_profile([("res-check", 100)]);
+        let mut matching = ReleaseEvaluationInput::new(
+            AppDialect::Sonarr,
+            ParsedRelease {
+                raw_title: "Show.S01E01".to_owned(),
+                quality: Quality {
+                    source: QualitySource::WebDl,
+                    resolution: Resolution::Unknown,
+                    ..Quality::default()
+                },
+                ..ParsedRelease::default()
+            },
+        );
+        matching.resolution_px_override = Some(expected_px);
+        let hit = engine.evaluate(&profile, &matching).unwrap();
+        assert_eq!(hit.total_score, 100, "{opt_name} positive match");
+
+        let non_matching = ReleaseEvaluationInput::new(
+            AppDialect::Sonarr,
+            ParsedRelease {
+                raw_title: "Show.S01E01.1080p".to_owned(),
+                quality: Quality {
+                    source: QualitySource::WebDl,
+                    resolution: Resolution::Fhd1080,
+                    ..Quality::default()
+                },
+                ..ParsedRelease::default()
+            },
+        );
+        let miss = engine.evaluate(&profile, &non_matching).unwrap();
+        assert_eq!(miss.total_score, 0, "{opt_name} negative mismatch");
+    }
+
+    let radarr_thai_id = lookup_option_value(&oracle.radarr, "LanguageSpecification", "Thai");
+    let sonarr_thai_id = lookup_option_value(&oracle.sonarr, "LanguageSpecification", "Thai");
+    assert_ne!(radarr_thai_id, sonarr_thai_id);
+    for (dialect, id, pos_lang, neg_lang) in [
+        (AppDialect::Radarr, radarr_thai_id, "Thai", "Bulgarian"),
+        (AppDialect::Sonarr, radarr_thai_id, "Bulgarian", "Thai"),
+        (AppDialect::Sonarr, sonarr_thai_id, "Thai", "Ukrainian"),
+        (AppDialect::Radarr, sonarr_thai_id, "Ukrainian", "Thai"),
+    ] {
+        let cf = CustomFormatSpec {
+            app: dialect,
+            name: "lang-id-check".to_owned(),
+            specifications: vec![cf_spec(
+                "lang",
+                "LanguageSpecification",
+                false,
+                true,
+                [("value", json!(id))],
+            )],
+        };
+        let engine = ScoringEngine::from_custom_formats(&[cf]).unwrap();
+        let profile = simple_profile([("lang-id-check", 75)]);
+
+        let pos = ParsedRelease {
+            raw_title: "Release.1080p".to_owned(),
+            quality: Quality {
+                source: QualitySource::WebDl,
+                resolution: Resolution::Fhd1080,
+                ..Quality::default()
+            },
+            languages: vec![pos_lang.to_owned()],
+            ..ParsedRelease::default()
+        };
+        assert_eq!(
+            engine
+                .evaluate(&profile, &ReleaseEvaluationInput::new(dialect, pos))
+                .unwrap()
+                .total_score,
+            75,
+            "{dialect:?} language id={id} should match {pos_lang}"
+        );
+
+        let neg = ParsedRelease {
+            raw_title: "Release.1080p".to_owned(),
+            quality: Quality {
+                source: QualitySource::WebDl,
+                resolution: Resolution::Fhd1080,
+                ..Quality::default()
+            },
+            languages: vec![neg_lang.to_owned()],
+            ..ParsedRelease::default()
+        };
+        assert_eq!(
+            engine
+                .evaluate(&profile, &ReleaseEvaluationInput::new(dialect, neg))
+                .unwrap()
+                .total_score,
+            0,
+            "{dialect:?} language id={id} must not match {neg_lang}"
+        );
+    }
+
+    let radarr_scene_flag =
+        lookup_option_value(&oracle.radarr, "IndexerFlagSpecification", "G Scene");
+    let sonarr_nuked_flag =
+        lookup_option_value(&oracle.sonarr, "IndexerFlagSpecification", "Nuked");
+    assert_eq!(radarr_scene_flag, sonarr_nuked_flag);
+    for (dialect, flag_id, pos_flag, neg_flag) in [
+        (AppDialect::Radarr, radarr_scene_flag, "G Scene", "Nuked"),
+        (AppDialect::Sonarr, sonarr_nuked_flag, "Nuked", "Scene"),
+    ] {
+        let cf = CustomFormatSpec {
+            app: dialect,
+            name: "flag-id-check".to_owned(),
+            specifications: vec![cf_spec(
+                "flag",
+                "IndexerFlagSpecification",
+                false,
+                true,
+                [("value", json!(flag_id))],
+            )],
+        };
+        let engine = ScoringEngine::from_custom_formats(&[cf]).unwrap();
+        let profile = simple_profile([("flag-id-check", 50)]);
+
+        let base_release = ParsedRelease {
+            raw_title: "Release.1080p".to_owned(),
+            quality: Quality {
+                source: QualitySource::WebDl,
+                resolution: Resolution::Fhd1080,
+                ..Quality::default()
+            },
+            ..ParsedRelease::default()
+        };
+        let mut pos_in = ReleaseEvaluationInput::new(dialect, base_release.clone());
+        pos_in.indexer_flags = vec![pos_flag.to_owned()];
+        assert_eq!(engine.evaluate(&profile, &pos_in).unwrap().total_score, 50);
+
+        let mut neg_in = ReleaseEvaluationInput::new(dialect, base_release);
+        neg_in.indexer_flags = vec![neg_flag.to_owned()];
+        assert_eq!(engine.evaluate(&profile, &neg_in).unwrap().total_score, 0);
+    }
 
     let year_cf = CustomFormatSpec {
         app: AppDialect::Radarr,

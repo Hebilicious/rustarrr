@@ -10,7 +10,6 @@ use crate::compiler::{
 use crate::error::{PolicyError, PolicyResult};
 use crate::types::{
     CompiledRulePack, CustomFormatSpec, QualityProfile, ReleaseEvaluationInput, RulePackSpec,
-    resolution_px,
 };
 
 pub const SCORING_POLICY_REGO: &str = r#"package rustarrr.scoring
@@ -397,7 +396,7 @@ fn build_wire_input(profile: &QualityProfile, input: &ReleaseEvaluationInput) ->
             release_group: input.release.release_group.clone(),
             edition: input.release.edition.clone(),
             source: source_to_str(q.source),
-            resolution_px: resolution_px(q.resolution),
+            resolution_px: input.effective_resolution_px(),
             quality_modifier: modifier.as_str(),
             release_type: release_type_to_str(input.release.release_type),
             year: input.release.year,

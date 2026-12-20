@@ -139,6 +139,8 @@ pub struct ReleaseEvaluationInput {
     pub release: ParsedRelease,
     pub quality_name: Option<String>,
     pub quality_modifier: Option<QualityModifier>,
+    #[serde(default)]
+    pub resolution_px_override: Option<u32>,
     pub size_bytes: Option<u64>,
     #[serde(default)]
     pub indexer_flags: Vec<String>,
@@ -155,12 +157,18 @@ impl ReleaseEvaluationInput {
             release,
             quality_name: None,
             quality_modifier: None,
+            resolution_px_override: None,
             size_bytes: None,
             indexer_flags: Vec::new(),
             original_language: None,
             assume_original_language_if_unknown: false,
             existing: None,
         }
+    }
+
+    pub fn effective_resolution_px(&self) -> u32 {
+        self.resolution_px_override
+            .unwrap_or_else(|| resolution_px(self.release.quality.resolution))
     }
 
     pub fn effective_modifier(&self) -> QualityModifier {
