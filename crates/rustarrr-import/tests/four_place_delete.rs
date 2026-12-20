@@ -16,8 +16,9 @@ use rustarrr_domain::{
     PolicyDecision, Season, SubtitleFile, Title,
 };
 use rustarrr_import::{
-    DeletePlace, DownloadClientRegistry, ImportError, ImportMode, ImportRoots, JellyfinClient,
-    JellyfinConfig, LibraryDeleter, MediaServerHandle, stage_path_for,
+    DeletePlace, DownloadClientRegistry, FaultAction, FaultHook, FaultPoint, ImportError,
+    ImportMode, ImportRequest, ImportRoots, ImportRunner, JellyfinClient, JellyfinConfig,
+    LibraryDeleter, MediaNaming, MediaServerHandle, jellyfin_destination_path, stage_path_for,
 };
 use rustarrr_store::{
     DeleteScope, DownloadCheckpoint, ImportJournalRecord, ImportJournalState, MediaTarget, Store,
@@ -618,5 +619,168 @@ async fn remove_refuses_to_delete_files_escaping_configured_roots() {
             .await
             .expect("get mf")
             .is_some()
+    );
+}
+
+struct CrashAfterRename;
+
+impl FaultHook for CrashAfterRename {
+    fn check(&self, point: FaultPoint) -> FaultAction {
+        if point == FaultPoint::AfterRenameBeforeDbCommit {
+            FaultAction::Crash
+        } else {
+            FaultAction::Continue
+        }
+    }
+}
+
+#[tokio::test]
+async fn remove_cleans_interrupted_manual_import_orphaned_dest_and_journal() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let dl_root = dir.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("create lib");
+    std::fs::create_dir_all(&dl_root).expect("create dl");
+
+    let mkv_bytes = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        1920,
+        1080,
+        90_000.0,
+        SyntheticHdr::Sdr,
+        0,
+    );
+    let source_path = dl_root.join("Manual.Movie.2024.mkv");
+    std::fs::write(&source_path, &mkv_bytes).expect("write source");
+
+    let store = Store::connect_memory().await.expect("store");
+    store
+        .upsert_title(&Title {
+            id: "title-manual-crash".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Manual Crash".to_owned(),
+            sort_name: "manual crash".to_owned(),
+            year: Some(2024),
+            aliases: vec![],
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("upsert title");
+
+    let roots = ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]);
+    let naming = MediaNaming::Movie {
+        title: "Manual Crash".to_owned(),
+        year: Some(2024),
+    };
+    let expected_dest = jellyfin_destination_path(&lib_root, &naming, "mkv").expect("dest");
+
+    let crashing_runner =
+        ImportRunner::new(store.clone(), roots.clone()).with_fault_hook(Arc::new(CrashAfterRename));
+    let err = crashing_runner
+        .import_file(ImportRequest {
+            job_id: "job-manual-crash".to_owned(),
+            target: MediaTarget::Title {
+                id: "title-manual-crash".to_owned(),
+            },
+            download_id: None,
+            media_file_id: "mf-manual-crash".to_owned(),
+            source_path,
+            library_root: lib_root.clone(),
+            naming,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect_err("simulated crash after rename before db commit");
+    assert!(matches!(err, ImportError::FaultInjected { .. }));
+
+    assert!(expected_dest.exists());
+    assert!(
+        store
+            .get_media_file("mf-manual-crash")
+            .await
+            .expect("get mf")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_import_journal("job-manual-crash")
+            .await
+            .expect("get journal")
+            .is_some()
+    );
+
+    let jf_token = "jf-manual-delete-token";
+    let jf_state = Arc::new(MockJellyfin {
+        token: jf_token.to_owned(),
+        fail_delete: AtomicBool::new(false),
+        items: Mutex::new(HashMap::new()),
+        deleted: Mutex::new(Vec::new()),
+        updated_paths: Mutex::new(Vec::new()),
+        full_scans: Mutex::new(0),
+    });
+    let jf_router = Router::new()
+        .route("/Items/{item_id}", delete(jf_delete_item))
+        .route("/Library/Media/Updated", post(jf_media_updated))
+        .route("/Library/Refresh", post(jf_full_refresh))
+        .with_state(jf_state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, jf_router).await.expect("serve");
+    });
+    let jf_client = Arc::new(
+        JellyfinClient::new(JellyfinConfig::new(format!("http://{addr}"), jf_token))
+            .expect("jf client"),
+    );
+
+    let deleter = LibraryDeleter::new(
+        store.clone(),
+        roots,
+        DownloadClientRegistry::new(),
+        Some(MediaServerHandle::Jellyfin(jf_client)),
+    );
+
+    let report = deleter
+        .remove(
+            &DeleteScope::Title {
+                id: "title-manual-crash".to_owned(),
+            },
+            true,
+        )
+        .await
+        .expect("remove cleans interrupted manual import");
+
+    assert!(report.db_deleted);
+    assert!(report.failures.is_empty());
+    assert!(!expected_dest.exists());
+    assert!(!lib_root.join("Manual Crash (2024)").exists());
+    assert!(lib_root.exists());
+    assert!(
+        store
+            .get_title("title-manual-crash")
+            .await
+            .expect("title gone")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_import_journal("job-manual-crash")
+            .await
+            .expect("journal gone")
+            .is_none()
+    );
+    assert_eq!(
+        *jf_state.updated_paths.lock().unwrap(),
+        vec![(
+            expected_dest.to_string_lossy().into_owned(),
+            "Deleted".to_owned()
+        )]
     );
 }

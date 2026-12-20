@@ -17,3 +17,4 @@ DEFINE FIELD IF NOT EXISTS error ON TABLE import_journal TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS created_at ON TABLE import_journal TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE import_journal TYPE datetime DEFAULT time::now();
 DEFINE INDEX IF NOT EXISTS idx_import_journal_state ON TABLE import_journal FIELDS state;
+DEFINE INDEX IF NOT EXISTS idx_import_journal_target ON TABLE import_journal FIELDS target_table, target_id;

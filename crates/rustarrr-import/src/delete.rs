@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustarrr_domain::{DownloadClient, DownloadProtocol, ExtensionError, MediaServer};
-use rustarrr_store::{DeleteScope, RecordRef, Store};
+use rustarrr_store::{DeleteScope, ImportJournalState, RecordRef, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{ImportError, ImportResult};
-use crate::importer::ImportRoots;
+use crate::importer::{ImportRoots, crc32_file};
 use crate::jellyfin::{JellyfinClient, JellyfinUpdateType};
 use crate::naming::{ensure_contained_within, prune_empty_ancestors};
 
@@ -90,6 +90,12 @@ impl MediaServerHandle {
     }
 }
 
+fn is_stage_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".rustarrr-stage.") && name.ends_with(".part"))
+}
+
 pub struct LibraryDeleter {
     store: Store,
     roots: ImportRoots,
@@ -129,12 +135,46 @@ impl LibraryDeleter {
         None
     }
 
+    fn journal_dest_belongs_to_job(
+        &self,
+        dest_path: &str,
+        expected_size: Option<u64>,
+        expected_crc: Option<u32>,
+    ) -> bool {
+        let Some((_, resolved)) =
+            Self::find_containing_root(&self.roots.library_roots, Path::new(dest_path))
+        else {
+            return true;
+        };
+        if !resolved.exists() {
+            return false;
+        }
+        match (expected_size, expected_crc) {
+            (Some(exp_sz), Some(exp_crc)) => crc32_file(&resolved)
+                .map(|(sz, crc)| sz == exp_sz && crc == exp_crc)
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
     pub async fn remove(
         &self,
         scope: &DeleteScope,
         delete_files: bool,
     ) -> ImportResult<DeleteReport> {
         let targets = self.store.delete_targets(scope).await?;
+        let title_ids: Vec<String> = targets
+            .db_records
+            .iter()
+            .filter(|r| r.table == "title")
+            .map(|r| r.id.clone())
+            .collect();
+        let episode_ids: Vec<String> = targets
+            .db_records
+            .iter()
+            .filter(|r| r.table == "episode")
+            .map(|r| r.id.clone())
+            .collect();
         let media_file_ids: Vec<String> = targets
             .db_records
             .iter()
@@ -143,7 +183,12 @@ impl LibraryDeleter {
             .collect();
         let journals = self
             .store
-            .list_import_journals_for_targets(&media_file_ids, &targets.active_download_ids)
+            .list_import_journals_for_targets(
+                &title_ids,
+                &episode_ids,
+                &media_file_ids,
+                &targets.active_download_ids,
+            )
             .await?;
 
         let mut all_db_records: BTreeSet<RecordRef> = targets.db_records.into_iter().collect();
@@ -154,6 +199,18 @@ impl LibraryDeleter {
                 id: journal.id.clone(),
             });
             all_file_paths.insert(journal.stage_path.clone());
+            if matches!(
+                journal.state,
+                ImportJournalState::Committing | ImportJournalState::Committed
+            ) && !all_file_paths.contains(&journal.dest_path)
+                && self.journal_dest_belongs_to_job(
+                    &journal.dest_path,
+                    journal.source_size_bytes,
+                    journal.source_crc32,
+                )
+            {
+                all_file_paths.insert(journal.dest_path.clone());
+            }
         }
 
         let mut report = DeleteReport::default();
@@ -224,7 +281,7 @@ impl LibraryDeleter {
                 match std::fs::remove_file(&resolved) {
                     Ok(()) => {
                         report.deleted_files.push(raw_path.clone());
-                        if contained_library.is_some() {
+                        if contained_library.is_some() && !is_stage_file(path) {
                             library_deleted_paths.push(raw_path.clone());
                         }
                         if let Some(parent) = resolved.parent() {
@@ -232,7 +289,7 @@ impl LibraryDeleter {
                         }
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        if contained_library.is_some() {
+                        if contained_library.is_some() && !is_stage_file(path) {
                             library_deleted_paths.push(raw_path.clone());
                         }
                         if let Some(parent) = resolved.parent() {

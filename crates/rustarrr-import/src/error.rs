@@ -15,6 +15,9 @@ pub enum ImportError {
     #[error("path `{path}` escapes configured roots")]
     PathContainment { path: PathBuf },
 
+    #[error("destination `{path}` already exists")]
+    DestinationExists { path: PathBuf },
+
     #[error("media probe failed: {0}")]
     Probe(String),
 

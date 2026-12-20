@@ -1385,20 +1385,30 @@ impl Store {
 
     pub async fn list_import_journals_for_targets(
         &self,
+        title_ids: &[String],
+        episode_ids: &[String],
         media_file_ids: &[String],
         download_ids: &[String],
     ) -> StoreResult<Vec<ImportJournalRecord>> {
-        if media_file_ids.is_empty() && download_ids.is_empty() {
+        if title_ids.is_empty()
+            && episode_ids.is_empty()
+            && media_file_ids.is_empty()
+            && download_ids.is_empty()
+        {
             return Ok(Vec::new());
         }
         let mut response = self
             .db
             .query(
                 "SELECT * FROM import_journal \
-                 WHERE media_file_id IN $media_file_ids \
+                 WHERE (target_table = 'title' AND target_id IN $title_ids) \
+                    OR (target_table = 'episode' AND target_id IN $episode_ids) \
+                    OR media_file_id IN $media_file_ids \
                     OR (download_id IS NOT NONE AND download_id IN $download_ids) \
                  ORDER BY created_at ASC",
             )
+            .bind(("title_ids", title_ids.to_vec()))
+            .bind(("episode_ids", episode_ids.to_vec()))
             .bind(("media_file_ids", media_file_ids.to_vec()))
             .bind(("download_ids", download_ids.to_vec()))
             .await?

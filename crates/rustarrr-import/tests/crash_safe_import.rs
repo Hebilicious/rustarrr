@@ -265,6 +265,7 @@ async fn move_and_remove_and_hardlink_imports_verify_crc_and_probe() {
                 year: Some(2024),
             },
             mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
             required_subtitle_languages: vec!["eng".to_owned(), "tha".to_owned()],
         })
         .await
@@ -365,6 +366,7 @@ async fn move_and_remove_and_hardlink_imports_verify_crc_and_probe() {
             mode: ImportMode::Hardlink {
                 allow_copy_fallback: false,
             },
+            replace_existing: false,
             required_subtitle_languages: vec![],
         })
         .await
@@ -425,6 +427,7 @@ async fn mid_stage_crash_leaves_zero_partial_library_files_and_recovers_cleanly(
                 year: Some(2025),
             },
             mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
             required_subtitle_languages: vec![],
         })
         .await
@@ -513,6 +516,7 @@ async fn crc_mismatch_rejects_corrupted_stage_without_touching_destination() {
                 year: Some(2024),
             },
             mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
             required_subtitle_languages: vec![],
         })
         .await
@@ -587,6 +591,7 @@ async fn crash_after_rename_before_db_commit_resumes_and_commits_cleanly() {
                 year: Some(2024),
             },
             mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
             required_subtitle_languages: vec!["eng".to_owned()],
         })
         .await
@@ -634,6 +639,215 @@ async fn crash_after_rename_before_db_commit_resumes_and_commits_cleanly() {
 }
 
 #[tokio::test]
+async fn replacement_import_interrupted_before_rename_preserves_new_source_and_old_dest() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let dl_root = dir.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("create lib");
+    std::fs::create_dir_all(&dl_root).expect("create dl");
+
+    let old_bytes = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        1920,
+        1080,
+        60_000.0,
+        SyntheticHdr::Sdr,
+        0,
+    );
+    let new_bytes = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        3840,
+        2160,
+        60_000.0,
+        SyntheticHdr::DolbyVisionProfile8,
+        128,
+    );
+    let old_source = dl_root.join("old_release.mkv");
+    let new_source = dl_root.join("new_upgrade_release.mkv");
+    std::fs::write(&old_source, &old_bytes).expect("write old source");
+    std::fs::write(&new_source, &new_bytes).expect("write new source");
+    let (_, old_crc) = crc32_file(&old_source).expect("crc old");
+    let (_, new_crc) = crc32_file(&new_source).expect("crc new");
+    assert_ne!(old_crc, new_crc);
+
+    let store = Store::connect_memory().await.expect("connect store");
+    let target = seed_movie_target(&store, "movie-upgrade", None).await;
+    let roots = ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]);
+
+    let normal_runner = ImportRunner::new(store.clone(), roots.clone());
+    let first = normal_runner
+        .import_file(ImportRequest {
+            job_id: "job-upgrade-1".to_owned(),
+            target: target.clone(),
+            download_id: None,
+            media_file_id: "mf-upgrade".to_owned(),
+            source_path: old_source,
+            library_root: lib_root.clone(),
+            naming: MediaNaming::Movie {
+                title: "Upgrade Film".to_owned(),
+                year: Some(2024),
+            },
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect("initial import");
+    let dest_path = PathBuf::from(&first.media_file.path);
+    assert_eq!(crc32_file(&dest_path).expect("dest crc").1, old_crc);
+
+    let crashing_runner =
+        ImportRunner::new(store.clone(), roots.clone()).with_fault_hook(Arc::new(FixedFault {
+            target: FaultPoint::BeforePublishRename,
+            action: FaultAction::Crash,
+        }));
+    let err = crashing_runner
+        .import_file(ImportRequest {
+            job_id: "job-upgrade-2".to_owned(),
+            target,
+            download_id: None,
+            media_file_id: "mf-upgrade".to_owned(),
+            source_path: new_source.clone(),
+            library_root: lib_root.clone(),
+            naming: MediaNaming::Movie {
+                title: "Upgrade Film".to_owned(),
+                year: Some(2024),
+            },
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: true,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect_err("crash before rename");
+    assert!(matches!(err, ImportError::FaultInjected { .. }));
+
+    let stage_path = stage_path_for(&dest_path, "job-upgrade-2").expect("stage path");
+    assert!(stage_path.exists());
+    assert!(new_source.exists());
+
+    let recovered = normal_runner
+        .recover_pending_imports()
+        .await
+        .expect("recover interrupted replacement");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].action, RecoveryAction::MarkedFailed);
+    assert_eq!(recovered[0].final_state, ImportJournalState::Failed);
+
+    assert!(
+        new_source.exists(),
+        "new source file MUST NOT be deleted when older media_file record existed in DB"
+    );
+    assert_eq!(crc32_file(&new_source).expect("new source crc").1, new_crc);
+    assert_eq!(crc32_file(&dest_path).expect("old dest intact").1, old_crc);
+    assert!(!stage_path.exists());
+}
+
+#[tokio::test]
+async fn concurrent_imports_to_same_destination_do_not_clobber_or_lose_source() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let dl_root = dir.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("create lib");
+    std::fs::create_dir_all(&dl_root).expect("create dl");
+
+    let bytes_a = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        1920,
+        1080,
+        60_000.0,
+        SyntheticHdr::Sdr,
+        32,
+    );
+    let bytes_b = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        3840,
+        2160,
+        120_000.0,
+        SyntheticHdr::Hdr10,
+        64,
+    );
+    let src_a = dl_root.join("race_a.mkv");
+    let src_b = dl_root.join("race_b.mkv");
+    std::fs::write(&src_a, &bytes_a).expect("write src_a");
+    std::fs::write(&src_b, &bytes_b).expect("write src_b");
+    let (_, crc_a) = crc32_file(&src_a).expect("crc a");
+    let (_, crc_b) = crc32_file(&src_b).expect("crc b");
+    assert_ne!(crc_a, crc_b);
+
+    let store = Store::connect_memory().await.expect("connect store");
+    let target = seed_movie_target(&store, "movie-race", None).await;
+    let runner = Arc::new(ImportRunner::new(
+        store.clone(),
+        ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]),
+    ));
+
+    let req_a = ImportRequest {
+        job_id: "job-race-a".to_owned(),
+        target: target.clone(),
+        download_id: None,
+        media_file_id: "mf-race-a".to_owned(),
+        source_path: src_a.clone(),
+        library_root: lib_root.clone(),
+        naming: MediaNaming::Movie {
+            title: "Race Film".to_owned(),
+            year: Some(2025),
+        },
+        mode: ImportMode::MoveAndRemove,
+        replace_existing: false,
+        required_subtitle_languages: vec![],
+    };
+    let req_b = ImportRequest {
+        job_id: "job-race-b".to_owned(),
+        target,
+        download_id: None,
+        media_file_id: "mf-race-b".to_owned(),
+        source_path: src_b.clone(),
+        library_root: lib_root.clone(),
+        naming: MediaNaming::Movie {
+            title: "Race Film".to_owned(),
+            year: Some(2025),
+        },
+        mode: ImportMode::MoveAndRemove,
+        replace_existing: false,
+        required_subtitle_languages: vec![],
+    };
+
+    let (res_a, res_b) = tokio::join!(runner.import_file(req_a), runner.import_file(req_b));
+
+    let dest_path = jellyfin_destination_path(
+        &lib_root,
+        &MediaNaming::Movie {
+            title: "Race Film".to_owned(),
+            year: Some(2025),
+        },
+        "mkv",
+    )
+    .expect("dest path");
+    assert!(dest_path.exists());
+
+    match (res_a, res_b) {
+        (Ok(win), Err(ImportError::DestinationExists { .. })) => {
+            assert_eq!(win.crc32, crc_a);
+            assert_eq!(crc32_file(&dest_path).expect("dest crc").1, crc_a);
+            assert!(!src_a.exists());
+            assert!(src_b.exists());
+            assert_eq!(crc32_file(&src_b).expect("loser src crc").1, crc_b);
+        }
+        (Err(ImportError::DestinationExists { .. }), Ok(win)) => {
+            assert_eq!(win.crc32, crc_b);
+            assert_eq!(crc32_file(&dest_path).expect("dest crc").1, crc_b);
+            assert!(!src_b.exists());
+            assert!(src_a.exists());
+            assert_eq!(crc32_file(&src_a).expect("loser src crc").1, crc_a);
+        }
+        other => panic!("expected exactly one Ok and one DestinationExists, got {other:?}"),
+    }
+
+    assert!(!stage_path_for(&dest_path, "job-race-a").unwrap().exists());
+    assert!(!stage_path_for(&dest_path, "job-race-b").unwrap().exists());
+}
+
+#[tokio::test]
 async fn crash_after_db_commit_before_source_cleanup_finalizes_idempotently() {
     let dir = tempdir().expect("tempdir");
     let lib_root = dir.path().join("library");
@@ -676,6 +890,7 @@ async fn crash_after_db_commit_before_source_cleanup_finalizes_idempotently() {
                 year: Some(2024),
             },
             mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
             required_subtitle_languages: vec![],
         })
         .await

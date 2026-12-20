@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -10,9 +12,14 @@ use chrono::Utc;
 use rustarrr_domain::{
     ExtensionError, ExternalIds, MediaFile, MediaKind, MediaProbeSummary, MediaServer, Title,
 };
-use rustarrr_import::{JellyfinClient, JellyfinConfig, JellyfinUpdateType};
+use rustarrr_import::{
+    ImportMode, ImportRequest, ImportRoots, ImportRunner, JellyfinClient, JellyfinConfig,
+    JellyfinUpdateType, MediaNaming, jellyfin_destination_path,
+};
 use rustarrr_store::{MediaTarget, Store};
 use serde_json::{Value, json};
+use support::{SyntheticHdr, build_synthetic_mkv};
+use tempfile::tempdir;
 use tokio::net::TcpListener;
 
 #[derive(Default)]
@@ -258,4 +265,115 @@ async fn jellyfin_targeted_rescan_item_sync_delete_redaction_and_redirect_guard(
     assert!(matches!(redirect_err, ExtensionError::Unavailable { .. }));
     assert!(!redirect_err.to_string().contains(secret_token));
     assert_eq!(*third_party_hits.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let dl_root = dir.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("create lib");
+    std::fs::create_dir_all(&dl_root).expect("create dl");
+
+    let mkv_bytes = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        3840,
+        2160,
+        5_400_000.0,
+        SyntheticHdr::Hdr10,
+        0,
+    );
+    let source_path = dl_root.join("Arrival.2016.2160p.mkv");
+    std::fs::write(&source_path, &mkv_bytes).expect("write source");
+
+    let naming = MediaNaming::Movie {
+        title: "Arrival".to_owned(),
+        year: Some(2016),
+    };
+    let expected_dest =
+        jellyfin_destination_path(&lib_root, &naming, "mkv").expect("expected dest");
+    let expected_dest_str = expected_dest.to_string_lossy().into_owned();
+
+    let token = "jf-import-runner-token";
+    let state = Arc::new(Mutex::new(MockJellyfinState {
+        expected_token: token.to_owned(),
+        items_by_path: HashMap::from([(expected_dest_str.clone(), "jf-auto-synced-77".to_owned())]),
+        ..Default::default()
+    }));
+
+    let router = Router::new()
+        .route("/Library/Refresh", post(handle_full_refresh))
+        .route("/Library/Media/Updated", post(handle_media_updated))
+        .route("/Items", get(handle_items_query))
+        .with_state(state.clone());
+
+    let base_url = spawn_router(router).await;
+    let jf_client =
+        Arc::new(JellyfinClient::new(JellyfinConfig::new(base_url, token)).expect("jf client"));
+
+    let store = Store::connect_memory().await.expect("store");
+    store
+        .upsert_title(&Title {
+            id: "title-arrival".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Arrival".to_owned(),
+            sort_name: "arrival".to_owned(),
+            year: Some(2016),
+            aliases: vec![],
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("upsert title");
+
+    let runner = ImportRunner::new(
+        store.clone(),
+        ImportRoots::new(vec![lib_root.clone()], vec![dl_root]),
+    )
+    .with_media_server(jf_client);
+
+    let outcome = runner
+        .import_file(ImportRequest {
+            job_id: "job-jf-e2e".to_owned(),
+            target: MediaTarget::Title {
+                id: "title-arrival".to_owned(),
+            },
+            download_id: None,
+            media_file_id: "mf-arrival".to_owned(),
+            source_path,
+            library_root: lib_root,
+            naming,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect("import with jellyfin sync");
+
+    assert_eq!(outcome.jellyfin_sync_warning, None);
+    assert_eq!(
+        outcome.media_file.jellyfin_item_id.as_deref(),
+        Some("jf-auto-synced-77")
+    );
+
+    let persisted = store
+        .get_media_file("mf-arrival")
+        .await
+        .expect("get mf")
+        .expect("mf exists");
+    assert_eq!(
+        persisted.jellyfin_item_id.as_deref(),
+        Some("jf-auto-synced-77")
+    );
+
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.full_scan_hits, 0);
+    assert_eq!(
+        guard.media_updates,
+        vec![(expected_dest_str, "Created".to_owned())]
+    );
 }

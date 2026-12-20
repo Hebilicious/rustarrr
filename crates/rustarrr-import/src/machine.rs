@@ -96,8 +96,8 @@ impl ImportState {
 pub struct RecoveryObservation {
     pub stage_exists: bool,
     pub dest_exists: bool,
-    pub dest_crc_matches: bool,
-    pub db_committed: bool,
+    pub dest_verified_this_job: bool,
+    pub db_committed_this_job: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,7 +410,7 @@ impl ImportMachine {
                 let size_bytes = *source_size_bytes;
                 let crc32 = *staged_crc32;
                 self.updated_at = now;
-                if obs.db_committed {
+                if obs.db_committed_this_job && obs.dest_verified_this_job {
                     self.state = ImportState::Committed { size_bytes, crc32 };
                     let mut effects = Vec::new();
                     if obs.stage_exists {
@@ -421,16 +421,28 @@ impl ImportMachine {
                     }
                     effects.push(ImportEffect::PersistJournal);
                     Ok(effects)
-                } else if obs.dest_exists && obs.dest_crc_matches {
+                } else if obs.db_committed_this_job && !obs.dest_verified_this_job {
+                    self.state = ImportState::Failed {
+                        reason: "committed record disagrees with destination file during recovery"
+                            .to_owned(),
+                    };
+                    let mut effects = Vec::new();
+                    if obs.stage_exists {
+                        effects.push(ImportEffect::CleanupStageFile);
+                    }
+                    effects.push(ImportEffect::PersistJournal);
+                    Ok(effects)
+                } else if obs.dest_exists && obs.dest_verified_this_job {
                     let mut effects = Vec::new();
                     if obs.stage_exists {
                         effects.push(ImportEffect::CleanupStageFile);
                     }
                     effects.push(ImportEffect::ResumeDbCommitAndCleanup);
                     Ok(effects)
-                } else if obs.dest_exists && !obs.dest_crc_matches {
+                } else if obs.dest_exists && !obs.dest_verified_this_job {
                     self.state = ImportState::Failed {
-                        reason: "destination file crc32 mismatch during commit recovery".to_owned(),
+                        reason: "destination file does not match this import job during recovery"
+                            .to_owned(),
                     };
                     let mut effects = Vec::new();
                     if obs.stage_exists {
