@@ -75,16 +75,12 @@ impl AppEndpointConfig {
             api_key: SecretString::new(api_key),
         }
     }
-
-    pub fn redacted_base_url(&self) -> String {
-        redact_url(&self.base_url)
-    }
 }
 
 impl fmt::Debug for AppEndpointConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppEndpointConfig")
-            .field("base_url", &self.redacted_base_url())
+            .field("base_url", &redact_url(&self.base_url))
             .field("api_key", &self.api_key)
             .finish()
     }
@@ -306,19 +302,8 @@ impl ReadOnlyApiClient {
         page_size: u32,
         extra_query: &[(&str, String)],
     ) -> Result<(u64, Vec<T>), ImportError> {
-        self.get_paginated_v3_with_limit(path, page_size, extra_query, MAX_PAGINATION_PAGES)
-            .await
-    }
-
-    async fn get_paginated_v3_with_limit<T: for<'de> Deserialize<'de>>(
-        &self,
-        path: &str,
-        page_size: u32,
-        extra_query: &[(&str, String)],
-        max_pages: u32,
-    ) -> Result<(u64, Vec<T>), ImportError> {
         let effective_page_size = page_size.max(1);
-        let max_pages = max_pages.max(1);
+        let max_pages = MAX_PAGINATION_PAGES.max(1);
         let mut all = Vec::new();
         let mut expected_total = 0u64;
         let mut finished = false;
@@ -1200,13 +1185,6 @@ async fn compile_and_store_cfs(
             });
         }
         Err(err) => {
-            tracker.compiled_packs.push(CompiledCustomFormatReport {
-                app: app.to_owned(),
-                pack_id,
-                custom_format_count: raw_cfs.len() as u64,
-                compiled_ok: false,
-                error: Some(err.to_string()),
-            });
             return Err(ImportError::PolicyCompile {
                 app,
                 message: err.to_string(),
@@ -1313,17 +1291,6 @@ async fn build_verified_report(
             discrepancies.push(format!(
                 "{label} count mismatch: source={} persisted={}",
                 count.source, count.persisted
-            ));
-        }
-    }
-
-    for pack in &tracker.compiled_packs {
-        if !pack.compiled_ok {
-            discrepancies.push(format!(
-                "custom format pack {} ({}) failed to compile: {}",
-                pack.pack_id,
-                pack.app,
-                pack.error.as_deref().unwrap_or("unknown error")
             ));
         }
     }

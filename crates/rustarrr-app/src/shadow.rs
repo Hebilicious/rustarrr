@@ -183,7 +183,6 @@ pub struct ShadowEvaluationItem {
 #[serde(rename_all = "camelCase")]
 pub struct ShadowCycleResult {
     pub run: ShadowRunRecord,
-    pub grabs_issued: u64,
     pub evaluations: Vec<ShadowEvaluationItem>,
     pub divergences: Vec<ShadowDivergenceRecord>,
     pub by_kind: BTreeMap<String, u64>,
@@ -389,7 +388,6 @@ pub async fn run_shadow_cycle(
             });
         } else {
             let mut distinct_targets = HashSet::new();
-            let mut paired_any = false;
             for &leg_idx in paired_indices {
                 let dec = &legacy_decisions[leg_idx];
                 let target_sig = (
@@ -405,16 +403,7 @@ pub async fn run_shadow_cycle(
                         legacy: Some(dec.clone()),
                         ambiguous_match: false,
                     });
-                    paired_any = true;
                 }
-            }
-            if !paired_any {
-                candidates.push(EvaluationCandidate {
-                    source: CandidateSource::Feed,
-                    release,
-                    legacy: None,
-                    ambiguous_match: false,
-                });
             }
         }
     }
@@ -422,9 +411,6 @@ pub async fn run_shadow_cycle(
     let mut seen_replay_keys = HashSet::new();
     for leg_idx in ambiguous_legacy {
         let dec = &legacy_decisions[leg_idx];
-        if dec.action != LegacyAction::Grabbed {
-            continue;
-        }
         let guid_seed = format!(
             "ambiguous|{}|{:?}|{:?}|{:?}|{}",
             dec.app, dec.title_id, dec.episode_id, dec.event_id, dec.release_title
@@ -735,7 +721,6 @@ pub async fn run_shadow_cycle(
 
     Ok(ShadowCycleResult {
         run: persisted_run,
-        grabs_issued: 0,
         evaluations,
         divergences: persisted_divergences,
         by_kind,
@@ -767,18 +752,7 @@ pub async fn build_shadow_diff_report(
             continue;
         }
         match app {
-            None => {
-                total_evaluated += run.candidates_evaluated;
-                total_matches += run.matches;
-                total_divergences_from_runs += run.divergences;
-                total_feed_evaluated += run.feed_candidates_evaluated;
-                total_history_replay_evaluated += run.history_replay_candidates_evaluated;
-                total_feed_indexers_ok += run.feed_indexers_ok;
-                total_feed_indexers_failed += run.feed_indexers_failed;
-                feed_errors.extend(run.feed_errors.iter().cloned());
-                matching_runs.push(run);
-            }
-            Some(app_filter) if run.app == app_filter => {
+            app_opt if app_opt.is_none_or(|f| run.app == f) => {
                 total_evaluated += run.candidates_evaluated;
                 total_matches += run.matches;
                 total_divergences_from_runs += run.divergences;

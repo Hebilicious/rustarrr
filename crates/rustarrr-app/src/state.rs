@@ -414,14 +414,6 @@ impl AppContext {
         }
     }
 
-    pub fn store(&self) -> Option<&Arc<Store>> {
-        self.store.as_ref()
-    }
-
-    pub fn store_is_durable(&self) -> bool {
-        self.store_is_durable
-    }
-
     pub fn with_auth(&self, auth: AuthContext) -> Self {
         Self {
             bus: self.bus.clone(),
