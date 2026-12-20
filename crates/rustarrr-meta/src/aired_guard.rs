@@ -201,6 +201,17 @@ fn aired_regular_count(
     }
 }
 
+fn episode_rank(
+    map: &AnimeEpisodeMap,
+    ep: &MappedEpisode,
+    completeness: EpisodeListCompleteness,
+) -> Option<u32> {
+    match completeness {
+        EpisodeListCompleteness::Complete => map.regular_ordinal(ep.tvdb_season, ep.tvdb_episode),
+        EpisodeListCompleteness::Partial => ep.tvdb_absolute.or(Some(ep.tvdb_episode)),
+    }
+}
+
 fn check_mapped_episode(
     map: &AnimeEpisodeMap,
     ep: &MappedEpisode,
@@ -242,23 +253,15 @@ fn check_mapped_episode(
 
     if ep.tvdb_season > 0
         && let Some(total_cap) = total_aired
+        && let Some(position) = episode_rank(map, ep, completeness)
+        && position > total_cap
     {
-        let rank = match completeness {
-            EpisodeListCompleteness::Complete => {
-                map.regular_ordinal(ep.tvdb_season, ep.tvdb_episode)
-            }
-            EpisodeListCompleteness::Partial => ep.tvdb_absolute.or(Some(ep.tvdb_episode)),
-        };
-        if let Some(position) = rank
-            && position > total_cap
-        {
-            return Some(AiredGuardRejection::EpisodeExceedsAiredCount {
-                season: Some(ep.tvdb_season),
-                requested_episode: ep.tvdb_absolute.unwrap_or(position),
-                aired_count: total_cap,
-                is_absolute: true,
-            });
-        }
+        return Some(AiredGuardRejection::EpisodeExceedsAiredCount {
+            season: Some(ep.tvdb_season),
+            requested_episode: ep.tvdb_absolute.unwrap_or(position),
+            aired_count: total_cap,
+            is_absolute: true,
+        });
     }
 
     None
@@ -343,30 +346,34 @@ pub fn evaluate_aired_guard_with_completeness(
             }
             let season_aired = count_aired_in_season(map, season, today);
             let total_in_season = eps.len() as u32;
-            let capped_by_total = season > 0
-                && total_aired.is_some_and(|cap| {
-                    eps.iter().any(|e| {
-                        let rank = match completeness {
-                            EpisodeListCompleteness::Complete => {
-                                map.regular_ordinal(e.tvdb_season, e.tvdb_episode)
-                            }
-                            EpisodeListCompleteness::Partial => {
-                                e.tvdb_absolute.or(Some(e.tvdb_episode))
-                            }
-                        };
-                        rank.is_some_and(|position| position > cap)
-                    })
-                });
+            let cap_violation = if season > 0
+                && let Some(cap) = total_aired
+            {
+                eps.iter()
+                    .filter_map(|e| episode_rank(map, e, completeness))
+                    .filter(|&pos| pos > cap)
+                    .max()
+                    .map(|max_pos| (max_pos, cap))
+            } else {
+                None
+            };
             if season_aired == 0 {
                 rejections.push(AiredGuardRejection::SeasonNotFound {
                     season,
                     aired_seasons: aired_seasons.clone(),
                 });
-            } else if season_aired < total_in_season || capped_by_total {
+            } else if season_aired < total_in_season {
                 rejections.push(AiredGuardRejection::SeasonNotFullyAired {
                     season,
                     total_episodes: total_in_season,
                     aired_count: season_aired,
+                });
+            } else if let Some((requested_episode, aired_count)) = cap_violation {
+                rejections.push(AiredGuardRejection::EpisodeExceedsAiredCount {
+                    season: Some(season),
+                    requested_episode,
+                    aired_count,
+                    is_absolute: true,
                 });
             }
         }

@@ -969,8 +969,14 @@ fn sparse_ongoing_schedule_with_future_row_and_specials_only_pack_are_guarded() 
     let past_sparse_map = AnimeEpisodeMap::build(&past_sparse_episodes, None, &[], None);
     let s01_pack = parse_release("Capped.Sparse.Anime.S01.1080p.WEB-DL", MediaKind::Series);
     let d_s01 = evaluate_aired_guard(&s01_pack, &past_sparse_title, Some(&past_sparse_map), today);
-    assert!(
-        !d_s01.allowed,
-        "sparse pack exceeding authoritative aired_episode_count must be rejected"
+    assert!(!d_s01.allowed);
+    assert_eq!(
+        d_s01.rejections,
+        vec![AiredGuardRejection::EpisodeExceedsAiredCount {
+            season: Some(1),
+            requested_episode: 3,
+            aired_count: 1,
+            is_absolute: true,
+        }]
     );
 }
