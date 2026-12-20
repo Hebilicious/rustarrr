@@ -21,8 +21,8 @@ use surrealdb::{IndexedResults, Surreal};
 use tokio::sync::Mutex;
 
 use crate::codec::{
-    DownloadRow, EpisodeRow, EventLogRow, IndexerRow, MediaFileRow, ProfileRow, RulePackRow,
-    RuleScoreRow, SeasonRow, SubtitleFileRow, TitleRow, canon_status_to_str,
+    DownloadRow, EpisodeRow, EventLogRow, IndexerRow, MediaFileRow, MetadataCacheRow, ProfileRow,
+    RulePackRow, RuleScoreRow, SeasonRow, SubtitleFileRow, TitleRow, canon_status_to_str,
     download_protocol_to_str, download_state_from_str, download_state_to_str, media_kind_to_str,
 };
 use crate::download_lifecycle::{
@@ -32,13 +32,18 @@ pub use crate::error::{StoreError, StoreResult};
 pub use crate::events::EventSubscription;
 pub use crate::types::{
     DeleteScope, DeleteTargets, DownloadStateUpdate, EventRecord, GrabAttempt, GrabProvenance,
-    IndexerRecord, MediaTarget, MissingSubtitleTarget, ProfileRecord, RecordRef,
-    ReleaseEvaluationSummary, RulePackRecord, StoreConfig, StoreCredentials, StoreEndpoint,
-    TitleSearchHit,
+    IndexerRecord, MediaTarget, MetadataCacheEntry, MissingSubtitleTarget, ProfileRecord,
+    RecordRef, ReleaseEvaluationSummary, RulePackRecord, StoreConfig, StoreCredentials,
+    StoreEndpoint, TitleSearchHit,
 };
 pub use rustarrr_domain;
 
 const SCHEMA_0001_INIT: &str = include_str!("../schema/0001_init.surql");
+const SCHEMA_0002_METADATA_CACHE: &str = include_str!("../schema/0002_metadata_cache.surql");
+
+fn metadata_cache_record_id(namespace: &str, cache_key: &str) -> String {
+    format!("{}:{}:{}", namespace.len(), namespace, cache_key)
+}
 
 // SurrealDB 4.1 reserves the final result slot of a BEGIN..COMMIT batch for COMMIT (NONE),
 // so the preceding RETURN statement sits at `num_statements() - 2`.
@@ -106,6 +111,7 @@ impl Store {
             .use_db(&config.database)
             .await?;
         db.query(SCHEMA_0001_INIT).await?.check()?;
+        db.query(SCHEMA_0002_METADATA_CACHE).await?.check()?;
         Ok(Self {
             db,
             write_lock: Arc::new(Mutex::new(())),
@@ -917,5 +923,64 @@ impl Store {
         limit: usize,
     ) -> StoreResult<Vec<TitleSearchHit>> {
         queries::search_titles(&self.db, query, limit).await
+    }
+
+    pub async fn get_metadata_cache(
+        &self,
+        namespace: &str,
+        cache_key: &str,
+    ) -> StoreResult<Option<MetadataCacheEntry>> {
+        let record_id = metadata_cache_record_id(namespace, cache_key);
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('metadata_cache', $id)")
+            .bind(("id", record_id))
+            .await?
+            .check()?;
+        let row: Option<MetadataCacheRow> = response.take(0)?;
+        Ok(row.map(MetadataCacheRow::into_entry))
+    }
+
+    pub async fn put_metadata_cache(&self, entry: &MetadataCacheEntry) -> StoreResult<()> {
+        let record_id = metadata_cache_record_id(&entry.namespace, &entry.cache_key);
+        self.db
+            .query(
+                "UPSERT ONLY type::record('metadata_cache', $id) SET \
+                    namespace = $namespace, \
+                    cache_key = $cache_key, \
+                    payload = $payload, \
+                    cached_at = $cached_at, \
+                    expires_at = $expires_at",
+            )
+            .bind(("id", record_id))
+            .bind(("namespace", entry.namespace.clone()))
+            .bind(("cache_key", entry.cache_key.clone()))
+            .bind(("payload", entry.payload.clone()))
+            .bind(("cached_at", Datetime::from(entry.cached_at)))
+            .bind(("expires_at", Datetime::from(entry.expires_at)))
+            .await?
+            .check()?;
+        Ok(())
+    }
+
+    pub async fn delete_metadata_cache(&self, namespace: &str, cache_key: &str) -> StoreResult<()> {
+        let record_id = metadata_cache_record_id(namespace, cache_key);
+        self.db
+            .query("DELETE type::record('metadata_cache', $id)")
+            .bind(("id", record_id))
+            .await?
+            .check()?;
+        Ok(())
+    }
+
+    pub async fn purge_expired_metadata_cache(&self, now: DateTime<Utc>) -> StoreResult<u64> {
+        let mut response = self
+            .db
+            .query("DELETE metadata_cache WHERE expires_at <= $now RETURN BEFORE")
+            .bind(("now", Datetime::from(now)))
+            .await?
+            .check()?;
+        let rows: Vec<MetadataCacheRow> = response.take(0)?;
+        Ok(rows.len() as u64)
     }
 }
