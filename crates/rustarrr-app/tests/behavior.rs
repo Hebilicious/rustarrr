@@ -410,6 +410,33 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
         String::from_utf8_lossy(&forwarded_shadow.stderr)
     );
 
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let non_utf8_shadow = tokio::time::timeout(
+            HANG_GUARD,
+            tokio::process::Command::new(bin)
+                .arg("health")
+                .env("RUSTARRR_SHADOW_MODE", OsStr::from_bytes(&[0xff]))
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("non-UTF-8 RUSTARRR_SHADOW_MODE timeout")
+        .expect("run rustarrr with non-UTF-8 RUSTARRR_SHADOW_MODE");
+        assert!(
+            !non_utf8_shadow.status.success(),
+            "non-UTF-8 RUSTARRR_SHADOW_MODE must fail at startup"
+        );
+        assert!(
+            String::from_utf8_lossy(&non_utf8_shadow.stderr).contains("UTF-8"),
+            "expected UTF-8 error for non-UTF-8 RUSTARRR_SHADOW_MODE, got: {}",
+            String::from_utf8_lossy(&non_utf8_shadow.stderr)
+        );
+    }
+
     session.close();
 }
 
