@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use support::{SyntheticMkvSubTrack, build_synthetic_subtitle_mkv};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 use zip::write::SimpleFileOptions;
 
 async fn spawn_router(router: Router) -> String {
@@ -1044,4 +1045,215 @@ async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
         !fresh_sidecar.exists(),
         "newly written sidecar must be removed after store failure"
     );
+}
+
+struct BarrierProvider {
+    id: &'static str,
+    barrier: Arc<Barrier>,
+    delete_from_store: Option<(Store, String)>,
+    payload: Vec<u8>,
+}
+
+#[async_trait]
+impl SubtitleProvider for BarrierProvider {
+    fn id(&self) -> &str {
+        self.id
+    }
+
+    async fn search(
+        &self,
+        _query: &SubtitleQuery,
+    ) -> Result<Vec<SubtitleCandidate>, ExtensionError> {
+        Ok(vec![SubtitleCandidate {
+            id: "1".to_owned(),
+            provider: self.id.to_owned(),
+            language: "en".to_owned(),
+            release_name: Some("Concurrent.1080p".to_owned()),
+            hearing_impaired: false,
+            hash_matched: true,
+            score: 100,
+        }])
+    }
+
+    async fn download(&self, _candidate_id: &str) -> Result<Vec<u8>, ExtensionError> {
+        if let Some((ref store, ref media_file_id)) = self.delete_from_store {
+            store
+                .delete_records_atomic(
+                    &[RecordRef {
+                        table: "media_file".to_owned(),
+                        id: media_file_id.clone(),
+                    }],
+                    None,
+                )
+                .await
+                .map_err(|err| ExtensionError::Unavailable {
+                    message: err.to_string(),
+                })?;
+        }
+        self.barrier.wait().await;
+        Ok(self.payload.clone())
+    }
+}
+
+#[tokio::test]
+async fn concurrent_pipelines_preserve_successful_publication_during_rollback() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let cache_dir = dir.path().join("cache");
+    let movie_dir = lib_root.join("Concurrent Film (2025)");
+    std::fs::create_dir_all(&movie_dir).expect("create movie dir");
+
+    let mkv_path = movie_dir.join("Concurrent Film (2025).mkv");
+    let empty_mkv = build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
+        track_number: 1,
+        codec_id: "S_HDMV/PGS",
+        language: "eng",
+        name: Some("PGS only"),
+        forced: false,
+        default: false,
+        commentary: false,
+        zlib_compress: false,
+        blocks: vec![(1_000, 1_000, vec![0x50, 0x47, 0x00, 0x01])],
+    }]);
+    std::fs::write(&mkv_path, &empty_mkv).expect("write mkv");
+    let sidecar = movie_dir.join("Concurrent Film (2025).en.srt");
+
+    let store_a = Store::connect_memory().await.expect("store a");
+    let store_b = Store::connect_memory().await.expect("store b");
+    let title = Title {
+        id: "title-conc".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Concurrent Film".to_owned(),
+        sort_name: "concurrent film".to_owned(),
+        year: Some(2025),
+        aliases: vec![],
+        external_ids: ExternalIds::default(),
+        monitored: true,
+        profile_id: None,
+        root_path: None,
+        aired_episode_count: None,
+        added_at: Utc::now(),
+    };
+    store_a.upsert_title(&title).await.expect("title a");
+    store_b.upsert_title(&title).await.expect("title b");
+
+    let winner_srt = "1\n00:00:01,000 --> 00:00:04,000\nWinner subtitle content must survive concurrent rollback.\n";
+    let loser_srt =
+        "1\n00:00:01,000 --> 00:00:04,000\nFailing subtitle content must never remain published.\n";
+    let initial_srt = "1\n00:00:01,000 --> 00:00:04,000\nInitial stale subtitle content.\n";
+
+    let query = SubtitleQuery {
+        title: "Concurrent Film".to_owned(),
+        kind: MediaKind::Movie,
+        external_ids: ExternalIds::default(),
+        season: None,
+        episode: None,
+        file_hash: None,
+        file_size_bytes: None,
+        languages: vec!["en".to_owned()],
+    };
+
+    for iter in 0..4 {
+        std::fs::write(&sidecar, initial_srt).expect("reset sidecar");
+        let mf_id = format!("mf-conc-{iter}");
+        let mf = MediaFile {
+            id: mf_id.clone(),
+            path: mkv_path.to_string_lossy().into_owned(),
+            size_bytes: empty_mkv.len() as u64,
+            crc32: None,
+            jellyfin_item_id: None,
+            probe: MediaProbeSummary::default(),
+            imported_at: Utc::now(),
+        };
+        store_a
+            .import_media_file_atomic(
+                &MediaTarget::Title {
+                    id: "title-conc".to_owned(),
+                },
+                None,
+                &mf,
+                &["en".to_owned()],
+            )
+            .await
+            .expect("import a");
+        store_b
+            .import_media_file_atomic(
+                &MediaTarget::Title {
+                    id: "title-conc".to_owned(),
+                },
+                None,
+                &mf,
+                &["en".to_owned()],
+            )
+            .await
+            .expect("import b");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let pipeline_a = SubtitlePipeline::new(
+            store_a.clone(),
+            SubtitlePipelineConfig {
+                library_roots: vec![lib_root.clone()],
+                cache_dir: cache_dir.clone(),
+                guard: GuardConfig::default(),
+                sync: SyncConfig::default(),
+                enable_audio_sync: false,
+            },
+            vec![Arc::new(BarrierProvider {
+                id: "failing-a",
+                barrier: barrier.clone(),
+                delete_from_store: Some((store_a.clone(), mf_id.clone())),
+                payload: loser_srt.as_bytes().to_vec(),
+            })],
+            None,
+        )
+        .expect("pipeline a");
+        let pipeline_b = SubtitlePipeline::new(
+            store_b.clone(),
+            SubtitlePipelineConfig {
+                library_roots: vec![lib_root.clone()],
+                cache_dir: cache_dir.clone(),
+                guard: GuardConfig::default(),
+                sync: SyncConfig::default(),
+                enable_audio_sync: false,
+            },
+            vec![Arc::new(BarrierProvider {
+                id: "winning-b",
+                barrier,
+                delete_from_store: None,
+                payload: winner_srt.as_bytes().to_vec(),
+            })],
+            None,
+        )
+        .expect("pipeline b");
+
+        let req_a = EnsureSubtitlesRequest {
+            media_file_id: mf_id.clone(),
+            media_path: mkv_path.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned()],
+        };
+        let req_b = EnsureSubtitlesRequest {
+            media_file_id: mf_id,
+            media_path: mkv_path.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned()],
+        };
+
+        let (res_a, res_b) = tokio::join!(
+            pipeline_a.ensure_subtitles(req_a),
+            pipeline_b.ensure_subtitles(req_b),
+        );
+        assert!(matches!(res_a, Err(SubtitleError::Store(_))));
+        let report_b = res_b.expect("winning pipeline must succeed");
+        assert!(matches!(
+            report_b.outcomes[0].state,
+            SubtitleJobState::Ready { .. }
+        ));
+
+        let on_disk = std::fs::read_to_string(&sidecar).expect("read final sidecar");
+        assert!(
+            on_disk.contains("Winner subtitle content must survive concurrent rollback."),
+            "iteration {iter}: concurrent rollback clobbered successful publication: {on_disk}"
+        );
+    }
 }
