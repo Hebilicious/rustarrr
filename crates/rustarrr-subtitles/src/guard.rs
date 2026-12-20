@@ -12,6 +12,10 @@ pub enum LanguageFamily {
     English,
     Thai,
     Japanese,
+    Korean,
+    Chinese,
+    Cyrillic,
+    Arabic,
     Latin,
 }
 
@@ -22,6 +26,11 @@ pub fn normalize_language_code(raw: &str) -> String {
         "en" | "eng" | "english" => "en".to_owned(),
         "th" | "tha" | "thai" => "th".to_owned(),
         "ja" | "jpn" | "jp" | "japanese" => "ja".to_owned(),
+        "ko" | "kor" | "korean" => "ko".to_owned(),
+        "zh" | "zho" | "chi" | "chinese" => "zh".to_owned(),
+        "ru" | "rus" | "russian" => "ru".to_owned(),
+        "uk" | "ukr" | "ukrainian" => "uk".to_owned(),
+        "ar" | "ara" | "arabic" => "ar".to_owned(),
         "fr" | "fre" | "fra" | "french" => "fr".to_owned(),
         "es" | "spa" | "spanish" => "es".to_owned(),
         "de" | "ger" | "deu" | "german" => "de".to_owned(),
@@ -36,6 +45,10 @@ pub fn language_family(lang: &str) -> Option<LanguageFamily> {
         "en" => Some(LanguageFamily::English),
         "th" => Some(LanguageFamily::Thai),
         "ja" => Some(LanguageFamily::Japanese),
+        "ko" => Some(LanguageFamily::Korean),
+        "zh" => Some(LanguageFamily::Chinese),
+        "ru" | "uk" | "bg" | "sr" => Some(LanguageFamily::Cyrillic),
+        "ar" | "fa" => Some(LanguageFamily::Arabic),
         "fr" | "es" | "de" | "it" | "pt" | "nl" | "sv" | "pl" => Some(LanguageFamily::Latin),
         _ => None,
     }
@@ -94,6 +107,18 @@ fn is_cjk(ch: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch)
 }
 
+fn is_hangul(ch: char) -> bool {
+    ('\u{AC00}'..='\u{D7AF}').contains(&ch) || ('\u{1100}'..='\u{11FF}').contains(&ch)
+}
+
+fn is_cyrillic(ch: char) -> bool {
+    ('\u{0400}'..='\u{04FF}').contains(&ch)
+}
+
+fn is_arabic(ch: char) -> bool {
+    ('\u{0600}'..='\u{06FF}').contains(&ch)
+}
+
 pub fn analyze_script(text: &str, expected_lang: &str) -> ScriptAnalysis {
     let family = language_family(expected_lang);
     let mut total_letters = 0usize;
@@ -112,7 +137,11 @@ pub fn analyze_script(text: &str, expected_lang: &str) -> ScriptAnalysis {
             Some(LanguageFamily::Thai) => is_thai(ch),
             Some(LanguageFamily::English | LanguageFamily::Latin) => is_latin(ch),
             Some(LanguageFamily::Japanese) => is_kana(ch) || is_cjk(ch),
-            None => true,
+            Some(LanguageFamily::Korean) => is_hangul(ch),
+            Some(LanguageFamily::Chinese) => is_cjk(ch),
+            Some(LanguageFamily::Cyrillic) => is_cyrillic(ch),
+            Some(LanguageFamily::Arabic) => is_arabic(ch),
+            None => false,
         };
         if matches {
             target_letters += 1;
@@ -245,6 +274,22 @@ pub fn verify_script_share(
                 analysis.kana_share,
                 config.min_japanese_share,
                 config.min_japanese_kana_share
+            )));
+        }
+        Some(
+            LanguageFamily::Korean
+            | LanguageFamily::Chinese
+            | LanguageFamily::Cyrillic
+            | LanguageFamily::Arabic,
+        ) if analysis.target_share < config.min_thai_share => {
+            return Err(SubtitleError::GuardRejected(format!(
+                "script share {:.2} for `{expected_lang}` below threshold {:.2}",
+                analysis.target_share, config.min_thai_share
+            )));
+        }
+        None => {
+            return Err(SubtitleError::GuardRejected(format!(
+                "unsupported subtitle language `{expected_lang}`"
             )));
         }
         _ => {}

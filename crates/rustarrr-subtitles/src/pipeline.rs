@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -142,7 +142,14 @@ impl SubtitlePipeline {
         Ok(sidecar)
     }
 
-    fn write_sidecar_atomic(sidecar_path: &Path, srt_content: &str) -> SubtitleResult<()> {
+    fn write_sidecar_atomic(sidecar_path: &Path, content: &[u8]) -> SubtitleResult<()> {
+        if let Ok(meta) = std::fs::symlink_metadata(sidecar_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(SubtitleError::PathContainment {
+                path: sidecar_path.to_path_buf(),
+            });
+        }
         let parent = sidecar_path
             .parent()
             .ok_or_else(|| SubtitleError::PathContainment {
@@ -159,16 +166,46 @@ impl SubtitlePipeline {
             ".rustarrr-sub.{}.{seq}.{file_name}.tmp",
             std::process::id()
         ));
-        {
-            let mut f = File::create(&tmp_path)?;
-            f.write_all(srt_content.as_bytes())?;
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            f.write_all(content)?;
             f.flush()?;
             f.sync_all()?;
+            std::fs::rename(&tmp_path, sidecar_path)?;
+            let dir = File::open(parent)?;
+            dir.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err.into());
         }
-        std::fs::rename(&tmp_path, sidecar_path)?;
-        let dir = File::open(parent)?;
-        dir.sync_all()?;
         Ok(())
+    }
+
+    fn snapshot_existing_sidecar(sidecar_path: &Path) -> SubtitleResult<Option<Vec<u8>>> {
+        match std::fs::symlink_metadata(sidecar_path) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(SubtitleError::PathContainment {
+                path: sidecar_path.to_path_buf(),
+            }),
+            Ok(_) => Ok(Some(std::fs::read(sidecar_path)?)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn rollback_sidecar(sidecar_path: &Path, previous: Option<&[u8]>) {
+        match previous {
+            Some(bytes) => {
+                let _ = Self::write_sidecar_atomic(sidecar_path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(sidecar_path);
+            }
+        }
     }
 
     pub async fn ensure_subtitles(
@@ -177,6 +214,29 @@ impl SubtitlePipeline {
     ) -> SubtitleResult<EnsureSubtitlesReport> {
         let (library_root, canonical_media) =
             self.resolve_contained_media_path(&request.media_path)?;
+        let stored_media = self
+            .store
+            .get_media_file(&request.media_file_id)
+            .await?
+            .ok_or_else(|| {
+                SubtitleError::InvalidInput(format!(
+                    "media_file `{}` does not exist",
+                    request.media_file_id
+                ))
+            })?;
+        let canonical_stored = std::fs::canonicalize(&stored_media.path).map_err(|_| {
+            SubtitleError::InvalidInput(format!(
+                "stored media_file `{}` path is inaccessible",
+                request.media_file_id
+            ))
+        })?;
+        if canonical_stored != canonical_media {
+            return Err(SubtitleError::InvalidInput(format!(
+                "media_path `{}` does not match stored media_file `{}`",
+                canonical_media.display(),
+                request.media_file_id
+            )));
+        }
 
         let mut ordered_langs: Vec<String> = Vec::new();
         for raw_lang in &request.wanted_languages {
@@ -200,7 +260,13 @@ impl SubtitlePipeline {
                 .map_err(|err| SubtitleError::EmbeddedExtraction(err.to_string()))??
         };
         let (embedded_en_cues, embedded_cache_hit) = match embedded_en_loaded {
-            Some((cached, hit)) => (Some(cached.cues), hit),
+            Some((cached, hit)) => {
+                if verify_script_share(&cached.cues, "en", &self.config.guard).is_ok() {
+                    (Some(cached.cues), hit)
+                } else {
+                    (None, hit)
+                }
+            }
             None => (None, false),
         };
 
@@ -485,23 +551,43 @@ impl SubtitlePipeline {
         };
 
         let sidecar_path = Self::sidecar_path_for(library_root, canonical_media, lang)?;
+        let previous_sidecar = Self::snapshot_existing_sidecar(&sidecar_path)?;
         let formatted = format_srt(&final_cues);
-        Self::write_sidecar_atomic(&sidecar_path, &formatted)?;
+        if let Err(err) = Self::write_sidecar_atomic(&sidecar_path, formatted.as_bytes()) {
+            let _ = machine.transition(SubtitleJobEvent::StepFailed {
+                reason: err.to_string(),
+            });
+            return Err(err);
+        }
+        let sidecar_path_str = sidecar_path.to_string_lossy().into_owned();
+        machine
+            .transition(SubtitleJobEvent::SidecarWritten {
+                path: sidecar_path_str.clone(),
+            })
+            .map_err(|e| SubtitleError::InvalidInput(e.to_string()))?;
 
         let sub_record = SubtitleFile {
             id: format!("sub-{media_file_id}-{lang}"),
             media_file_id: media_file_id.to_owned(),
             language: lang.to_owned(),
-            path: sidecar_path.to_string_lossy().into_owned(),
+            path: sidecar_path_str,
             source: source_for_db,
             verified: true,
             synced: synced_for_db,
         };
-        let saved = self.store.upsert_subtitle_file(&sub_record).await?;
+        let saved = match self.store.upsert_subtitle_file(&sub_record).await {
+            Ok(saved) => saved,
+            Err(err) => {
+                let _ = machine.transition(SubtitleJobEvent::RecordCommitFailed {
+                    reason: err.to_string(),
+                });
+                Self::rollback_sidecar(&sidecar_path, previous_sidecar.as_deref());
+                let _ = machine.transition(SubtitleJobEvent::RollbackCompleted);
+                return Err(err.into());
+            }
+        };
         machine
-            .transition(SubtitleJobEvent::Persisted {
-                path: saved.path.clone(),
-            })
+            .transition(SubtitleJobEvent::RecordCommitted)
             .map_err(|e| SubtitleError::InvalidInput(e.to_string()))?;
 
         verified_by_lang.insert(lang.to_owned(), final_cues);

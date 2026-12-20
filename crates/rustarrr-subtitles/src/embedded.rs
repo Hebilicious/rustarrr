@@ -1,7 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::hash::{Hash, Hasher};
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
@@ -20,6 +20,9 @@ static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_EXTRACTED_CUE_BYTES: usize = 256 * 1024;
 const MAX_MP4_BOX_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MP4_SAMPLES: usize = 50_000;
+// QuickTime / 3GPP tx3g TextSampleEntry displayFlags: 0x40000000 (some forced) | 0x80000000 (all forced).
+const MP4_TX3G_FORCED_FLAGS_MASK: u32 = 0xC000_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddedTrackInfo {
@@ -452,6 +455,7 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
         };
 
         let mut codec = String::new();
+        let mut forced = false;
         let mut sample_durations = Vec::new();
         let mut sample_to_chunk = Vec::new();
         let mut sample_sizes = Vec::new();
@@ -461,9 +465,16 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
             match &sb {
                 b"stsd" if sdata.len() >= 16 => {
                     codec = String::from_utf8_lossy(&sdata[12..16]).into_owned();
+                    if codec.eq_ignore_ascii_case("tx3g")
+                        && let Some(display_flags) = read_u32_be(sdata, 24)
+                    {
+                        forced = (display_flags & MP4_TX3G_FORCED_FLAGS_MASK) != 0;
+                    }
                 }
                 b"stts" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    let count = read_u32_be(sdata, 4)
+                        .unwrap_or(0)
+                        .min(MAX_MP4_SAMPLES as u32) as usize;
                     for i in 0..count {
                         let off = 8 + i * 8;
                         if let (Some(sc), Some(sd)) =
@@ -474,7 +485,9 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                     }
                 }
                 b"stsc" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    let count = read_u32_be(sdata, 4)
+                        .unwrap_or(0)
+                        .min(MAX_MP4_SAMPLES as u32) as usize;
                     for i in 0..count {
                         let off = 8 + i * 12;
                         if let (Some(fc), Some(spc)) =
@@ -486,7 +499,9 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                 }
                 b"stsz" if sdata.len() >= 12 => {
                     let fixed = read_u32_be(sdata, 4).unwrap_or(0);
-                    let count = read_u32_be(sdata, 8).unwrap_or(0) as usize;
+                    let count = read_u32_be(sdata, 8)
+                        .unwrap_or(0)
+                        .min(MAX_MP4_SAMPLES as u32) as usize;
                     if fixed > 0 {
                         sample_sizes.resize(count, fixed);
                     } else {
@@ -498,7 +513,9 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                     }
                 }
                 b"stco" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    let count = read_u32_be(sdata, 4)
+                        .unwrap_or(0)
+                        .min(MAX_MP4_SAMPLES as u32) as usize;
                     for i in 0..count {
                         if let Some(off) = read_u32_be(sdata, 8 + i * 4) {
                             chunk_offsets.push(u64::from(off));
@@ -506,7 +523,9 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                     }
                 }
                 b"co64" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    let count = read_u32_be(sdata, 4)
+                        .unwrap_or(0)
+                        .min(MAX_MP4_SAMPLES as u32) as usize;
                     for i in 0..count {
                         if let Some(off) = read_u64_be(sdata, 8 + i * 8) {
                             chunk_offsets.push(off);
@@ -526,7 +545,7 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                 codec,
                 language,
                 name,
-                forced: false,
+                forced,
                 default: false,
                 commentary: false,
                 hearing_impaired: false,
@@ -588,9 +607,13 @@ fn extract_from_mp4(
         return Ok(None);
     };
 
-    let mut durations = Vec::with_capacity(table.sample_sizes.len());
-    for (count, dur) in &table.sample_durations {
+    let max_samples = table.sample_sizes.len().min(MAX_MP4_SAMPLES);
+    let mut durations = Vec::with_capacity(max_samples);
+    'stts_loop: for (count, dur) in &table.sample_durations {
         for _ in 0..*count {
+            if durations.len() >= max_samples {
+                break 'stts_loop;
+            }
             durations.push(*dur);
         }
     }
@@ -598,6 +621,9 @@ fn extract_from_mp4(
     let mut sample_positions: Vec<(u64, usize)> = Vec::with_capacity(table.sample_sizes.len());
     let mut sample_idx = 0usize;
     for (chunk_idx, &chunk_offset) in table.chunk_offsets.iter().enumerate() {
+        if sample_idx >= table.sample_sizes.len() {
+            break;
+        }
         let chunk_num = (chunk_idx + 1) as u32;
         let spc = table
             .sample_to_chunk
@@ -736,8 +762,21 @@ impl EmbeddedSubtitleCache {
             .map_err(|err| SubtitleError::EmbeddedExtraction(err.to_string()))?;
         let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_path = entry_path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
-        std::fs::write(&tmp_path, &encoded)?;
-        std::fs::rename(&tmp_path, &entry_path)?;
+        let write_res = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            file.write_all(&encoded)?;
+            file.flush()?;
+            file.sync_all()?;
+            std::fs::rename(&tmp_path, &entry_path)?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(Some((record, false)))
     }
 }

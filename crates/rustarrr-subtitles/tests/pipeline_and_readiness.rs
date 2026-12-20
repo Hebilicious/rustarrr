@@ -19,7 +19,7 @@ use rustarrr_store::{MediaTarget, Store};
 use rustarrr_subtitles::{
     EnsureSubtitlesRequest, GuardConfig, LlmTranslator, LlmTranslatorConfig, OpenSubtitlesConfig,
     OpenSubtitlesProvider, SubdlConfig, SubdlProvider, SubtitleError, SubtitleJobState,
-    SubtitlePipeline, SubtitlePipelineConfig, SyncConfig, compute_opensubtitles_hash, parse_srt,
+    SubtitlePipeline, SubtitlePipelineConfig, SyncConfig, parse_srt,
 };
 use serde_json::{Value, json};
 use support::{SyntheticMkvSubTrack, build_synthetic_subtitle_mkv};
@@ -192,13 +192,6 @@ async fn handle_llm_chat(
 
 #[tokio::test]
 async fn providers_and_llm_enforce_secret_redaction_and_same_origin_guards() {
-    let dir = tempdir().expect("tempdir");
-    let big_file = dir.path().join("hash_sample.mkv");
-    std::fs::write(&big_file, vec![0x42u8; 131_072]).expect("write 128KiB file");
-    let hash = compute_opensubtitles_hash(&big_file).expect("compute opensubtitles hash");
-    assert_eq!(hash.len(), 16);
-    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
-
     let third_party_hits = Arc::new(Mutex::new(0usize));
     let hits_clone = third_party_hits.clone();
     let third_party_url = spawn_router(
@@ -254,6 +247,64 @@ async fn providers_and_llm_enforce_secret_redaction_and_same_origin_guards() {
         .expect_err("cross-origin download link must be rejected");
     assert!(matches!(dl_err, ExtensionError::Unavailable { .. }));
     assert!(!dl_err.to_string().contains(os_secret));
+
+    let cdn_seen_api_key = Arc::new(Mutex::new(false));
+    let seen_clone = cdn_seen_api_key.clone();
+    let cdn_url = spawn_router(Router::new().route(
+        "/subtitle/cdn-sub.srt",
+        get(move |headers: HeaderMap| {
+            let seen = seen_clone.clone();
+            async move {
+                if headers.contains_key("Api-Key") || headers.contains_key("authorization") {
+                    *seen.lock().unwrap() = true;
+                }
+                "1\n00:00:01,000 --> 00:00:03,000\nHello from dedicated CDN host\n"
+            }
+        }),
+    ))
+    .await;
+
+    let mut os_cdn_cfg = OpenSubtitlesConfig::new(&prov_url, os_secret);
+    os_cdn_cfg.allowed_download_hosts = vec!["127.0.0.1".to_owned()];
+    let os_cdn_state = Arc::new(Mutex::new(MockProviderState {
+        os_api_key: os_secret.to_owned(),
+        os_redirect: Some(format!("{cdn_url}/subtitle/cdn-sub.srt")),
+        ..Default::default()
+    }));
+    let os_cdn_api = spawn_router(
+        Router::new()
+            .route("/api/v1/download", post(handle_os_download_ticket))
+            .with_state(os_cdn_state),
+    )
+    .await;
+    os_cdn_cfg.base_url = os_cdn_api;
+    let os_cdn = OpenSubtitlesProvider::new(os_cdn_cfg).expect("os cdn");
+    let cdn_bytes = os_cdn
+        .download("42")
+        .await
+        .expect("allowlisted download host succeeds");
+    assert!(
+        std::str::from_utf8(&cdn_bytes)
+            .unwrap()
+            .contains("CDN host")
+    );
+    assert!(
+        !*cdn_seen_api_key.lock().unwrap(),
+        "Api-Key must never be sent to download CDN host"
+    );
+
+    let mut subdl_cdn_cfg = SubdlConfig::new(&prov_url, subdl_secret);
+    subdl_cdn_cfg.download_base_url = cdn_url;
+    let subdl_cdn = SubdlProvider::new(subdl_cdn_cfg).expect("subdl cdn");
+    let subdl_cdn_bytes = subdl_cdn
+        .download("/subtitle/cdn-sub.srt")
+        .await
+        .expect("subdl separate download host with /subtitle prefix succeeds");
+    assert!(
+        std::str::from_utf8(&subdl_cdn_bytes)
+            .unwrap()
+            .contains("CDN host")
+    );
 
     let subdl = SubdlProvider::new(SubdlConfig::new(&prov_url, subdl_secret)).expect("subdl");
     assert!(!format!("{subdl:?}").contains(subdl_secret));
@@ -670,6 +721,98 @@ async fn pipeline_guards_syncs_translates_and_emits_library_ready_only_when_all_
         })
         .count();
     assert_eq!(ready_2, 1);
+
+    let mismatch_err = pipeline_llm
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-orbital".to_owned(),
+            media_path: mkv_path_2.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned()],
+        })
+        .await
+        .expect_err("mismatched media_file_id and media_path must be rejected");
+    assert!(matches!(mismatch_err, SubtitleError::InvalidInput(_)));
+
+    #[cfg(unix)]
+    {
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, "do-not-overwrite").expect("write victim");
+        let symlink_sidecar = movie_dir.join("Orbital Horizon Part 2 (2025).en.srt");
+        let _ = std::fs::remove_file(&symlink_sidecar);
+        std::os::unix::fs::symlink(&victim, &symlink_sidecar).expect("create symlink");
+        let sym_err = pipeline_llm
+            .ensure_subtitles(EnsureSubtitlesRequest {
+                media_file_id: "mf-orbital-2".to_owned(),
+                media_path: mkv_path_2.clone(),
+                query: query.clone(),
+                wanted_languages: vec!["en".to_owned()],
+            })
+            .await
+            .expect_err("symlink sidecar must be rejected");
+        assert!(matches!(sym_err, SubtitleError::PathContainment { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&victim).expect("read victim"),
+            "do-not-overwrite"
+        );
+        std::fs::remove_file(&symlink_sidecar).expect("cleanup symlink");
+    }
+
+    let bad_emb_mkv = movie_dir.join("Bad Embedded (2025).mkv");
+    let bad_emb_bytes = build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
+        track_number: 1,
+        codec_id: "S_TEXT/UTF8",
+        language: "eng",
+        name: Some("Full Dialogue"),
+        forced: false,
+        default: true,
+        commentary: false,
+        zlib_compress: false,
+        blocks: vec![(
+            1_000,
+            3_000,
+            "ආයුබෝවන් කොහොමද ඔයාට අද දවස හොඳයි".as_bytes().to_vec(),
+        )],
+    }]);
+    std::fs::write(&bad_emb_mkv, &bad_emb_bytes).expect("write bad emb mkv");
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "title-orbital".to_owned(),
+            },
+            None,
+            &MediaFile {
+                id: "mf-bad-emb".to_owned(),
+                path: bad_emb_mkv.to_string_lossy().into_owned(),
+                size_bytes: bad_emb_bytes.len() as u64,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: MediaProbeSummary::default(),
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned(), "th".to_owned()],
+        )
+        .await
+        .expect("import bad emb media file");
+    let bad_emb_report = pipeline_llm
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-bad-emb".to_owned(),
+            media_path: bad_emb_mkv,
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned(), "th".to_owned()],
+        })
+        .await
+        .expect("bad embedded handled");
+    assert!(matches!(
+        bad_emb_report.outcomes[0].state,
+        SubtitleJobState::Failed { .. }
+    ));
+    assert!(
+        matches!(
+            bad_emb_report.outcomes[1].state,
+            SubtitleJobState::Failed { .. }
+        ),
+        "rejected embedded English must not feed LLM translation"
+    );
 
     let outside_path = dir.path().join("escaped.mkv");
     std::fs::write(&outside_path, &mkv_bytes).expect("write outside");

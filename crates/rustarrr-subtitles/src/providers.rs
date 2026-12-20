@@ -259,12 +259,91 @@ fn maybe_decompress_payload(bytes: &[u8]) -> Result<Vec<u8>, ExtensionError> {
     Ok(bytes.to_vec())
 }
 
+fn host_matches_allowlist(url: &Url, origin: &Url, allowed_hosts: &[String]) -> bool {
+    if is_same_origin(origin, url) {
+        return true;
+    }
+    let scheme_ok = if origin.scheme() == "https" {
+        url.scheme() == "https"
+    } else {
+        matches!(url.scheme(), "http" | "https")
+    };
+    if !scheme_ok {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower_host = host.to_ascii_lowercase();
+    allowed_hosts.iter().any(|allowed| {
+        let a = allowed.trim().to_ascii_lowercase();
+        !a.is_empty() && (lower_host == a || lower_host.ends_with(&format!(".{a}")))
+    })
+}
+
+fn build_download_client(
+    origin: &Url,
+    allowed_hosts: Vec<String>,
+    timeout: Duration,
+    default_headers: HeaderMap,
+) -> Result<Client, ExtensionError> {
+    let origin_clone = origin.clone();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_SAME_ORIGIN_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        if !host_matches_allowlist(attempt.url(), &origin_clone, &allowed_hosts) {
+            return attempt.error("redirect to disallowed download host blocked");
+        }
+        attempt.follow()
+    });
+
+    Client::builder()
+        .default_headers(default_headers)
+        .timeout(timeout)
+        .redirect(redirect_policy)
+        .build()
+        .map_err(|err| ExtensionError::Unavailable {
+            message: format!("failed to build download http client: {err}"),
+        })
+}
+
+pub(crate) async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    secret: &str,
+) -> Result<Vec<u8>, ExtensionError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(ExtensionError::Unavailable {
+            message: "subtitle response exceeded maximum allowed size".to_owned(),
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        let cleaned = redact_secret(&err.without_url().to_string(), secret);
+        ExtensionError::Unavailable {
+            message: format!("subtitle stream read failed: {cleaned}"),
+        }
+    })? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ExtensionError::Unavailable {
+                message: "subtitle response exceeded maximum allowed size".to_owned(),
+            });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone)]
 pub struct OpenSubtitlesConfig {
     pub id: String,
     pub base_url: String,
     pub api_key: SecretString,
     pub user_agent: String,
+    pub allowed_download_hosts: Vec<String>,
     pub timeout: Duration,
 }
 
@@ -275,6 +354,10 @@ impl OpenSubtitlesConfig {
             base_url: base_url.into(),
             api_key: SecretString::new(api_key),
             user_agent: "rustarrr v0.1.0".to_owned(),
+            allowed_download_hosts: vec![
+                "opensubtitles.com".to_owned(),
+                "opensubtitles.org".to_owned(),
+            ],
             timeout: Duration::from_secs(15),
         }
     }
@@ -285,6 +368,7 @@ pub struct OpenSubtitlesProvider {
     id: String,
     base_url: Url,
     api_key: SecretString,
+    allowed_download_hosts: Vec<String>,
     http: Client,
     download_http: Client,
 }
@@ -377,11 +461,17 @@ impl OpenSubtitlesProvider {
                 }
             })?,
         );
-        let download_http = build_same_origin_client(&base_url, config.timeout, dl_headers)?;
+        let download_http = build_download_client(
+            &base_url,
+            config.allowed_download_hosts.clone(),
+            config.timeout,
+            dl_headers,
+        )?;
         Ok(Self {
             id: config.id,
             base_url,
             api_key: config.api_key,
+            allowed_download_hosts: config.allowed_download_hosts,
             http,
             download_http,
         })
@@ -447,8 +537,12 @@ impl SubtitleProvider for OpenSubtitlesProvider {
             ));
         }
 
+        let raw_body =
+            read_bounded_body(resp, MAX_SUBTITLE_DOWNLOAD_BYTES, self.api_key.expose()).await?;
         let payload: OsSearchResponse =
-            resp.json().await.map_err(|err| self.sanitize_error(err))?;
+            serde_json::from_slice(&raw_body).map_err(|err| ExtensionError::Unavailable {
+                message: format!("opensubtitles search decode failed: {err}"),
+            })?;
         let mut candidates = Vec::new();
         for item in payload.data {
             let Some(file) = item.attributes.files.first() else {
@@ -502,15 +596,19 @@ impl SubtitleProvider for OpenSubtitlesProvider {
                 "opensubtitles download ticket",
             ));
         }
+        let raw_ticket =
+            read_bounded_body(resp, MAX_SUBTITLE_DOWNLOAD_BYTES, self.api_key.expose()).await?;
         let ticket: OsDownloadResponse =
-            resp.json().await.map_err(|err| self.sanitize_error(err))?;
+            serde_json::from_slice(&raw_ticket).map_err(|err| ExtensionError::Unavailable {
+                message: format!("opensubtitles download ticket decode failed: {err}"),
+            })?;
         let download_url =
             Url::parse(&ticket.link).map_err(|err| ExtensionError::InvalidInput {
                 message: format!("invalid opensubtitles download link: {err}"),
             })?;
-        if !is_same_origin(&self.base_url, &download_url) {
+        if !host_matches_allowlist(&download_url, &self.base_url, &self.allowed_download_hosts) {
             return Err(ExtensionError::Unavailable {
-                message: "opensubtitles download link violates same-origin policy".to_owned(),
+                message: "opensubtitles download link violates allowed download hosts".to_owned(),
             });
         }
 
@@ -527,10 +625,8 @@ impl SubtitleProvider for OpenSubtitlesProvider {
                 "opensubtitles download payload",
             ));
         }
-        let bytes = dl_resp
-            .bytes()
-            .await
-            .map_err(|err| self.sanitize_error(err))?;
+        let bytes =
+            read_bounded_body(dl_resp, MAX_SUBTITLE_DOWNLOAD_BYTES, self.api_key.expose()).await?;
         maybe_decompress_payload(&bytes)
     }
 }
@@ -539,15 +635,25 @@ impl SubtitleProvider for OpenSubtitlesProvider {
 pub struct SubdlConfig {
     pub id: String,
     pub base_url: String,
+    pub download_base_url: String,
     pub api_key: SecretString,
     pub timeout: Duration,
 }
 
 impl SubdlConfig {
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
+        let base = base_url.into();
+        let download_base_url = if let Ok(parsed) = Url::parse(&base)
+            && parsed.host_str() == Some("api.subdl.com")
+        {
+            "https://dl.subdl.com".to_owned()
+        } else {
+            base.clone()
+        };
         Self {
             id: "subdl".to_owned(),
-            base_url: base_url.into(),
+            download_base_url,
+            base_url: base,
             api_key: SecretString::new(api_key),
             timeout: Duration::from_secs(15),
         }
@@ -558,8 +664,10 @@ impl SubdlConfig {
 pub struct SubdlProvider {
     id: String,
     base_url: Url,
+    download_base_url: Url,
     api_key: SecretString,
     http: Client,
+    download_http: Client,
 }
 
 impl fmt::Debug for SubdlProvider {
@@ -597,12 +705,17 @@ impl SubdlProvider {
             });
         }
         let base_url = parse_base_url(&config.base_url, "subdl")?;
+        let download_base_url = parse_base_url(&config.download_base_url, "subdl download")?;
         let http = build_same_origin_client(&base_url, config.timeout, HeaderMap::new())?;
+        let download_http =
+            build_same_origin_client(&download_base_url, config.timeout, HeaderMap::new())?;
         Ok(Self {
             id: config.id,
             base_url,
+            download_base_url,
             api_key: config.api_key,
             http,
+            download_http,
         })
     }
 
@@ -663,8 +776,12 @@ impl SubtitleProvider for SubdlProvider {
             ));
         }
 
+        let raw_body =
+            read_bounded_body(resp, MAX_SUBTITLE_DOWNLOAD_BYTES, self.api_key.expose()).await?;
         let payload: SubdlSearchResponse =
-            resp.json().await.map_err(|err| self.sanitize_error(err))?;
+            serde_json::from_slice(&raw_body).map_err(|err| ExtensionError::Unavailable {
+                message: format!("subdl search decode failed: {err}"),
+            })?;
         let mut candidates = Vec::new();
         for item in payload.subtitles {
             let clean_path = item.url.trim();
@@ -692,12 +809,15 @@ impl SubtitleProvider for SubdlProvider {
                 message: "invalid subdl candidate path".to_owned(),
             });
         }
-        let url = resolve_same_origin_endpoint(
-            &self.base_url,
-            &format!("subtitle/{}", rel.trim_start_matches('/')),
-        )?;
+        let trimmed = rel.trim_start_matches('/');
+        let path = if trimmed.starts_with("subtitle/") {
+            trimmed.to_owned()
+        } else {
+            format!("subtitle/{trimmed}")
+        };
+        let url = resolve_same_origin_endpoint(&self.download_base_url, &path)?;
         let resp = self
-            .http
+            .download_http
             .get(url)
             .send()
             .await
@@ -709,7 +829,8 @@ impl SubtitleProvider for SubdlProvider {
                 "subdl download",
             ));
         }
-        let bytes = resp.bytes().await.map_err(|err| self.sanitize_error(err))?;
+        let bytes =
+            read_bounded_body(resp, MAX_SUBTITLE_DOWNLOAD_BYTES, self.api_key.expose()).await?;
         maybe_decompress_payload(&bytes)
     }
 }

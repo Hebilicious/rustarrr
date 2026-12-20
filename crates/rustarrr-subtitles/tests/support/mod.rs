@@ -156,6 +156,14 @@ fn pack_iso_639_2(lang: &[u8; 3]) -> u16 {
 }
 
 pub fn build_synthetic_tx3g_mp4(lang: &[u8; 3], cues: &[(u32, &str)]) -> Vec<u8> {
+    build_synthetic_tx3g_mp4_with_flags(lang, 0, cues)
+}
+
+pub fn build_synthetic_tx3g_mp4_with_flags(
+    lang: &[u8; 3],
+    display_flags: u32,
+    cues: &[(u32, &str)],
+) -> Vec<u8> {
     let mut ftyp_payload = Vec::new();
     ftyp_payload.extend_from_slice(b"isom");
     ftyp_payload.extend_from_slice(&0x200u32.to_be_bytes());
@@ -196,9 +204,10 @@ pub fn build_synthetic_tx3g_mp4(lang: &[u8; 3], cues: &[(u32, &str)]) -> Vec<u8>
     let mut stsd_body = Vec::new();
     stsd_body.extend_from_slice(&0u32.to_be_bytes());
     stsd_body.extend_from_slice(&1u32.to_be_bytes());
-    stsd_body.extend_from_slice(&16u32.to_be_bytes());
+    stsd_body.extend_from_slice(&20u32.to_be_bytes());
     stsd_body.extend_from_slice(b"tx3g");
     stsd_body.extend_from_slice(&[0u8; 8]);
+    stsd_body.extend_from_slice(&display_flags.to_be_bytes());
     let stsd = mp4_box(b"stsd", &stsd_body);
 
     let mut stts_body = Vec::new();

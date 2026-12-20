@@ -14,9 +14,18 @@ pub enum SubtitleJobState {
         source: String,
     },
     TranslatingFallback,
-    Persisting {
+    WritingSidecar {
         source: String,
         synced: bool,
+    },
+    CommittingRecord {
+        path: String,
+        source: String,
+        synced: bool,
+    },
+    RollingBackSidecar {
+        path: String,
+        reason: String,
     },
     Ready {
         path: String,
@@ -46,7 +55,10 @@ pub enum SubtitleJobEvent {
     SyncCompleted { synced: bool },
     TranslationCompleted,
     TranslationUnavailable { reason: String },
-    Persisted { path: String },
+    SidecarWritten { path: String },
+    RecordCommitted,
+    RecordCommitFailed { reason: String },
+    RollbackCompleted,
     StepFailed { reason: String },
 }
 
@@ -126,11 +138,11 @@ impl SubtitleJobMachine {
             }
             (SubtitleJobState::Syncing { source }, SubtitleJobEvent::SyncCompleted { synced }) => {
                 let source = source.clone();
-                self.state = SubtitleJobState::Persisting { source, synced };
+                self.state = SubtitleJobState::WritingSidecar { source, synced };
             }
             (SubtitleJobState::TranslatingFallback, SubtitleJobEvent::TranslationCompleted) => {
                 self.attempted_sources.push("llm-translate".to_owned());
-                self.state = SubtitleJobState::Persisting {
+                self.state = SubtitleJobState::WritingSidecar {
                     source: "llm-translate".to_owned(),
                     synced: true,
                 };
@@ -143,9 +155,26 @@ impl SubtitleJobMachine {
                 self.state = SubtitleJobState::Failed { reason };
             }
             (
-                SubtitleJobState::Persisting { source, synced },
-                SubtitleJobEvent::Persisted { path },
+                SubtitleJobState::WritingSidecar { source, synced },
+                SubtitleJobEvent::SidecarWritten { path },
             ) => {
+                let source = source.clone();
+                let synced = *synced;
+                self.state = SubtitleJobState::CommittingRecord {
+                    path,
+                    source,
+                    synced,
+                };
+            }
+            (
+                SubtitleJobState::CommittingRecord {
+                    path,
+                    source,
+                    synced,
+                },
+                SubtitleJobEvent::RecordCommitted,
+            ) => {
+                let path = path.clone();
                 let source = source.clone();
                 let synced = *synced;
                 self.state = SubtitleJobState::Ready {
@@ -154,7 +183,29 @@ impl SubtitleJobMachine {
                     synced,
                 };
             }
-            (state, SubtitleJobEvent::StepFailed { reason }) if !state.is_terminal() => {
+            (
+                SubtitleJobState::CommittingRecord { path, .. },
+                SubtitleJobEvent::RecordCommitFailed { reason },
+            ) => {
+                let path = path.clone();
+                self.rejections.push(reason.clone());
+                self.state = SubtitleJobState::RollingBackSidecar { path, reason };
+            }
+            (
+                SubtitleJobState::RollingBackSidecar { reason, .. },
+                SubtitleJobEvent::RollbackCompleted,
+            ) => {
+                let reason = reason.clone();
+                self.state = SubtitleJobState::Failed { reason };
+            }
+            (state, SubtitleJobEvent::StepFailed { reason })
+                if !state.is_terminal()
+                    && !matches!(
+                        state,
+                        SubtitleJobState::CommittingRecord { .. }
+                            | SubtitleJobState::RollingBackSidecar { .. }
+                    ) =>
+            {
                 self.rejections.push(reason.clone());
                 self.state = SubtitleJobState::Failed { reason };
             }
@@ -178,7 +229,9 @@ fn state_name(state: &SubtitleJobState) -> &'static str {
         SubtitleJobState::ValidatingCandidate { .. } => "validating_candidate",
         SubtitleJobState::Syncing { .. } => "syncing",
         SubtitleJobState::TranslatingFallback => "translating_fallback",
-        SubtitleJobState::Persisting { .. } => "persisting",
+        SubtitleJobState::WritingSidecar { .. } => "writing_sidecar",
+        SubtitleJobState::CommittingRecord { .. } => "committing_record",
+        SubtitleJobState::RollingBackSidecar { .. } => "rolling_back_sidecar",
         SubtitleJobState::Ready { .. } => "ready",
         SubtitleJobState::Failed { .. } => "failed",
     }
@@ -196,7 +249,10 @@ fn event_name(event: &SubtitleJobEvent) -> &'static str {
         SubtitleJobEvent::SyncCompleted { .. } => "sync_completed",
         SubtitleJobEvent::TranslationCompleted => "translation_completed",
         SubtitleJobEvent::TranslationUnavailable { .. } => "translation_unavailable",
-        SubtitleJobEvent::Persisted { .. } => "persisted",
+        SubtitleJobEvent::SidecarWritten { .. } => "sidecar_written",
+        SubtitleJobEvent::RecordCommitted => "record_committed",
+        SubtitleJobEvent::RecordCommitFailed { .. } => "record_commit_failed",
+        SubtitleJobEvent::RollbackCompleted => "rollback_completed",
         SubtitleJobEvent::StepFailed { .. } => "step_failed",
     }
 }

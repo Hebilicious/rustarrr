@@ -10,10 +10,12 @@ use url::Url;
 use crate::error::{SubtitleError, SubtitleResult};
 use crate::guard::{GuardConfig, verify_script_share};
 use crate::providers::{
-    SecretString, build_same_origin_client, map_http_status, parse_base_url, redact_secret,
-    resolve_same_origin_endpoint,
+    SecretString, build_same_origin_client, map_http_status, parse_base_url, read_bounded_body,
+    redact_secret, resolve_same_origin_endpoint,
 };
 use crate::srt::Cue;
+
+const MAX_LLM_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct LlmTranslatorConfig {
@@ -194,8 +196,13 @@ impl LlmTranslator {
                 )));
             }
 
+            let raw_body = read_bounded_body(resp, MAX_LLM_RESPONSE_BYTES, self.api_key.expose())
+                .await
+                .map_err(SubtitleError::Provider)?;
             let completion: ChatCompletionResponse =
-                resp.json().await.map_err(|err| self.sanitize_error(err))?;
+                serde_json::from_slice(&raw_body).map_err(|err| {
+                    SubtitleError::Translation(format!("llm response json decode failed: {err}"))
+                })?;
             let content = completion
                 .choices
                 .first()

@@ -4,8 +4,9 @@ use encoding_rs::{WINDOWS_874, WINDOWS_1252};
 use proptest::prelude::*;
 use rustarrr_subtitles::{
     Cue, GuardConfig, SubtitleError, SubtitleJobEvent, SubtitleJobMachine, SubtitleJobState,
-    SyncConfig, align_cues_to_audio, align_cues_to_reference, decode_and_repair_subtitle,
-    decode_parse_and_guard, format_srt, parse_srt, shift_and_scale_cues, verify_script_share,
+    SyncConfig, align_cues_to_audio, align_cues_to_reference, compute_opensubtitles_hash,
+    decode_and_repair_subtitle, decode_parse_and_guard, format_srt, parse_srt,
+    shift_and_scale_cues, verify_script_share,
 };
 use support::build_synthetic_speech_wav;
 use tempfile::tempdir;
@@ -58,6 +59,47 @@ fn script_guard_rejects_wrong_scripts_and_repairs_windows874() {
     let err_jp = decode_parse_and_guard(sinhala_tagged_thai.as_bytes(), "ja", &cfg)
         .expect_err("Sinhala tagged as Japanese must fail");
     assert!(matches!(err_jp, SubtitleError::GuardRejected(_)));
+
+    let err_ko = decode_parse_and_guard(english_tagged_thai.as_bytes(), "ko", &cfg)
+        .expect_err("English tagged as Korean must be rejected");
+    assert!(matches!(err_ko, SubtitleError::GuardRejected(_)));
+
+    let ko_srt =
+        "1\n00:00:01,000 --> 00:00:04,000\n안녕하세요 반갑습니다 오늘 날씨가 정말 좋네요\n";
+    let (_, _, ko_analysis) =
+        decode_parse_and_guard(ko_srt.as_bytes(), "ko", &cfg).expect("valid Korean passes");
+    assert!(ko_analysis.target_share > 0.90);
+
+    let err_unknown = decode_parse_and_guard(english_tagged_thai.as_bytes(), "xx", &cfg)
+        .expect_err("unsupported language must not bypass script guard");
+    assert!(matches!(err_unknown, SubtitleError::GuardRejected(_)));
+}
+
+#[test]
+fn opensubtitles_hash_matches_known_answer_vectors() {
+    let dir = tempdir().expect("tempdir");
+
+    let zeros_path = dir.path().join("zeros.bin");
+    std::fs::write(&zeros_path, vec![0u8; 131_072]).expect("write zeros");
+    assert_eq!(
+        compute_opensubtitles_hash(&zeros_path).expect("hash zeros"),
+        "0000000000020000"
+    );
+
+    let mut non_periodic = Vec::with_capacity(65_536 + 1_024 + 65_536);
+    for i in 0..65_536usize {
+        non_periodic.push(((i * 17 + 3) % 251) as u8);
+    }
+    non_periodic.extend(std::iter::repeat_n(0xffu8, 1_024));
+    for i in 0..65_536usize {
+        non_periodic.push(((i * 31 + 7) % 251) as u8);
+    }
+    let asym_path = dir.path().join("asym.bin");
+    std::fs::write(&asym_path, &non_periodic).expect("write asym");
+    assert_eq!(
+        compute_opensubtitles_hash(&asym_path).expect("hash asym"),
+        "b51d72dd43a4f408"
+    );
 }
 
 #[test]
@@ -134,13 +176,118 @@ fn arb_job_event() -> impl Strategy<Value = SubtitleJobEvent> {
         Just(SubtitleJobEvent::TranslationUnavailable {
             reason: "no llm".to_owned(),
         }),
-        Just(SubtitleJobEvent::Persisted {
+        Just(SubtitleJobEvent::SidecarWritten {
             path: "/lib/film.th.srt".to_owned(),
         }),
+        Just(SubtitleJobEvent::RecordCommitted),
+        Just(SubtitleJobEvent::RecordCommitFailed {
+            reason: "db error".to_owned(),
+        }),
+        Just(SubtitleJobEvent::RollbackCompleted),
         Just(SubtitleJobEvent::StepFailed {
             reason: "io error".to_owned(),
         }),
     ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelPhase {
+    Pending,
+    Searching,
+    CheckingEmbedded,
+    Validating { from_embedded: bool },
+    Syncing,
+    Translating,
+    WritingSidecar,
+    CommittingRecord,
+    RollingBack,
+    Ready,
+    Failed,
+}
+
+fn step_independent_model(
+    phase: ModelPhase,
+    attempted: &mut usize,
+    event: &SubtitleJobEvent,
+) -> Option<ModelPhase> {
+    match (phase, event) {
+        (ModelPhase::Pending, SubtitleJobEvent::StartSearch) => Some(ModelPhase::Searching),
+        (ModelPhase::Searching, SubtitleJobEvent::CandidateDownloaded { source }) => {
+            *attempted += 1;
+            Some(ModelPhase::Validating {
+                from_embedded: source.starts_with("embedded:"),
+            })
+        }
+        (ModelPhase::Searching, SubtitleJobEvent::ProvidersExhausted) => {
+            Some(ModelPhase::CheckingEmbedded)
+        }
+        (ModelPhase::CheckingEmbedded, SubtitleJobEvent::EmbeddedExtracted { source }) => {
+            *attempted += 1;
+            Some(ModelPhase::Validating {
+                from_embedded: source.starts_with("embedded:"),
+            })
+        }
+        (ModelPhase::CheckingEmbedded, SubtitleJobEvent::EmbeddedUnavailable) => {
+            Some(ModelPhase::Translating)
+        }
+        (ModelPhase::Validating { .. }, SubtitleJobEvent::GuardPassed) => Some(ModelPhase::Syncing),
+        (ModelPhase::Validating { from_embedded }, SubtitleJobEvent::GuardRejected { .. }) => {
+            if from_embedded {
+                Some(ModelPhase::Translating)
+            } else {
+                Some(ModelPhase::Searching)
+            }
+        }
+        (ModelPhase::Syncing, SubtitleJobEvent::SyncCompleted { .. }) => {
+            Some(ModelPhase::WritingSidecar)
+        }
+        (ModelPhase::Translating, SubtitleJobEvent::TranslationCompleted) => {
+            *attempted += 1;
+            Some(ModelPhase::WritingSidecar)
+        }
+        (ModelPhase::Translating, SubtitleJobEvent::TranslationUnavailable { .. }) => {
+            Some(ModelPhase::Failed)
+        }
+        (ModelPhase::WritingSidecar, SubtitleJobEvent::SidecarWritten { .. }) => {
+            Some(ModelPhase::CommittingRecord)
+        }
+        (ModelPhase::CommittingRecord, SubtitleJobEvent::RecordCommitted) => {
+            Some(ModelPhase::Ready)
+        }
+        (ModelPhase::CommittingRecord, SubtitleJobEvent::RecordCommitFailed { .. }) => {
+            Some(ModelPhase::RollingBack)
+        }
+        (ModelPhase::RollingBack, SubtitleJobEvent::RollbackCompleted) => Some(ModelPhase::Failed),
+        (
+            ModelPhase::Pending
+            | ModelPhase::Searching
+            | ModelPhase::CheckingEmbedded
+            | ModelPhase::Validating { .. }
+            | ModelPhase::Syncing
+            | ModelPhase::Translating
+            | ModelPhase::WritingSidecar,
+            SubtitleJobEvent::StepFailed { .. },
+        ) => Some(ModelPhase::Failed),
+        _ => None,
+    }
+}
+
+fn phase_of(state: &SubtitleJobState) -> ModelPhase {
+    match state {
+        SubtitleJobState::Pending => ModelPhase::Pending,
+        SubtitleJobState::SearchingProviders => ModelPhase::Searching,
+        SubtitleJobState::CheckingEmbedded => ModelPhase::CheckingEmbedded,
+        SubtitleJobState::ValidatingCandidate { source } => ModelPhase::Validating {
+            from_embedded: source.starts_with("embedded:"),
+        },
+        SubtitleJobState::Syncing { .. } => ModelPhase::Syncing,
+        SubtitleJobState::TranslatingFallback => ModelPhase::Translating,
+        SubtitleJobState::WritingSidecar { .. } => ModelPhase::WritingSidecar,
+        SubtitleJobState::CommittingRecord { .. } => ModelPhase::CommittingRecord,
+        SubtitleJobState::RollingBackSidecar { .. } => ModelPhase::RollingBack,
+        SubtitleJobState::Ready { .. } => ModelPhase::Ready,
+        SubtitleJobState::Failed { .. } => ModelPhase::Failed,
+    }
 }
 
 proptest! {
@@ -209,20 +356,29 @@ proptest! {
     }
 
     #[test]
-    fn subtitle_job_state_machine_preserves_terminal_immutability(
-        events in prop::collection::vec(arb_job_event(), 1..25),
+    fn subtitle_job_state_machine_matches_independent_model(
+        events in prop::collection::vec(arb_job_event(), 1..30),
     ) {
         let mut machine = SubtitleJobMachine::new("mf-1", "th");
+        let mut model_phase = ModelPhase::Pending;
+        let mut model_attempted = 0usize;
+
         for ev in events {
-            let was_terminal = machine.state.is_terminal();
-            let prev = machine.state.clone();
-            let res = machine.transition(ev);
-            if was_terminal {
-                prop_assert!(res.is_err());
-                prop_assert_eq!(&machine.state, &prev);
+            let expected = step_independent_model(model_phase, &mut model_attempted, &ev);
+            let actual = machine.transition(ev);
+            match expected {
+                Some(next_phase) => {
+                    prop_assert!(actual.is_ok());
+                    model_phase = next_phase;
+                }
+                None => {
+                    prop_assert!(actual.is_err());
+                }
             }
-            if matches!(machine.state, SubtitleJobState::Ready { .. }) {
-                prop_assert!(!machine.attempted_sources.is_empty());
+            prop_assert_eq!(phase_of(&machine.state), model_phase);
+            prop_assert_eq!(machine.attempted_sources.len(), model_attempted);
+            if model_phase == ModelPhase::Ready {
+                prop_assert!(model_attempted > 0);
             }
         }
     }

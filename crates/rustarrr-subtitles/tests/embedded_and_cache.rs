@@ -4,7 +4,10 @@ use rustarrr_subtitles::{
     Cue, EmbeddedSubtitleCache, GuardConfig, SubtitleError, extract_embedded_subtitle,
     verify_english_against_reference,
 };
-use support::{SyntheticMkvSubTrack, build_synthetic_subtitle_mkv, build_synthetic_tx3g_mp4};
+use support::{
+    SyntheticMkvSubTrack, build_synthetic_subtitle_mkv, build_synthetic_tx3g_mp4,
+    build_synthetic_tx3g_mp4_with_flags,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -164,5 +167,15 @@ fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
     assert_eq!(
         extracted.cues[1].text,
         "The lighthouse keeper handed over the sealed map."
+    );
+
+    let forced_mp4_path = dir.path().join("movie_forced.mp4");
+    let forced_bytes =
+        build_synthetic_tx3g_mp4_with_flags(b"eng", 0x8000_0000, &[(2_000, "TOKYO 2049")]);
+    std::fs::write(&forced_mp4_path, &forced_bytes).expect("write forced mp4");
+    let forced_res = extract_embedded_subtitle(&forced_mp4_path, "en").expect("probe forced mp4");
+    assert!(
+        forced_res.is_none(),
+        "forced tx3g track must be excluded regardless of handler name"
     );
 }

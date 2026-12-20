@@ -170,9 +170,18 @@ pub fn align_cues_to_reference(
         ));
     }
     let frame_ms = config.frame_ms.max(10);
-    let max_ref_ms = reference.iter().map(|c| c.end_ms).max().unwrap_or(0);
-    let max_tgt_ms = target.iter().map(|c| c.end_ms).max().unwrap_or(0);
-    let max_lag_frames = (config.max_offset_ms.max(0) / frame_ms) as usize;
+    let max_frames = (MAX_AUDIO_DURATION_MS / frame_ms) as usize;
+    let max_ref_ms = reference
+        .iter()
+        .map(|c| c.end_ms.clamp(0, MAX_AUDIO_DURATION_MS))
+        .max()
+        .unwrap_or(0);
+    let max_tgt_ms = target
+        .iter()
+        .map(|c| c.end_ms.clamp(0, MAX_AUDIO_DURATION_MS))
+        .max()
+        .unwrap_or(0);
+    let max_lag_frames = (config.max_offset_ms.clamp(0, MAX_AUDIO_DURATION_MS) / frame_ms) as usize;
 
     let mut best = (0i64, 1.0f64, 0.0f64);
     let scales: Vec<f64> = if config.candidate_scales.is_empty() {
@@ -183,8 +192,14 @@ pub fn align_cues_to_reference(
 
     for scale in scales {
         let scaled = shift_and_scale_cues(target, scale, 0);
-        let scaled_max_ms = scaled.iter().map(|c| c.end_ms).max().unwrap_or(max_tgt_ms);
-        let total_frames = ((max_ref_ms.max(scaled_max_ms) + frame_ms) / frame_ms).max(16) as usize;
+        let scaled_max_ms = scaled
+            .iter()
+            .map(|c| c.end_ms.clamp(0, MAX_AUDIO_DURATION_MS))
+            .max()
+            .unwrap_or(max_tgt_ms);
+        let total_frames = (((max_ref_ms.max(scaled_max_ms) + frame_ms) / frame_ms).max(16)
+            as usize)
+            .min(max_frames);
         let ref_env = build_cue_activity_envelope(reference, frame_ms, total_frames);
         let tgt_env = build_cue_activity_envelope(&scaled, frame_ms, total_frames);
         let (lag_frames, confidence) = fft_best_lag(&ref_env, &tgt_env, max_lag_frames);
@@ -336,10 +351,15 @@ pub fn align_cues_to_audio(
         ));
     }
     let frame_ms = config.frame_ms.max(10);
+    let max_frames = (MAX_AUDIO_DURATION_MS / frame_ms) as usize;
     let vad = extract_audio_vad_envelope(media_path, frame_ms)?;
-    let max_cue_ms = cues.iter().map(|c| c.end_ms).max().unwrap_or(0);
-    let cue_frames = ((max_cue_ms + frame_ms) / frame_ms).max(16) as usize;
-    let total_frames = vad.len().max(cue_frames);
+    let max_cue_ms = cues
+        .iter()
+        .map(|c| c.end_ms.clamp(0, MAX_AUDIO_DURATION_MS))
+        .max()
+        .unwrap_or(0);
+    let cue_frames = (((max_cue_ms + frame_ms) / frame_ms).max(16) as usize).min(max_frames);
+    let total_frames = vad.len().max(cue_frames).min(max_frames);
 
     let mut ref_env = vec![0.0f32; total_frames];
     ref_env[..vad.len()].copy_from_slice(&vad);
