@@ -1705,9 +1705,22 @@ fn load_import_sources_from_env() -> Option<ImportConfig> {
     })
 }
 
+fn validate_websocket_db_url(raw: &str) -> Result<String, StoreError> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|err| StoreError::InvalidInput(format!("invalid RUSTARRR_DB_URL: {err}")))?;
+    match parsed.scheme() {
+        "ws" | "wss" if parsed.host_str().is_some() => Ok(trimmed.to_owned()),
+        other => Err(StoreError::InvalidInput(format!(
+            "RUSTARRR_DB_URL must use ws:// or wss:// scheme with a host (got '{other}')"
+        ))),
+    }
+}
+
 async fn open_store_from_env() -> Result<(Store, bool), StoreError> {
     if let Some(ws_url) = env_non_empty("RUSTARRR_DB_URL") {
-        let mut cfg = StoreConfig::websocket(ws_url);
+        let validated = validate_websocket_db_url(&ws_url)?;
+        let mut cfg = StoreConfig::websocket(validated);
         if let Some(ns) = env_non_empty("RUSTARRR_DB_NAMESPACE") {
             cfg.namespace = ns;
         }
@@ -1819,5 +1832,20 @@ fn slugify(input: &str) -> String {
         "query".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_websocket_db_url;
+
+    #[test]
+    fn db_url_validation_rejects_mem_and_non_ws_schemes() {
+        assert!(validate_websocket_db_url("mem://").is_err());
+        assert!(validate_websocket_db_url("surrealkv:///tmp/db").is_err());
+        assert!(validate_websocket_db_url("http://127.0.0.1:8000").is_err());
+        assert!(validate_websocket_db_url("ws://").is_err());
+        assert!(validate_websocket_db_url("ws://127.0.0.1:8000").is_ok());
+        assert!(validate_websocket_db_url("wss://db.example.invalid:8443").is_ok());
     }
 }

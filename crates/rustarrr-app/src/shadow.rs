@@ -339,6 +339,7 @@ pub async fn run_shadow_cycle(
 
     let mut feed_pairings: Vec<Vec<usize>> = vec![Vec::new(); unique_feed_releases.len()];
     let mut consumed_legacy = HashSet::new();
+    let mut ambiguous_candidate_indices = HashSet::new();
     let mut ambiguous_legacy = Vec::new();
 
     for (leg_idx, dec) in legacy_decisions.iter().enumerate() {
@@ -366,7 +367,10 @@ pub async fn run_shadow_cycle(
             consumed_legacy.insert(leg_idx);
         } else if winners.len() > 1 {
             consumed_legacy.insert(leg_idx);
-            ambiguous_legacy.push(leg_idx);
+            if dec.action == LegacyAction::Grabbed {
+                ambiguous_candidate_indices.extend(winners);
+                ambiguous_legacy.push(leg_idx);
+            }
         }
     }
 
@@ -374,6 +378,9 @@ pub async fn run_shadow_cycle(
     for (f_idx, release) in unique_feed_releases.into_iter().enumerate() {
         let paired_indices = &feed_pairings[f_idx];
         if paired_indices.is_empty() {
+            if ambiguous_candidate_indices.contains(&f_idx) {
+                continue;
+            }
             candidates.push(EvaluationCandidate {
                 source: CandidateSource::Feed,
                 release,
@@ -863,10 +870,10 @@ fn correlation_tier(decision: &LegacyDecision, release: &IndexerRelease) -> Opti
     })
 }
 
-fn sha256_short_hex(raw: &str) -> String {
+fn sha256_32_hex(raw: &str) -> String {
     let digest = Sha256::digest(raw.as_bytes());
-    let mut out = String::with_capacity(16);
-    for byte in &digest[..8] {
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
         use std::fmt::Write as _;
         let _ = write!(out, "{byte:02x}");
     }
@@ -874,19 +881,13 @@ fn sha256_short_hex(raw: &str) -> String {
 }
 
 fn sanitize_guid(raw: &str) -> String {
-    let lowered = raw.trim().to_ascii_lowercase();
-    if lowered.starts_with("http://") || lowered.starts_with("https://") {
-        format!(
-            "{}#sha256:{}",
-            redact_url(raw.trim()),
-            sha256_short_hex(raw)
-        )
-    } else if lowered.starts_with("magnet:") {
-        format!(
-            "{}#sha256:{}",
-            sanitize_magnet_uri(raw.trim()),
-            sha256_short_hex(raw)
-        )
+    let trimmed = raw.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    if lowered.starts_with("http://")
+        || lowered.starts_with("https://")
+        || lowered.starts_with("magnet:")
+    {
+        format!("redacted-guid:sha256:{}", sha256_32_hex(trimmed))
     } else {
         raw.to_owned()
     }
@@ -912,7 +913,10 @@ fn sanitize_magnet_uri(raw: &str) -> String {
         let mut pairs = rebuilt.query_pairs_mut();
         pairs.clear();
         for (k, v) in parsed.query_pairs() {
-            if k.eq_ignore_ascii_case("tr") {
+            if k.eq_ignore_ascii_case("tr")
+                || k.eq_ignore_ascii_case("xs")
+                || k.eq_ignore_ascii_case("as")
+            {
                 pairs.append_pair(&k, &redact_url(&v));
             } else {
                 pairs.append_pair(&k, &v);

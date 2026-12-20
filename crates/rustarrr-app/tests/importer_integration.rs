@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1013,6 +1014,26 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     );
     ephemeral_session.close();
     session.close();
+
+    let mem_url_cli = Command::new(env!("CARGO_BIN_EXE_rustarrr"))
+        .args(["migrate", "import", "--dryRun", "false"])
+        .env("RUSTARRR_DB_URL", "mem://")
+        .env_remove("RUSTARRR_DB_PATH")
+        .env("RADARR_URL", &radarr_url)
+        .env("RADARR_API_KEY", "radarr-secret-key")
+        .output()
+        .expect("run rustarrr CLI with RUSTARRR_DB_URL=mem://");
+    assert!(
+        !mem_url_cli.status.success(),
+        "RUSTARRR_DB_URL=mem:// must be rejected for non-dry-run import; stdout={}, stderr={}",
+        String::from_utf8_lossy(&mem_url_cli.stdout),
+        String::from_utf8_lossy(&mem_url_cli.stderr),
+    );
+    let mem_url_stderr = String::from_utf8_lossy(&mem_url_cli.stderr);
+    assert!(
+        mem_url_stderr.contains("ws://") && mem_url_stderr.contains("wss://"),
+        "expected scheme error for RUSTARRR_DB_URL=mem://, got: {mem_url_stderr}"
+    );
 
     let (redirect_url, h_redir) = spawn_router(Router::new().fallback({
         let target = format!("{attacker_url}/steal");

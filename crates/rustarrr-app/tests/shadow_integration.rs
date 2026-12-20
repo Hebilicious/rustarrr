@@ -50,7 +50,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     <title>Mock Torznab Feed</title>
     <item>
       <title>Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb</title>
-      <guid>https://user:guidpass@tracker.invalid/details/1?apikey=guidsecret999</guid>
+      <guid>https://tracker.test/dl/passkey12345/file.torrent</guid>
       <link>https://user:pass@tracker.invalid/dl/1?apikey=torzsecret123</link>
       <size>4200000000</size>
       <torznab:attr name="seeders" value="50"/>
@@ -426,7 +426,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
 
     let fixed_now = Utc.with_ymd_and_hms(2026, 11, 15, 12, 0, 0).unwrap();
     let duplicate_title_second_indexer = IndexerRelease {
-        guid: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&tr=https://u:p@t.invalid/ann?passkey=magguidsecret".to_owned(),
+        guid: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&xs=https://user:pass@example.test/secret&tr=https://u:p@t.invalid/ann?passkey=magguidsecret".to_owned(),
         indexer_id: "secondary-indexer".to_owned(),
         title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
         download_url: Some("https://u2:p2@second.invalid/get?passkey=secpass456".to_owned()),
@@ -534,19 +534,42 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             .expect("get_release")
             .expect("persisted release");
         persisted_guids.push(persisted_rel.guid.clone());
+        let hex_suffix = persisted_rel
+            .guid
+            .strip_prefix("redacted-guid:sha256:")
+            .unwrap_or_else(|| {
+                panic!(
+                    "URL/magnet guid must be an opaque sha256 digest: {}",
+                    persisted_rel.guid
+                )
+            });
+        assert_eq!(
+            hex_suffix.len(),
+            32,
+            "opaque guid digest must be 32 hex chars: {}",
+            persisted_rel.guid
+        );
         assert!(
-            persisted_rel.guid.contains("#sha256:"),
-            "URL/magnet guid must retain sha256 distinctness suffix: {}",
+            hex_suffix.bytes().all(|b| b.is_ascii_hexdigit()),
+            "opaque guid digest must be hex: {}",
             persisted_rel.guid
         );
         let serialized = serde_json::to_string(&persisted_rel).expect("serialize release");
         assert!(
-            !serialized.contains("guidpass"),
-            "leaked guid password: {serialized}"
+            !serialized.contains("passkey12345"),
+            "leaked path passkey: {serialized}"
         );
         assert!(
-            !serialized.contains("guidsecret999"),
-            "leaked guid apikey: {serialized}"
+            !serialized.contains("tracker.test"),
+            "leaked guid host/path: {serialized}"
+        );
+        assert!(
+            !serialized.contains("example.test"),
+            "leaked magnet xs host: {serialized}"
+        );
+        assert!(
+            !serialized.contains("secret"),
+            "leaked secret token: {serialized}"
         );
         assert!(
             !serialized.contains("magguidsecret"),
@@ -561,7 +584,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             "leaked secondary passkey: {serialized}"
         );
         assert!(
-            !serialized.contains("user:pass@"),
+            !serialized.contains("user:pass"),
             "leaked userinfo: {serialized}"
         );
         assert!(
@@ -624,21 +647,28 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     )
     .await
     .expect("run ambiguous cycle");
-    assert!(
-        ambig_cycle
-            .evaluations
-            .iter()
-            .any(|e| e.divergence_kind == DivergenceKind::AmbiguousLegacyMatch),
-        "ambiguous multi-candidate correlation must record AmbiguousLegacyMatch: {:?}",
+    assert_eq!(
+        ambig_cycle.evaluations.len(),
+        1,
+        "tied ambiguous candidates must not emit extra feed evaluations: {:?}",
         ambig_cycle.evaluations
     );
-    assert!(
+    assert_eq!(
+        ambig_cycle.evaluations[0].divergence_kind,
+        DivergenceKind::AmbiguousLegacyMatch
+    );
+    assert_eq!(ambig_cycle.divergences.len(), 1);
+    assert_eq!(ambig_cycle.run.candidates_evaluated, 1);
+    assert_eq!(ambig_cycle.run.matches, 0);
+    assert_eq!(ambig_cycle.run.divergences, 1);
+    assert_eq!(ambig_cycle.by_kind.get("ambiguous_legacy_match"), Some(&1));
+    assert_eq!(
         ambig_cycle
-            .evaluations
-            .iter()
-            .filter(|e| e.source == rustarrr_app::CandidateSource::Feed)
-            .all(|e| e.legacy_action == LegacyAction::NotGrabbed),
-        "ambiguous legacy grab must not be arbitrarily attributed to a feed candidate"
+            .by_kind
+            .get("rustarrr_accepted_legacy_not_grabbed"),
+        None,
+        "tied ambiguous grab must not inflate RustarrrAcceptedLegacyNotGrabbed: {:?}",
+        ambig_cycle.by_kind
     );
     let unaired_rel_id = cycle
         .evaluations
