@@ -1,5 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -9,9 +10,105 @@ use rustarrr_download::{
     SeedingEnforcementResult, SeedingPolicy,
 };
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 
 const HANG_GUARD: Duration = Duration::from_secs(15);
+
+const GATE_HOLD: u8 = 0;
+const GATE_HEAD_BUDGET: u8 = 1;
+const GATE_UNLIMITED: u8 = 2;
+
+struct LoopbackByteGate {
+    mode: AtomicU8,
+    head_budget_bytes: usize,
+    notify: Notify,
+}
+
+impl LoopbackByteGate {
+    fn new(head_budget_bytes: usize) -> Arc<Self> {
+        Arc::new(Self {
+            mode: AtomicU8::new(GATE_HOLD),
+            head_budget_bytes,
+            notify: Notify::new(),
+        })
+    }
+
+    fn set_mode(&self, next: u8) {
+        self.mode.store(next, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    async fn wait_for_at_least(&self, required: u8) {
+        loop {
+            let notified = self.notify.notified();
+            if self.mode.load(Ordering::SeqCst) >= required {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+async fn spawn_gated_loopback_proxy(
+    upstream: SocketAddr,
+    gate: Arc<LoopbackByteGate>,
+) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let gate_c = Arc::clone(&gate);
+            tokio::spawn(async move {
+                let Ok(server) = TcpStream::connect(upstream).await else {
+                    return;
+                };
+                let (mut c_read, mut c_write) = client.into_split();
+                let (mut s_read, mut s_write) = server.into_split();
+
+                let gate_up = Arc::clone(&gate_c);
+                let up_task = tokio::spawn(async move {
+                    gate_up.wait_for_at_least(GATE_HEAD_BUDGET).await;
+                    let _ = tokio::io::copy(&mut c_read, &mut s_write).await;
+                });
+
+                let down_task = tokio::spawn(async move {
+                    gate_c.wait_for_at_least(GATE_HEAD_BUDGET).await;
+                    let mut forwarded = 0usize;
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let mode = gate_c.mode.load(Ordering::SeqCst);
+                        let max_read = if mode == GATE_HEAD_BUDGET {
+                            if forwarded >= gate_c.head_budget_bytes {
+                                gate_c.wait_for_at_least(GATE_UNLIMITED).await;
+                                buf.len()
+                            } else {
+                                (gate_c.head_budget_bytes - forwarded).min(buf.len())
+                            }
+                        } else {
+                            buf.len()
+                        };
+                        match s_read.read(&mut buf[..max_read]).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if c_write.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                                forwarded += n;
+                            }
+                        }
+                    }
+                });
+
+                let _ = tokio::join!(up_task, down_task);
+            });
+        }
+    });
+
+    addr
+}
 
 async fn make_loopback_seeder(dir: &std::path::Path) -> (Arc<Session>, SocketAddr) {
     let opts = SessionOptions {
@@ -58,7 +155,7 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     let plays_dir = TempDir::new().unwrap();
     let outside_dir = TempDir::new().unwrap();
 
-    let play1_payload: Vec<u8> = (0..(2 * 1024 * 1024))
+    let play1_payload: Vec<u8> = (0..(256 * 1024))
         .map(|i| ((i * 31 + 17) % 251) as u8)
         .collect();
     let play2_payload: Vec<u8> = (0..(64 * 1024))
@@ -83,6 +180,8 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
         .unwrap();
 
     let (seeder, seeder_addr) = make_loopback_seeder(seeder_dir.path()).await;
+    let byte_gate = LoopbackByteGate::new(64 * 1024);
+    let gated_proxy_addr = spawn_gated_loopback_proxy(seeder_addr, Arc::clone(&byte_gate)).await;
 
     let (play1_created, h1) = seeder
         .create_and_serve_torrent(
@@ -147,9 +246,8 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
                 .with_disable_dht(true)
                 .with_disable_trackers(true)
                 .with_disable_lsd(true)
-                .with_speed_limits(Some(256 * 1024), None)
                 .with_seeding_policy(SeedingPolicy::MoveAndRemoveAtZero)
-                .with_initial_peers(vec![seeder_addr]),
+                .with_initial_peers(vec![gated_proxy_addr]),
         )
         .await
         .unwrap(),
@@ -202,6 +300,8 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
             .expect("begin_playback 1a timed out")
             .unwrap();
 
+    byte_gate.set_mode(GATE_HEAD_BUDGET);
+
     let mut head = vec![0u8; 16 * 1024];
     tokio::time::timeout(HANG_GUARD, session1_a.stream_mut().read_exact(&mut head))
         .await
@@ -213,10 +313,10 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     assert!(
         !mid_stream_snap.finished
             && mid_stream_snap.item.downloaded_bytes < play1_payload.len() as u64,
-        "sequential FileStream must deliver head pieces before full torrent completion"
+        "sequential FileStream must deliver head pieces while tail pieces are deterministically gated"
     );
 
-    bt.set_speed_limits(None, None);
+    byte_gate.set_mode(GATE_UNLIMITED);
 
     let session1_b =
         tokio::time::timeout(HANG_GUARD, plays_cache.begin_playback("play-1", 0, 1_001))
@@ -259,6 +359,15 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
         .expect("second stream read timed out")
         .unwrap();
     assert_eq!(full2, play2_payload);
+
+    plays_cache.end_playback("play-1").await.unwrap();
+    assert!(
+        plays_cache
+            .active_play_ids()
+            .await
+            .contains(&"play-1".to_owned()),
+        "end_playback must never steal a live ActivePlayGuard session count"
+    );
 
     session1_a.finish().await;
     assert!(
@@ -316,6 +425,67 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     let cache_dir = TempDir::new().unwrap();
     let eviction_mgr =
         PlaysCacheManager::new(cache_dir.path(), Arc::clone(&bt), Some(10_000)).unwrap();
+
+    let dup_reg_path = cache_dir.path().join("dup-registered-active.mkv");
+    tokio::fs::write(&dup_reg_path, vec![0x11; 1_000])
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        eviction_mgr
+            .register_entry(PlayEntryRecord {
+                id: "dup-registered-active".to_owned(),
+                torrent_id: None,
+                file_path: dup_reg_path.clone(),
+                size_bytes: 1_000,
+                last_watched_at: 5,
+                kept: false,
+                actively_playing: true,
+            })
+            .await
+            .unwrap();
+    }
+    eviction_mgr
+        .end_playback("dup-registered-active")
+        .await
+        .unwrap();
+    assert!(
+        !eviction_mgr
+            .active_play_ids()
+            .await
+            .contains(&"dup-registered-active".to_owned()),
+        "re-registering an actively_playing entry twice must not leak phantom session refcounts"
+    );
+
+    let nested_dir = cache_dir.path().join("season-folder");
+    tokio::fs::create_dir_all(&nested_dir).await.unwrap();
+    let nested_retained_file = nested_dir.join("kept-episode.mkv");
+    tokio::fs::write(&nested_retained_file, vec![0x22; 2_000])
+        .await
+        .unwrap();
+    eviction_mgr
+        .register_entry(PlayEntryRecord {
+            id: "evictable-parent-dir".to_owned(),
+            torrent_id: None,
+            file_path: nested_dir.clone(),
+            size_bytes: 4_000,
+            last_watched_at: 8,
+            kept: false,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
+    eviction_mgr
+        .register_entry(PlayEntryRecord {
+            id: "kept-child-file".to_owned(),
+            torrent_id: None,
+            file_path: nested_retained_file.clone(),
+            size_bytes: 2_000,
+            last_watched_at: 9,
+            kept: true,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
 
     let ext_out_str = outside_dir.path().to_string_lossy().into_owned();
     let ext_item = bt
@@ -473,6 +643,23 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
             .plan
             .evict_ids
             .contains(&"oldest-evictable".to_owned())
+    );
+    assert!(
+        keep_outcome
+            .plan
+            .evict_ids
+            .contains(&"dup-registered-active".to_owned())
+    );
+    assert!(!dup_reg_path.exists());
+    assert!(
+        keep_outcome
+            .plan
+            .evict_ids
+            .contains(&"evictable-parent-dir".to_owned())
+    );
+    assert!(
+        nested_retained_file.exists(),
+        "evicting a parent directory containing a retained child file must NEVER delete the retained file"
     );
     assert!(bt.get_handle(&ext_item.id).is_none());
     assert!(

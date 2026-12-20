@@ -464,6 +464,29 @@ async fn qbittorrent_submit_with_policy_overrides_client_default_on_all_sources(
     client
         .submit_with_policy(
             &DownloadRequest {
+                release_guid: "p-magnet".to_owned(),
+                title: "Magnet.Release".to_owned(),
+                magnet_uri: Some(
+                    "magnet:?xt=urn:btih:1111111111111111111111111111111111111111".to_owned(),
+                ),
+                torrent_url: None,
+                info_hash: None,
+                save_dir: None,
+                sequential: false,
+            },
+            job_policy,
+        )
+        .await
+        .unwrap();
+    {
+        let guard = mock.inner.lock().await;
+        assert_eq!(guard.last_ratio_limit.as_deref(), Some("1.5000"));
+        assert_eq!(guard.last_seeding_time_limit.as_deref(), Some("60"));
+    }
+
+    client
+        .submit_with_policy(
+            &DownloadRequest {
                 release_guid: "p-url".to_owned(),
                 title: "TorrentUrl.Release".to_owned(),
                 magnet_uri: None,

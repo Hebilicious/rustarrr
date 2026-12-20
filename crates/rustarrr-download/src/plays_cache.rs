@@ -33,18 +33,30 @@ pub struct EvictionOutcome {
 struct PlaysCacheState {
     entries: BTreeMap<String, PlayEntryRecord>,
     last_watched_id: Option<String>,
-    active_play_counts: BTreeMap<String, usize>,
+    active_session_counts: BTreeMap<String, usize>,
     active_torrent_counts: BTreeMap<String, usize>,
     paused_background_torrents: BTreeSet<String>,
 }
 
 impl PlaysCacheState {
     fn has_any_active_play(&self) -> bool {
-        !self.active_play_counts.is_empty() || self.entries.values().any(|e| e.actively_playing)
+        !self.active_session_counts.is_empty() || self.entries.values().any(|e| e.actively_playing)
     }
 
     fn is_entry_active(&self, id: &str, record: &PlayEntryRecord) -> bool {
-        record.actively_playing || self.active_play_counts.get(id).copied().unwrap_or(0) > 0
+        record.actively_playing || self.active_session_counts.get(id).copied().unwrap_or(0) > 0
+    }
+
+    fn protected_torrents(&self) -> BTreeSet<String> {
+        let mut set: BTreeSet<String> = self.active_torrent_counts.keys().cloned().collect();
+        for entry in self.entries.values() {
+            if entry.actively_playing
+                && let Some(tid) = &entry.torrent_id
+            {
+                set.insert(tid.clone());
+            }
+        }
+        set
     }
 }
 
@@ -58,37 +70,35 @@ struct PlaysCacheInner {
 }
 
 impl PlaysCacheInner {
-    fn release_active_play_locked(&self, play_id: &str, torrent_id: Option<&str>) -> Vec<String> {
+    fn release_guard_session_locked(&self, play_id: &str, torrent_id: &str) -> Vec<String> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-        let remaining_for_entry = if let Some(count) = guard.active_play_counts.get_mut(play_id) {
-            *count = count.saturating_sub(1);
-            let left = *count;
-            if left == 0 {
-                guard.active_play_counts.remove(play_id);
-            }
-            left
-        } else {
-            0
-        };
-
-        let entry_tid = guard.entries.get_mut(play_id).and_then(|entry| {
-            if remaining_for_entry == 0 {
-                entry.actively_playing = false;
-            }
-            entry.torrent_id.clone()
-        });
-
-        let effective_tid = torrent_id.map(str::to_owned).or(entry_tid);
-        if let Some(tid) = effective_tid
-            && let Some(count) = guard.active_torrent_counts.get_mut(&tid)
-        {
+        if let Some(count) = guard.active_session_counts.get_mut(play_id) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                guard.active_torrent_counts.remove(&tid);
+                guard.active_session_counts.remove(play_id);
             }
         }
 
+        if let Some(count) = guard.active_torrent_counts.get_mut(torrent_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                guard.active_torrent_counts.remove(torrent_id);
+            }
+        }
+
+        if !guard.has_any_active_play() {
+            guard.paused_background_torrents.iter().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn clear_registered_activity_locked(&self, play_id: &str) -> Vec<String> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.entries.get_mut(play_id) {
+            entry.actively_playing = false;
+        }
         if !guard.has_any_active_play() {
             guard.paused_background_torrents.iter().cloned().collect()
         } else {
@@ -114,9 +124,9 @@ impl PlaysCacheInner {
         }
     }
 
-    async fn end_playback_internal(&self, play_id: &str, torrent_id: Option<&str>) {
+    async fn finish_guard_session(&self, play_id: &str, torrent_id: &str) {
         let _op_guard = self.ops_lock.lock().await;
-        let to_resume = self.release_active_play_locked(play_id, torrent_id);
+        let to_resume = self.release_guard_session_locked(play_id, torrent_id);
         self.resume_background_torrents(to_resume).await;
     }
 }
@@ -139,9 +149,7 @@ impl ActivePlayGuard {
             let play_id = self.play_id.clone();
             let torrent_id = self.torrent_id.clone();
             let _ = tokio::spawn(async move {
-                inner
-                    .end_playback_internal(&play_id, Some(torrent_id.as_str()))
-                    .await;
+                inner.finish_guard_session(&play_id, &torrent_id).await;
             })
             .await;
         }
@@ -153,7 +161,7 @@ impl Drop for ActivePlayGuard {
         if !self.finished.swap(true, Ordering::SeqCst) {
             let to_resume = self
                 .inner
-                .release_active_play_locked(&self.play_id, Some(&self.torrent_id));
+                .release_guard_session_locked(&self.play_id, &self.torrent_id);
             if !to_resume.is_empty()
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
             {
@@ -205,6 +213,10 @@ impl PlayStreamSession {
         drop(self.stream);
         self.guard.finish().await;
     }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 fn validate_contained_path(plays_dir: &Path, candidate: &Path) -> DownloadResult<PathBuf> {
@@ -300,7 +312,7 @@ impl PlaysCacheManager {
                 state: StdMutex::new(PlaysCacheState {
                     entries: BTreeMap::new(),
                     last_watched_id: None,
-                    active_play_counts: BTreeMap::new(),
+                    active_session_counts: BTreeMap::new(),
                     active_torrent_counts: BTreeMap::new(),
                     paused_background_torrents: BTreeSet::new(),
                 }),
@@ -331,15 +343,6 @@ impl PlaysCacheManager {
         };
         if is_newer_watch {
             guard.last_watched_id = Some(record.id.clone());
-        }
-        if record.actively_playing {
-            *guard
-                .active_play_counts
-                .entry(record.id.clone())
-                .or_insert(0) += 1;
-            if let Some(tid) = &record.torrent_id {
-                *guard.active_torrent_counts.entry(tid.clone()).or_insert(0) += 1;
-            }
         }
         guard.entries.insert(record.id.clone(), record);
         Ok(())
@@ -380,7 +383,13 @@ impl PlaysCacheManager {
 
     pub async fn active_play_ids(&self) -> Vec<String> {
         let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_play_counts.keys().cloned().collect()
+        let mut ids: BTreeSet<String> = guard.active_session_counts.keys().cloned().collect();
+        for entry in guard.entries.values() {
+            if entry.actively_playing {
+                ids.insert(entry.id.clone());
+            }
+        }
+        ids.into_iter().collect()
     }
 
     pub async fn begin_playback(
@@ -402,16 +411,15 @@ impl PlaysCacheManager {
                     "play entry `{play_id}` has no associated BitTorrent handle"
                 ))
             })?;
-            entry.actively_playing = true;
             entry.last_watched_at = watched_at;
             guard.last_watched_id = Some(play_id.to_owned());
             *guard
-                .active_play_counts
+                .active_session_counts
                 .entry(play_id.to_owned())
                 .or_insert(0) += 1;
             *guard.active_torrent_counts.entry(tid.clone()).or_insert(0) += 1;
             guard.paused_background_torrents.remove(&tid);
-            let protected: BTreeSet<String> = guard.active_torrent_counts.keys().cloned().collect();
+            let protected = guard.protected_torrents();
             let active_guard = ActivePlayGuard {
                 inner: Arc::clone(&self.inner),
                 play_id: play_id.to_owned(),
@@ -474,7 +482,9 @@ impl PlaysCacheManager {
     }
 
     pub async fn end_playback(&self, play_id: &str) -> DownloadResult<()> {
-        self.inner.end_playback_internal(play_id, None).await;
+        let _op_guard = self.inner.ops_lock.lock().await;
+        let to_resume = self.inner.clear_registered_activity_locked(play_id);
+        self.inner.resume_background_torrents(to_resume).await;
         Ok(())
     }
 
@@ -495,8 +505,7 @@ impl PlaysCacheManager {
                     actively_playing: guard.is_entry_active(&record.id, record),
                 })
                 .collect();
-            let active_torrents: BTreeSet<String> =
-                guard.active_torrent_counts.keys().cloned().collect();
+            let active_torrents = guard.protected_torrents();
             (
                 PlaysCacheInput {
                     cap_bytes: self.inner.cap_bytes,
@@ -509,7 +518,7 @@ impl PlaysCacheManager {
 
         let plan = self.inner.policy.plan_evictions(&input)?;
         let evict_set: BTreeSet<&str> = plan.evict_ids.iter().map(String::as_str).collect();
-        let retained_paths: BTreeSet<PathBuf> = evict_candidates
+        let retained_paths: Vec<PathBuf> = evict_candidates
             .values()
             .filter(|entry| !evict_set.contains(entry.id.as_str()))
             .filter_map(|entry| {
@@ -538,9 +547,10 @@ impl PlaysCacheManager {
                 }
             }
 
-            if !retained_paths.contains(&safe_path)
-                && tokio::fs::try_exists(&safe_path).await.unwrap_or(false)
-            {
+            let overlaps_retained = retained_paths
+                .iter()
+                .any(|retained| paths_overlap(retained, &safe_path));
+            if !overlaps_retained && tokio::fs::try_exists(&safe_path).await.unwrap_or(false) {
                 let meta = tokio::fs::metadata(&safe_path)
                     .await
                     .map_err(|e| DownloadError::Io(format!("failed inspecting play path: {e}")))?;
