@@ -1,0 +1,595 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::{Json, Router};
+use chrono::{NaiveDate, TimeZone, Utc};
+use rustarrr_domain::{
+    CanonStatus, EpisodeMetadata, ExternalIds, MediaKind, ParsedRelease, ReleaseType, TitleMetadata,
+};
+use rustarrr_meta::{
+    AiredGuardRejection, AnimeEpisodeMap, CanonFillerMap, CourId, FribbClient, FribbEntry,
+    FribbEpisodeOffset, FribbSeasonRef, InMemoryMetadataCache, MetadataRouter,
+    MetadataRouterConfig, SkyHookConfig, SkyHookProvider, XemClient, XemCoordinate, XemMapping,
+    XemRow, evaluate_aired_guard,
+};
+use serde_json::json;
+use tokio::net::TcpListener;
+
+// Provenance: Verified against live Sonarr 4.0.20 /api/v3/episode & /api/v3/parse
+// and public SkyHook for Black Clover (TVDB 331753):
+//   - S00 specials (abs = None), S01E01..E170 (abs = 1..170, sceneAbs = 1..170),
+//   - S02E01..E24 (abs = 171..194, XEM sceneAbs resets to 1..24, S02E01 airs 2026-10-03).
+fn black_clover_fixture() -> (TitleMetadata, XemMapping, CanonFillerMap) {
+    let mut episodes = vec![
+        EpisodeMetadata {
+            season_number: 0,
+            episode_number: 1,
+            absolute_number: None,
+            name: Some("Jump Festa 2016 Special".to_owned()),
+            air_date: NaiveDate::from_ymd_opt(2016, 11, 27),
+            canon_status: CanonStatus::Unknown,
+        },
+        EpisodeMetadata {
+            season_number: 0,
+            episode_number: 2,
+            absolute_number: None,
+            name: Some("Jump Festa 2018 Special".to_owned()),
+            air_date: NaiveDate::from_ymd_opt(2018, 11, 25),
+            canon_status: CanonStatus::Unknown,
+        },
+    ];
+
+    let mut xem_rows = Vec::new();
+    let s1_start = NaiveDate::from_ymd_opt(2017, 10, 3).unwrap();
+    for ep in 1..=170u32 {
+        let air_date = s1_start + chrono::Days::new(u64::from(ep - 1) * 7);
+        episodes.push(EpisodeMetadata {
+            season_number: 1,
+            episode_number: ep,
+            absolute_number: Some(ep),
+            name: Some(format!("Episode {ep}")),
+            air_date: Some(air_date),
+            canon_status: CanonStatus::Unknown,
+        });
+        xem_rows.push(XemRow {
+            tvdb: Some(XemCoordinate {
+                season: 1,
+                episode: ep,
+                absolute: Some(ep),
+            }),
+            scene: Some(XemCoordinate {
+                season: 1,
+                episode: ep,
+                absolute: Some(ep),
+            }),
+            anidb: Some(XemCoordinate {
+                season: 1,
+                episode: ep,
+                absolute: Some(ep),
+            }),
+        });
+    }
+
+    let s2_start = NaiveDate::from_ymd_opt(2026, 10, 3).unwrap();
+    for ep in 1..=24u32 {
+        let abs = 170 + ep;
+        let air_date = s2_start + chrono::Days::new(u64::from(ep - 1) * 7);
+        episodes.push(EpisodeMetadata {
+            season_number: 2,
+            episode_number: ep,
+            absolute_number: Some(abs),
+            name: Some(format!("Season 2 Episode {ep}")),
+            air_date: Some(air_date),
+            canon_status: CanonStatus::Unknown,
+        });
+        xem_rows.push(XemRow {
+            tvdb: Some(XemCoordinate {
+                season: 2,
+                episode: ep,
+                absolute: Some(abs),
+            }),
+            scene: Some(XemCoordinate {
+                season: 2,
+                episode: ep,
+                absolute: Some(ep),
+            }),
+            anidb: None,
+        });
+    }
+
+    let title = TitleMetadata {
+        name: "Black Clover".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2017),
+        aliases: Vec::new(),
+        external_ids: ExternalIds {
+            tvdb: Some(331753),
+            tmdb: Some(73223),
+            imdb: Some("tt7441658".to_owned()),
+            anidb: Some(12665),
+            anilist: Some(97940),
+            mal: Some(34572),
+            jellyfin: None,
+        },
+        aired_episode_count: None,
+        episodes,
+    };
+
+    let xem = XemMapping {
+        origin: "tvdb".to_owned(),
+        origin_id: 331753,
+        rows: xem_rows,
+    };
+
+    let canon_filler = CanonFillerMap::new()
+        .with_absolute_range(1, 130, CanonStatus::Canon)
+        .with_absolute_range(131, 157, CanonStatus::Filler)
+        .with_absolute(158, CanonStatus::MixedCanonFiller)
+        .with_absolute_range(159, 194, CanonStatus::Canon);
+
+    (title, xem, canon_filler)
+}
+
+#[test]
+fn black_clover_mapping_and_aired_guard_match_live_sonarr_answers() {
+    let (mut title, xem, canon_filler) = black_clover_fixture();
+    canon_filler.apply_to_title(&mut title);
+    let map = AnimeEpisodeMap::build(&title.episodes, Some(&xem), &[], Some(&canon_filler));
+
+    let ep1 = map.absolute_to_seasonal(1).unwrap();
+    assert_eq!(
+        (ep1.tvdb_season, ep1.tvdb_episode, ep1.tvdb_absolute),
+        (1, 1, Some(1))
+    );
+    assert_eq!(ep1.canon_status, CanonStatus::Canon);
+
+    let ep170 = map.absolute_to_seasonal(170).unwrap();
+    assert_eq!(
+        (ep170.tvdb_season, ep170.tvdb_episode, ep170.tvdb_absolute),
+        (1, 170, Some(170))
+    );
+
+    let ep171 = map.absolute_to_seasonal(171).unwrap();
+    assert_eq!(
+        (
+            ep171.tvdb_season,
+            ep171.tvdb_episode,
+            ep171.tvdb_absolute,
+            ep171.scene_absolute
+        ),
+        (2, 1, Some(171), Some(1))
+    );
+    assert_eq!(map.seasonal_to_absolute(2, 1), Some(171));
+
+    let s2_scene_ep4 = map.scene_absolute_to_tvdb(Some(2), 4).unwrap();
+    assert_eq!(
+        (
+            s2_scene_ep4.tvdb_season,
+            s2_scene_ep4.tvdb_episode,
+            s2_scene_ep4.tvdb_absolute
+        ),
+        (2, 4, Some(174))
+    );
+
+    let filler_rel = ParsedRelease {
+        title: "Black Clover".to_owned(),
+        absolute_episodes: vec![135, 136],
+        release_type: ReleaseType::MultiEpisode,
+        ..ParsedRelease::default()
+    };
+    let resolved_filler = map.resolve_release(&filler_rel);
+    assert_eq!(resolved_filler.episodes.len(), 2);
+    assert!(resolved_filler.is_pure_filler());
+    assert!(!resolved_filler.has_canon());
+
+    let mixed_rel = ParsedRelease {
+        title: "Black Clover".to_owned(),
+        absolute_episodes: vec![157, 158],
+        release_type: ReleaseType::MultiEpisode,
+        ..ParsedRelease::default()
+    };
+    let resolved_mixed = map.resolve_release(&mixed_rel);
+    assert!(!resolved_mixed.is_pure_filler());
+    assert!(resolved_mixed.has_canon());
+
+    let pack = ParsedRelease {
+        title: "Black Clover".to_owned(),
+        seasons: vec![1, 2],
+        release_type: ReleaseType::SeasonPack,
+        ..ParsedRelease::default()
+    };
+    let resolved_pack = map.resolve_release(&pack);
+    assert!(resolved_pack.unmatched.is_empty());
+    assert_eq!(resolved_pack.episodes.len(), 194);
+
+    let before_s2 = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+
+    let rel_170 = ParsedRelease {
+        absolute_episodes: vec![170],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let d170 = evaluate_aired_guard(&rel_170, &title, Some(&map), before_s2);
+    assert!(d170.allowed);
+    assert_eq!(d170.aired_episode_count, Some(170));
+
+    let rel_171 = ParsedRelease {
+        absolute_episodes: vec![171],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let d171 = evaluate_aired_guard(&rel_171, &title, Some(&map), before_s2);
+    assert!(!d171.allowed);
+    assert_eq!(d171.aired_episode_count, Some(170));
+    assert!(matches!(
+        d171.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeNotYetAired {
+            season: 2,
+            episode: 1,
+            absolute_episode: Some(171),
+            aired_count: 170,
+            ..
+        }]
+    ));
+
+    let pack_before = evaluate_aired_guard(&pack, &title, Some(&map), before_s2);
+    assert!(!pack_before.allowed);
+    assert!(matches!(
+        pack_before.rejections.as_slice(),
+        [AiredGuardRejection::SeasonNotFound { season: 2, .. }]
+    ));
+
+    let mid_s2 = Utc.with_ymd_and_hms(2026, 10, 12, 0, 0, 0).unwrap();
+    let rel_s2_scene_ep2 = ParsedRelease {
+        season: Some(2),
+        absolute_episodes: vec![2],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    assert!(evaluate_aired_guard(&rel_s2_scene_ep2, &title, Some(&map), mid_s2).allowed);
+
+    let rel_s2_scene_ep3 = ParsedRelease {
+        season: Some(2),
+        absolute_episodes: vec![3],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let d_s2_ep3 = evaluate_aired_guard(&rel_s2_scene_ep3, &title, Some(&map), mid_s2);
+    assert!(!d_s2_ep3.allowed);
+    assert_eq!(d_s2_ep3.aired_episode_count, Some(172));
+
+    let rel_special_ok = ParsedRelease {
+        season: Some(0),
+        episodes: vec![1],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    assert!(evaluate_aired_guard(&rel_special_ok, &title, Some(&map), mid_s2).allowed);
+
+    let rel_special_bad = ParsedRelease {
+        season: Some(0),
+        episodes: vec![9],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let d_special_bad = evaluate_aired_guard(&rel_special_bad, &title, Some(&map), mid_s2);
+    assert!(!d_special_bad.allowed);
+    assert!(matches!(
+        d_special_bad.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeExceedsAiredCount {
+            season: Some(0),
+            requested_episode: 9,
+            aired_count: 2,
+            is_absolute: false,
+        }]
+    ));
+}
+
+// Provenance: Verified against public SkyHook (tvdb:267440) and Fribb anime-list-full.json:
+// Attack on Titan Season 3 (TVDB S03E01..E22 = abs 38..59) splits across two AniDB/AniList/MAL cours:
+//   - Part 1: AniDB 13546 / AniList 99147  / MAL 35760 (season 3, offset 0)  -> E01..E12
+//   - Part 2: AniDB 14444 / AniList 104578 / MAL 38524 (season 3, offset 12) -> E13..E22
+#[tokio::test]
+async fn attack_on_titan_split_cour_resolves_end_to_end_via_fribb_skyhook_and_xem() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = Router::new()
+        .route("/fribb/anime-list-full.json", get(aot_fribb))
+        .route("/skyhook/v1/tvdb/shows/en/267440", get(aot_skyhook))
+        .route("/xem/map/all", get(aot_xem));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let base = format!("http://{addr}");
+    let skyhook = Arc::new(
+        SkyHookProvider::new(SkyHookConfig::with_base_url(format!("{base}/skyhook"))).unwrap(),
+    );
+    let config = MetadataRouterConfig::empty()
+        .with_sources_for(MediaKind::Anime, vec![skyhook])
+        .with_fribb(
+            FribbClient::new(
+                format!("{base}/fribb/anime-list-full.json"),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        )
+        .with_xem(XemClient::new(format!("{base}/xem"), Duration::from_secs(5)).unwrap());
+
+    let router = MetadataRouter::new(config, Arc::new(InMemoryMetadataCache::new()));
+
+    let resolved = router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resolved.title.external_ids.tvdb, Some(267440));
+    assert_eq!(resolved.title.external_ids.tmdb, Some(1429));
+    assert_eq!(
+        resolved.title.external_ids.imdb.as_deref(),
+        Some("tt2560140")
+    );
+    assert_eq!(resolved.fribb_cours.len(), 2);
+
+    let part1_ep12 = resolved
+        .episode_map
+        .cour_to_tvdb(CourId::AniList { id: 99147 }, 12)
+        .unwrap();
+    assert_eq!(
+        (
+            part1_ep12.tvdb_season,
+            part1_ep12.tvdb_episode,
+            part1_ep12.tvdb_absolute
+        ),
+        (3, 12, Some(49))
+    );
+
+    let part2_ep1 = resolved
+        .episode_map
+        .cour_to_tvdb(CourId::AniList { id: 104578 }, 1)
+        .unwrap();
+    assert_eq!(
+        (
+            part2_ep1.tvdb_season,
+            part2_ep1.tvdb_episode,
+            part2_ep1.tvdb_absolute
+        ),
+        (3, 13, Some(50))
+    );
+
+    let part2_ep10 = resolved
+        .episode_map
+        .cour_to_tvdb(CourId::Mal { id: 38524 }, 10)
+        .unwrap();
+    assert_eq!(
+        (
+            part2_ep10.tvdb_season,
+            part2_ep10.tvdb_episode,
+            part2_ep10.tvdb_absolute
+        ),
+        (3, 22, Some(59))
+    );
+
+    let back = resolved.episode_map.tvdb_to_cour(3, 13).unwrap();
+    assert_eq!(back.anidb_id, Some(14444));
+    assert_eq!(back.anilist_id, Some(104578));
+    assert_eq!(back.mal_id, Some(38524));
+    assert_eq!(back.cour_episode, 1);
+
+    let between_cours = Utc.with_ymd_and_hms(2019, 1, 15, 0, 0, 0).unwrap();
+    let rel_p1_end = ParsedRelease {
+        absolute_episodes: vec![49],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let rel_p2_start = ParsedRelease {
+        absolute_episodes: vec![50],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    assert!(
+        evaluate_aired_guard(
+            &rel_p1_end,
+            &resolved.title,
+            Some(&resolved.episode_map),
+            between_cours
+        )
+        .allowed
+    );
+    assert!(
+        !evaluate_aired_guard(
+            &rel_p2_start,
+            &resolved.title,
+            Some(&resolved.episode_map),
+            between_cours
+        )
+        .allowed
+    );
+}
+
+async fn aot_fribb() -> impl IntoResponse {
+    let entries = vec![
+        FribbEntry {
+            media_type: Some("TV".to_owned()),
+            tvdb_id: Some(267440),
+            themoviedb_id: Some(1429),
+            imdb_id: vec!["tt2560140".to_owned()],
+            anidb_id: Some(13546),
+            anilist_id: Some(99147),
+            mal_id: Some(35760),
+            season: Some(FribbSeasonRef {
+                tvdb: Some(3),
+                tmdb: Some(3),
+            }),
+            episode_offset: None,
+        },
+        FribbEntry {
+            media_type: Some("TV".to_owned()),
+            tvdb_id: Some(267440),
+            themoviedb_id: Some(1429),
+            imdb_id: vec!["tt2560140".to_owned()],
+            anidb_id: Some(14444),
+            anilist_id: Some(104578),
+            mal_id: Some(38524),
+            season: Some(FribbSeasonRef {
+                tvdb: Some(3),
+                tmdb: Some(3),
+            }),
+            episode_offset: Some(FribbEpisodeOffset {
+                tvdb: Some(12),
+                tmdb: Some(12),
+            }),
+        },
+    ];
+    (StatusCode::OK, Json(entries))
+}
+
+async fn aot_skyhook() -> impl IntoResponse {
+    let mut episodes = Vec::new();
+    let p1_start = NaiveDate::from_ymd_opt(2018, 7, 23).unwrap();
+    for e in 1..=12u32 {
+        let air = p1_start + chrono::Days::new(u64::from(e - 1) * 7);
+        episodes.push(json!({
+            "seasonNumber": 3,
+            "episodeNumber": e,
+            "absoluteEpisodeNumber": 37 + e,
+            "title": format!("S3P1 E{e}"),
+            "airDate": air.format("%Y-%m-%d").to_string()
+        }));
+    }
+    let p2_start = NaiveDate::from_ymd_opt(2019, 4, 29).unwrap();
+    for e in 13..=22u32 {
+        let air = p2_start + chrono::Days::new(u64::from(e - 13) * 7);
+        episodes.push(json!({
+            "seasonNumber": 3,
+            "episodeNumber": e,
+            "absoluteEpisodeNumber": 37 + e,
+            "title": format!("S3P2 E{}", e - 12),
+            "airDate": air.format("%Y-%m-%d").to_string()
+        }));
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "title": "Attack on Titan",
+            "tvdbId": 267440,
+            "tmdbId": 1429,
+            "imdbId": "tt2560140",
+            "firstAired": "2013-04-07",
+            "episodes": episodes
+        })),
+    )
+}
+
+async fn aot_xem() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({"result": "success", "data": []})),
+    )
+}
+
+// Provenance: Verified against live Sonarr 4.0.20 /api/v3/episode & /api/v3/parse
+// for Dragon Ball Super: Beerus (TVDB 473154): S01E01 airs 2026-10-11, S01E17..E19 air Feb 2027.
+#[test]
+fn aired_guard_handles_future_dates_missing_dates_and_multi_episode_ranges() {
+    let start = NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+    let mut episodes = Vec::new();
+    for e in 1..=19u32 {
+        let air_date = if e == 19 {
+            None
+        } else {
+            Some(start + chrono::Days::new(u64::from(e - 1) * 7))
+        };
+        episodes.push(EpisodeMetadata {
+            season_number: 1,
+            episode_number: e,
+            absolute_number: Some(e),
+            name: Some(format!("Episode {e}")),
+            air_date,
+            canon_status: CanonStatus::Canon,
+        });
+    }
+
+    let title = TitleMetadata {
+        name: "Dragon Ball Super: Beerus".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds {
+            tvdb: Some(473154),
+            ..ExternalIds::default()
+        },
+        aired_episode_count: None,
+        episodes,
+    };
+
+    let now = Utc.with_ymd_and_hms(2027, 1, 31, 20, 0, 0).unwrap();
+
+    let multi_ok = ParsedRelease {
+        absolute_episodes: vec![16, 17],
+        release_type: ReleaseType::MultiEpisode,
+        ..ParsedRelease::default()
+    };
+    assert!(evaluate_aired_guard(&multi_ok, &title, None, now).allowed);
+
+    let multi_straddles_future = ParsedRelease {
+        absolute_episodes: vec![17, 18],
+        release_type: ReleaseType::MultiEpisode,
+        ..ParsedRelease::default()
+    };
+    let d_future = evaluate_aired_guard(&multi_straddles_future, &title, None, now);
+    assert!(!d_future.allowed);
+    assert!(matches!(
+        d_future.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeNotYetAired {
+            season: 1,
+            episode: 18,
+            aired_count: 17,
+            ..
+        }]
+    ));
+
+    let missing_date = ParsedRelease {
+        absolute_episodes: vec![19],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let d_missing = evaluate_aired_guard(&missing_date, &title, None, now);
+    assert!(!d_missing.allowed);
+    assert!(matches!(
+        d_missing.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeMissingAirDate {
+            season: 1,
+            episode: 19,
+            aired_count: 17,
+            ..
+        }]
+    ));
+
+    let way_past = ParsedRelease {
+        absolute_episodes: vec![25],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let d_past = evaluate_aired_guard(&way_past, &title, None, now);
+    assert!(!d_past.allowed);
+    assert!(matches!(
+        d_past.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeExceedsAiredCount {
+            requested_episode: 25,
+            aired_count: 17,
+            is_absolute: true,
+            ..
+        }]
+    ));
+}

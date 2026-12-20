@@ -271,3 +271,12 @@ pub struct TitleSearchHit {
     pub title: Title,
     pub score: f64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataCacheEntry {
+    pub namespace: String,
+    pub cache_key: String,
+    pub payload: String,
+    pub cached_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
