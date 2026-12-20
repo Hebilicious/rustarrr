@@ -11,8 +11,8 @@ use rustarrr_domain::{
     SubtitleFile, SubtitleStreamInfo, Title,
 };
 use rustarrr_store::{
-    DeleteScope, DownloadStateUpdate, IndexerRecord, MediaTarget, ProfileRecord, RulePackRecord,
-    Store, StoreConfig, StoreCredentials, StoreResult,
+    DeleteScope, DownloadStateUpdate, IndexerRecord, MediaTarget, ProfileRecord,
+    ReleaseEvaluationInput, RulePackRecord, Store, StoreConfig, StoreCredentials, StoreResult,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -1059,6 +1059,7 @@ async fn simulate_day(
     let req_subs = vec!["en".to_owned(), "th".to_owned()];
     let mut grab_targets: Vec<(String, MediaTarget, bool, usize)> =
         Vec::with_capacity(scale.grabs_per_day());
+    let mut eval_batch: Vec<ReleaseEvaluationInput> = Vec::with_capacity(scale.evals_per_day);
 
     for slot in 0..scale.evals_per_day {
         let is_grab_candidate = slot < scale.grabs_per_day();
@@ -1092,15 +1093,20 @@ async fn simulate_day(
         let accepted = is_grab_candidate || slot % 3 != 0;
         let (release, parsed, decision) =
             build_release_and_decision(day, slot, is_movie_target, accepted);
-        store
-            .record_release_evaluation(&rel_id, &release, Some(&parsed), &target, &decision)
-            .await?;
-        summary.release_evaluations += 1;
 
         if is_grab_candidate {
-            grab_targets.push((rel_id, target, is_movie_target, slot));
+            grab_targets.push((rel_id.clone(), target.clone(), is_movie_target, slot));
         }
+        eval_batch.push(ReleaseEvaluationInput {
+            release_id: rel_id,
+            release,
+            parsed: Some(parsed),
+            target,
+            decision,
+        });
     }
+    store.record_release_evaluations_batch(&eval_batch).await?;
+    summary.release_evaluations += eval_batch.len();
 
     for i in 0..scale.indexer_updates_per_day {
         let idx_name = if i.is_multiple_of(2) {

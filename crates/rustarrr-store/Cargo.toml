@@ -8,13 +8,17 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+protocol-ws = ["surrealdb/protocol-ws", "surrealdb/rustls"]
+
 [dependencies]
 chrono.workspace = true
 futures = "0.3.34"
 rustarrr-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-surrealdb = { version = "4.1.2", default-features = false, features = ["kv-surrealkv", "kv-mem", "protocol-ws", "rustls"] }
+surrealdb = { version = "4.1.2", default-features = false, features = ["kv-surrealkv", "kv-mem", "fulltext", "search"] }
 thiserror.workspace = true
 tokio = { version = "1.54.2", features = ["sync"] }
 
