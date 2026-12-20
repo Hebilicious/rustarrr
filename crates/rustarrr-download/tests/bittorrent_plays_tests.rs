@@ -505,9 +505,11 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     );
 
     let nested_dir = cache_dir.path().join("season-folder");
-    tokio::fs::create_dir_all(&nested_dir).await.unwrap();
+    let pending_disc_dir = nested_dir.join("pending-disc");
+    tokio::fs::create_dir_all(&pending_disc_dir).await.unwrap();
     let nested_retained_file = nested_dir.join("kept-episode.mkv");
     let nested_evictable_sibling = nested_dir.join("evictable-sibling.mkv");
+    let pending_retained_file = pending_disc_dir.join("pending-episode.mkv");
     tokio::fs::write(&nested_retained_file, vec![0x22; 2_000])
         .await
         .unwrap();
@@ -532,6 +534,18 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
             torrent_id: None,
             file_path: nested_retained_file.clone(),
             size_bytes: 2_000,
+            last_watched_at: 9,
+            kept: true,
+            actively_playing: false,
+        })
+        .await
+        .unwrap();
+    eviction_mgr
+        .register_entry(PlayEntryRecord {
+            id: "kept-pending-child-file".to_owned(),
+            torrent_id: None,
+            file_path: pending_retained_file,
+            size_bytes: 1_000,
             last_watched_at: 9,
             kept: true,
             actively_playing: false,
@@ -712,6 +726,10 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     assert!(
         nested_retained_file.exists(),
         "evicting a parent directory containing a retained child file must NEVER delete the retained file"
+    );
+    assert!(
+        pending_disc_dir.exists(),
+        "evicting a parent directory must preserve an empty ancestor directory of a pending retained file"
     );
     assert!(
         !nested_evictable_sibling.exists(),
