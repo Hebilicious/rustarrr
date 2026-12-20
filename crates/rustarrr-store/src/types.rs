@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use rustarrr_domain::{DownloadState, MediaKind, RuleScore, Title};
+use rustarrr_domain::{DownloadItem, DownloadProtocol, DownloadState, MediaKind, RuleScore, Title};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
@@ -264,6 +264,17 @@ pub struct DownloadStateUpdate {
     pub error: Option<String>,
     pub event_type: String,
     pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadCheckpoint {
+    pub item: DownloadItem,
+    pub imported: bool,
+    pub external_id: Option<String>,
+    pub orchestrator_state: Option<String>,
+    pub failure_cause: Option<JsonValue>,
+    pub request: Option<JsonValue>,
+    pub rerouted_from: Option<DownloadProtocol>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
