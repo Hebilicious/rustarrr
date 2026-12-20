@@ -33,6 +33,9 @@ async fn main() {
         eprintln!("rustarrr catalog failed validation: {problems:?}");
         std::process::exit(5);
     });
-    let context = Arc::new(AppContext::from_env());
+    let context = Arc::new(AppContext::from_env_async().await.unwrap_or_else(|err| {
+        eprintln!("failed to initialize rustarrr store: {err}");
+        std::process::exit(3);
+    }));
     cli_main(app, context, cli_options()).await;
 }

@@ -1,13 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use acid_cat_core::{CallFailure, Kind};
+use acid_cat_core::{CallFailure, Kind, RunResult, fail};
 use chrono::{SecondsFormat, Utc};
+use rustarrr_store::{Store, StoreConfig, StoreCredentials, StoreError};
 
 use tokio::sync::watch;
 
 use crate::bus::{DomainEvent, EventBus, InMemoryEventBus};
 use crate::download_machine::{DownloadEvent, DownloadTransitionError, transition_download};
+use crate::importer::{
+    AppEndpointConfig, CategoryCount, ImportConfig, ImportError, ImportReport, run_dry_run_import,
+    run_import, same_origin,
+};
 use crate::schema::{
     CachedStream, CanonStatus, DownloadCancelFailure, DownloadCancelInput, DownloadCancelOutput,
     DownloadCompletedPayload, DownloadFailedPayload, DownloadGrabFailure, DownloadGrabInput,
@@ -15,23 +20,27 @@ use crate::schema::{
     DownloadMagnetFailure, DownloadMagnetInput, DownloadMagnetOutput, DownloadProgressedPayload,
     DownloadProtocol, DownloadReleasesFailure, DownloadReleasesInput, DownloadReleasesOutput,
     DownloadState, EpisodeSummary, EvaluatedRelease, ExternalIds, FileReadinessStatus,
-    HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, IndexerAddFailure, IndexerAddInput,
-    IndexerAddOutput, IndexerListInput, IndexerListOutput, IndexerSearchFailure,
-    IndexerSearchInput, IndexerSearchOutput, IndexerSummary, IndexerTestFailure, IndexerTestInput,
-    IndexerTestOutput, LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure,
-    LibraryImportInput, LibraryImportOutput, LibraryImportedPayload, LibraryItemSummary,
-    LibraryListInput, LibraryListOutput, LibraryReadyPayload, LibraryRemoveFailure,
-    LibraryRemoveInput, LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput,
-    LibraryStatusOutput, MediaFileSummary, MediaKind, PolicyDecisionSummary, PolicyKind,
-    PolicyListOutput, PolicyPack, PolicySetFailure, PolicySetInput, PolicySetOutput,
-    ProfileListOutput, ProfileSetFailure, ProfileSetInput, ProfileSetOutput, QualityProfile,
-    RawIndexerResult, ReleaseGrabbedPayload, RuleScore, SeasonSummary, StreamFindFailure,
-    StreamFindInput, StreamFindOutput, SubtitleCandidateSummary, SubtitleCheckFailure,
-    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
-    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput, SubtitleSummary,
-    SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode, SubtitleSyncOutput, TitleFindInput,
-    TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
+    HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, ImportCategoryCount,
+    ImportCompiledPackSummary, IndexerAddFailure, IndexerAddInput, IndexerAddOutput,
+    IndexerListInput, IndexerListOutput, IndexerSearchFailure, IndexerSearchInput,
+    IndexerSearchOutput, IndexerSummary, IndexerTestFailure, IndexerTestInput, IndexerTestOutput,
+    LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure, LibraryImportInput,
+    LibraryImportOutput, LibraryImportedPayload, LibraryItemSummary, LibraryListInput,
+    LibraryListOutput, LibraryReadyPayload, LibraryRemoveFailure, LibraryRemoveInput,
+    LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput,
+    MediaFileSummary, MediaKind, MigrateImportFailure, MigrateImportInput, MigrateImportOutput,
+    PolicyDecisionSummary, PolicyKind, PolicyListOutput, PolicyPack, PolicySetFailure,
+    PolicySetInput, PolicySetOutput, ProfileListOutput, ProfileSetFailure, ProfileSetInput,
+    ProfileSetOutput, QualityProfile, RawIndexerResult, ReleaseGrabbedPayload, RuleScore,
+    SeasonSummary, ShadowDiffFailure, ShadowDiffInput, ShadowDiffOutput, ShadowDivergenceSummary,
+    ShadowRunSummary, StreamFindFailure, StreamFindInput, StreamFindOutput,
+    SubtitleCandidateSummary, SubtitleCheckFailure, SubtitleCheckInput, SubtitleCheckOutput,
+    SubtitleFindFailure, SubtitleFindInput, SubtitleFindOutput, SubtitleGetFailure,
+    SubtitleGetInput, SubtitleGetOutput, SubtitleSummary, SubtitleSyncFailure, SubtitleSyncInput,
+    SubtitleSyncMode, SubtitleSyncOutput, TitleFindInput, TitleFindOutput, TitleGetFailure,
+    TitleGetInput, TitleGetOutput, TitleMatch,
 };
+use crate::shadow::build_shadow_diff_report;
 
 pub const SCOPE_MEDIA_READ: &str = "media.read";
 pub const SCOPE_MEDIA_WRITE: &str = "media.write";
@@ -313,6 +322,9 @@ pub struct AppContext {
     auth: AuthContext,
     tokens: Arc<RwLock<TokenRegistry>>,
     serving_url: Arc<watch::Sender<Option<String>>>,
+    store: Option<Arc<Store>>,
+    store_is_durable: bool,
+    import_sources: Option<Arc<ImportConfig>>,
 }
 
 impl Default for AppContext {
@@ -327,13 +339,26 @@ impl AppContext {
     }
 
     pub fn from_env() -> Self {
-        let ctx = Self::new();
+        let mut ctx = Self::new();
         if let Ok(token) = std::env::var("RUSTARRR_API_TOKEN")
             && !token.trim().is_empty()
         {
             ctx.register_token(token, AuthContext::local_operator());
         }
+        if let Some(import_cfg) = load_import_sources_from_env() {
+            ctx = ctx.with_import_sources(import_cfg);
+        }
         ctx
+    }
+
+    pub async fn from_env_async() -> Result<Self, StoreError> {
+        let ctx = Self::from_env();
+        let (store, is_durable) = open_store_from_env().await?;
+        if is_durable {
+            Ok(ctx.with_store(Arc::new(store)))
+        } else {
+            Ok(ctx.with_ephemeral_store(Arc::new(store)))
+        }
     }
 
     pub fn with_bus(bus: Arc<dyn EventBus>) -> Self {
@@ -344,6 +369,48 @@ impl AppContext {
             auth: AuthContext::local_operator(),
             tokens: Arc::new(RwLock::new(TokenRegistry::new())),
             serving_url: Arc::new(serving_url),
+            store: None,
+            store_is_durable: false,
+            import_sources: None,
+        }
+    }
+
+    pub fn with_store(&self, store: Arc<Store>) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: Some(store),
+            store_is_durable: true,
+            import_sources: self.import_sources.clone(),
+        }
+    }
+
+    pub fn with_ephemeral_store(&self, store: Arc<Store>) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: Some(store),
+            store_is_durable: false,
+            import_sources: self.import_sources.clone(),
+        }
+    }
+
+    pub fn with_import_sources(&self, config: ImportConfig) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: self.store.clone(),
+            store_is_durable: self.store_is_durable,
+            import_sources: Some(Arc::new(config)),
         }
     }
 
@@ -354,6 +421,9 @@ impl AppContext {
             auth,
             tokens: self.tokens.clone(),
             serving_url: self.serving_url.clone(),
+            store: self.store.clone(),
+            store_is_durable: self.store_is_durable,
+            import_sources: self.import_sources.clone(),
         }
     }
 
@@ -1398,6 +1468,311 @@ impl AppContext {
             .get(download_id)
             .map(|dl| dl.state)
     }
+
+    pub async fn migrate_import(
+        &self,
+        input: MigrateImportInput,
+    ) -> RunResult<MigrateImportOutput, MigrateImportFailure> {
+        let base = self.import_sources.as_deref();
+        let mut cfg = base.cloned().unwrap_or_default();
+
+        cfg.radarr = resolve_trusted_endpoint("radarr", input.radarr_url, cfg.radarr.as_ref())?;
+        cfg.sonarr = resolve_trusted_endpoint("sonarr", input.sonarr_url, cfg.sonarr.as_ref())?;
+        cfg.prowlarr =
+            resolve_trusted_endpoint("prowlarr", input.prowlarr_url, cfg.prowlarr.as_ref())?;
+        cfg.bazarr = resolve_trusted_endpoint("bazarr", input.bazarr_url, cfg.bazarr.as_ref())?;
+
+        cfg.dry_run = input.dry_run.unwrap_or(true);
+        if let Some(page_size) = input.page_size {
+            cfg.page_size = page_size;
+        }
+
+        let report = if cfg.dry_run {
+            run_dry_run_import(&cfg).await
+        } else if !self.store_is_durable {
+            return Err(CallFailure::new(
+                Kind::InvalidInput,
+                "non-dry-run import requires durable storage (set RUSTARRR_DB_PATH or RUSTARRR_DB_URL)",
+            )
+            .into());
+        } else if let Some(store) = &self.store {
+            run_import(store, &cfg).await
+        } else {
+            return fail(MigrateImportFailure::StoreUnavailable {
+                message: "No durable store is attached to AppContext for non-dry-run import."
+                    .to_owned(),
+            });
+        };
+
+        match report {
+            Ok(report) => Ok(import_report_to_output(report)),
+            Err(err) => fail(match err {
+                ImportError::InvalidEndpoint { app, message }
+                | ImportError::Http { app, message, .. }
+                | ImportError::HttpStatus { app, message, .. }
+                | ImportError::Decode { app, message, .. } => {
+                    MigrateImportFailure::SourceUnavailable {
+                        app: app.to_owned(),
+                        message,
+                    }
+                }
+                ImportError::PaginationLimitExceeded {
+                    app,
+                    url,
+                    max_pages,
+                } => MigrateImportFailure::SourceUnavailable {
+                    app: app.to_owned(),
+                    message: format!("pagination at {url} exceeded ceiling of {max_pages} pages"),
+                },
+                ImportError::PolicyCompile { app, message } => {
+                    MigrateImportFailure::PolicyCompileFailed {
+                        app: app.to_owned(),
+                        message,
+                    }
+                }
+                ImportError::Store(err) => MigrateImportFailure::StoreUnavailable {
+                    message: err.to_string(),
+                },
+            }),
+        }
+    }
+
+    pub async fn shadow_diff(
+        &self,
+        input: ShadowDiffInput,
+    ) -> Result<ShadowDiffOutput, ShadowDiffFailure> {
+        let Some(store) = &self.store else {
+            if let Some(run_id) = input.run_id {
+                return Err(ShadowDiffFailure::RunNotFound { run_id });
+            }
+            return Ok(ShadowDiffOutput {
+                total_runs: 0,
+                total_evaluated: 0,
+                total_matches: 0,
+                total_divergences: 0,
+                total_feed_evaluated: 0,
+                total_history_replay_evaluated: 0,
+                total_feed_indexers_ok: 0,
+                total_feed_indexers_failed: 0,
+                feed_errors: Vec::new(),
+                by_kind: BTreeMap::new(),
+                runs: Vec::new(),
+                divergences: Vec::new(),
+            });
+        };
+
+        let report = build_shadow_diff_report(
+            store,
+            input.run_id.as_deref(),
+            input.app.as_deref(),
+            input.limit.map(|n| n as usize),
+        )
+        .await
+        .map_err(|err| ShadowDiffFailure::StoreUnavailable {
+            message: err.to_string(),
+        })?;
+
+        if let Some(run_id) = input.run_id
+            && report.runs.is_empty()
+        {
+            return Err(ShadowDiffFailure::RunNotFound { run_id });
+        }
+
+        Ok(ShadowDiffOutput {
+            total_runs: report.total_runs,
+            total_evaluated: report.total_evaluated,
+            total_matches: report.total_matches,
+            total_divergences: report.total_divergences,
+            total_feed_evaluated: report.total_feed_evaluated,
+            total_history_replay_evaluated: report.total_history_replay_evaluated,
+            total_feed_indexers_ok: report.total_feed_indexers_ok,
+            total_feed_indexers_failed: report.total_feed_indexers_failed,
+            feed_errors: report.feed_errors,
+            by_kind: report.by_kind,
+            runs: report
+                .runs
+                .into_iter()
+                .map(|run| ShadowRunSummary {
+                    run_id: run.id,
+                    app: run.app,
+                    started_at: run.started_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    completed_at: run
+                        .completed_at
+                        .to_rfc3339_opts(SecondsFormat::Millis, true),
+                    candidates_evaluated: run.candidates_evaluated,
+                    matches: run.matches,
+                    divergences: run.divergences,
+                    feed_indexers_ok: run.feed_indexers_ok,
+                    feed_indexers_failed: run.feed_indexers_failed,
+                    feed_errors: run.feed_errors,
+                    feed_candidates_evaluated: run.feed_candidates_evaluated,
+                    history_replay_candidates_evaluated: run.history_replay_candidates_evaluated,
+                })
+                .collect(),
+            divergences: report
+                .divergences
+                .into_iter()
+                .map(|div| ShadowDivergenceSummary {
+                    divergence_id: div.id,
+                    run_id: div.run_id,
+                    app: div.app,
+                    target_kind: div.target_kind,
+                    target_id: div.target_id,
+                    release_title: div.release_title,
+                    rustarrr_decision: div.rustarrr_decision,
+                    legacy_action: div.legacy_action,
+                    divergence_kind: div.divergence_kind,
+                    score: div.score,
+                    matched_rules: div
+                        .matched_rules
+                        .into_iter()
+                        .map(|r| RuleScore {
+                            rule_name: r.rule_name,
+                            score: r.score,
+                        })
+                        .collect(),
+                    rejections: div.rejections,
+                    recorded_at: div.recorded_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                })
+                .collect(),
+        })
+    }
+}
+
+fn resolve_trusted_endpoint(
+    app: &str,
+    override_url: Option<String>,
+    trusted: Option<&AppEndpointConfig>,
+) -> Result<Option<AppEndpointConfig>, CallFailure> {
+    let Some(override_url) = override_url else {
+        return Ok(trusted.cloned());
+    };
+    let Some(trusted) = trusted else {
+        return Err(CallFailure::new(
+            Kind::InvalidInput,
+            format!(
+                "No trusted endpoint is configured for '{app}'; refusing to bind credentials to caller-supplied URL."
+            ),
+        ));
+    };
+    if !same_origin(&override_url, &trusted.base_url) {
+        return Err(CallFailure::new(
+            Kind::InvalidInput,
+            format!("Override URL origin does not match trusted configured endpoint for '{app}'."),
+        ));
+    }
+    Ok(Some(AppEndpointConfig::new(
+        override_url,
+        trusted.api_key.expose(),
+    )))
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn load_endpoint_from_env(url_var: &str, key_var: &str) -> Option<AppEndpointConfig> {
+    let url = env_non_empty(url_var)?;
+    let key = env_non_empty(key_var)?;
+    Some(AppEndpointConfig::new(url, key))
+}
+
+fn load_import_sources_from_env() -> Option<ImportConfig> {
+    let radarr = load_endpoint_from_env("RADARR_URL", "RADARR_API_KEY");
+    let sonarr = load_endpoint_from_env("SONARR_URL", "SONARR_API_KEY");
+    let prowlarr = load_endpoint_from_env("PROWLARR_URL", "PROWLARR_API_KEY");
+    let bazarr = load_endpoint_from_env("BAZARR_URL", "BAZARR_API_KEY");
+    if radarr.is_none() && sonarr.is_none() && prowlarr.is_none() && bazarr.is_none() {
+        return None;
+    }
+    Some(ImportConfig {
+        radarr,
+        sonarr,
+        prowlarr,
+        bazarr,
+        ..ImportConfig::default()
+    })
+}
+
+fn validate_websocket_db_url(raw: &str) -> Result<String, StoreError> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|err| StoreError::InvalidInput(format!("invalid RUSTARRR_DB_URL: {err}")))?;
+    match parsed.scheme() {
+        "ws" | "wss" if parsed.host_str().is_some() => Ok(trimmed.to_owned()),
+        other => Err(StoreError::InvalidInput(format!(
+            "RUSTARRR_DB_URL must use ws:// or wss:// scheme with a host (got '{other}')"
+        ))),
+    }
+}
+
+async fn open_store_from_env() -> Result<(Store, bool), StoreError> {
+    if let Some(ws_url) = env_non_empty("RUSTARRR_DB_URL") {
+        let validated = validate_websocket_db_url(&ws_url)?;
+        let mut cfg = StoreConfig::websocket(validated);
+        if let Some(ns) = env_non_empty("RUSTARRR_DB_NAMESPACE") {
+            cfg.namespace = ns;
+        }
+        if let Some(db) = env_non_empty("RUSTARRR_DB_NAME") {
+            cfg.database = db;
+        }
+        if let Some(token) = env_non_empty("RUSTARRR_DB_TOKEN") {
+            cfg = cfg.with_credentials(StoreCredentials::Token(token));
+        } else if let (Some(username), Some(password)) = (
+            env_non_empty("RUSTARRR_DB_USER"),
+            env_non_empty("RUSTARRR_DB_PASS"),
+        ) {
+            cfg = cfg.with_credentials(StoreCredentials::Root { username, password });
+        }
+        return Ok((Store::open(&cfg).await?, true));
+    }
+    if let Some(db_path) = env_non_empty("RUSTARRR_DB_PATH") {
+        return Ok((Store::connect_surrealkv(db_path).await?, true));
+    }
+    Ok((Store::connect_memory().await?, false))
+}
+
+fn convert_cat(count: CategoryCount) -> ImportCategoryCount {
+    ImportCategoryCount {
+        source: count.source,
+        persisted: count.persisted,
+        matched: count.matched,
+    }
+}
+
+fn import_report_to_output(report: ImportReport) -> MigrateImportOutput {
+    MigrateImportOutput {
+        dry_run: report.dry_run,
+        zero_loss: report.zero_loss,
+        movies: convert_cat(report.movies),
+        series: convert_cat(report.series),
+        seasons: convert_cat(report.seasons),
+        episodes: convert_cat(report.episodes),
+        media_files: convert_cat(report.media_files),
+        subtitles: convert_cat(report.subtitles),
+        indexers: convert_cat(report.indexers),
+        profiles: convert_cat(report.profiles),
+        custom_formats: convert_cat(report.custom_formats),
+        rule_packs: convert_cat(report.rule_packs),
+        history_entries: convert_cat(report.history_entries),
+        blocklist_entries: convert_cat(report.blocklist_entries),
+        compiled_packs: report
+            .compiled_packs
+            .into_iter()
+            .map(|p| ImportCompiledPackSummary {
+                app: p.app,
+                pack_id: p.pack_id,
+                custom_format_count: p.custom_format_count,
+                compiled_ok: p.compiled_ok,
+                error: p.error,
+            })
+            .collect(),
+        discrepancies: report.discrepancies,
+        warnings: report.warnings,
+    }
 }
 
 fn compute_file_readiness(
@@ -1449,5 +1824,20 @@ fn slugify(input: &str) -> String {
         "query".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_websocket_db_url;
+
+    #[test]
+    fn db_url_validation_rejects_mem_and_non_ws_schemes() {
+        assert!(validate_websocket_db_url("mem://").is_err());
+        assert!(validate_websocket_db_url("surrealkv:///tmp/db").is_err());
+        assert!(validate_websocket_db_url("http://127.0.0.1:8000").is_err());
+        assert!(validate_websocket_db_url("ws://").is_err());
+        assert!(validate_websocket_db_url("ws://127.0.0.1:8000").is_ok());
+        assert!(validate_websocket_db_url("wss://db.example.invalid:8443").is_ok());
     }
 }
