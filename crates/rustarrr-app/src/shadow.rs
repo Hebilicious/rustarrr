@@ -19,6 +19,7 @@ use rustarrr_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
@@ -89,6 +90,7 @@ pub enum DivergenceKind {
     LegacyGrabbedRustarrrRejected,
     RustarrrAcceptedLegacyNotGrabbed,
     ScoreMismatch,
+    AmbiguousLegacyMatch,
 }
 
 impl DivergenceKind {
@@ -99,6 +101,7 @@ impl DivergenceKind {
             Self::LegacyGrabbedRustarrrRejected => "legacy_grabbed_rustarrr_rejected",
             Self::RustarrrAcceptedLegacyNotGrabbed => "rustarrr_accepted_legacy_not_grabbed",
             Self::ScoreMismatch => "score_mismatch",
+            Self::AmbiguousLegacyMatch => "ambiguous_legacy_match",
         }
     }
 }
@@ -207,6 +210,7 @@ struct EvaluationCandidate {
     source: CandidateSource,
     release: IndexerRelease,
     legacy: Option<LegacyDecision>,
+    ambiguous_match: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -311,14 +315,6 @@ pub async fn run_shadow_cycle(
     let radarr_engine = build_scoring_engine(AppDialect::Radarr, &rule_packs)?;
     let sonarr_engine = build_scoring_engine(AppDialect::Sonarr, &rule_packs)?;
 
-    let mut legacy_indices_by_title: HashMap<String, Vec<usize>> = HashMap::new();
-    for (idx, dec) in legacy_decisions.iter().enumerate() {
-        legacy_indices_by_title
-            .entry(normalize_release_key(&dec.release_title))
-            .or_default()
-            .push(idx);
-    }
-
     let mut unique_feed_releases = Vec::new();
     let mut seen_feed_keys = HashSet::new();
     for release in feed_releases {
@@ -333,35 +329,61 @@ pub async fn run_shadow_cycle(
         }
     }
 
+    let mut feed_indices_by_title: HashMap<String, Vec<usize>> = HashMap::new();
+    for (f_idx, rel) in unique_feed_releases.iter().enumerate() {
+        feed_indices_by_title
+            .entry(normalize_release_key(&rel.title))
+            .or_default()
+            .push(f_idx);
+    }
+
+    let mut feed_pairings: Vec<Vec<usize>> = vec![Vec::new(); unique_feed_releases.len()];
     let mut consumed_legacy = HashSet::new();
-    let mut candidates: Vec<EvaluationCandidate> = Vec::new();
+    let mut ambiguous_legacy = Vec::new();
 
-    for release in unique_feed_releases {
-        let title_key = normalize_release_key(&release.title);
-        let matching_indices: Vec<usize> = legacy_indices_by_title
-            .get(&title_key)
-            .map(|indices| {
-                indices
-                    .iter()
-                    .copied()
-                    .filter(|&i| {
-                        !consumed_legacy.contains(&i)
-                            && legacy_matches_release(&legacy_decisions[i], &release)
-                    })
-                    .collect()
+    for (leg_idx, dec) in legacy_decisions.iter().enumerate() {
+        let title_key = normalize_release_key(&dec.release_title);
+        let Some(feed_indices) = feed_indices_by_title.get(&title_key) else {
+            continue;
+        };
+        let scored: Vec<(usize, u8)> = feed_indices
+            .iter()
+            .copied()
+            .filter_map(|f_idx| {
+                correlation_tier(dec, &unique_feed_releases[f_idx]).map(|tier| (f_idx, tier))
             })
-            .unwrap_or_default();
+            .collect();
+        let Some(best_tier) = scored.iter().map(|&(_, tier)| tier).max() else {
+            continue;
+        };
+        let winners: Vec<usize> = scored
+            .into_iter()
+            .filter(|&(_, tier)| tier == best_tier)
+            .map(|(f_idx, _)| f_idx)
+            .collect();
+        if winners.len() == 1 {
+            feed_pairings[winners[0]].push(leg_idx);
+            consumed_legacy.insert(leg_idx);
+        } else if winners.len() > 1 {
+            consumed_legacy.insert(leg_idx);
+            ambiguous_legacy.push(leg_idx);
+        }
+    }
 
-        if matching_indices.is_empty() {
+    let mut candidates: Vec<EvaluationCandidate> = Vec::new();
+    for (f_idx, release) in unique_feed_releases.into_iter().enumerate() {
+        let paired_indices = &feed_pairings[f_idx];
+        if paired_indices.is_empty() {
             candidates.push(EvaluationCandidate {
                 source: CandidateSource::Feed,
                 release,
                 legacy: None,
+                ambiguous_match: false,
             });
         } else {
             let mut distinct_targets = HashSet::new();
             let mut paired_any = false;
-            for leg_idx in matching_indices {
+            for &leg_idx in paired_indices {
                 let dec = &legacy_decisions[leg_idx];
                 let target_sig = (
                     dec.app.clone(),
@@ -370,11 +392,11 @@ pub async fn run_shadow_cycle(
                     dec.event_id.clone(),
                 );
                 if distinct_targets.insert(target_sig) {
-                    consumed_legacy.insert(leg_idx);
                     candidates.push(EvaluationCandidate {
                         source: CandidateSource::Feed,
                         release: release.clone(),
                         legacy: Some(dec.clone()),
+                        ambiguous_match: false,
                     });
                     paired_any = true;
                 }
@@ -384,12 +406,45 @@ pub async fn run_shadow_cycle(
                     source: CandidateSource::Feed,
                     release,
                     legacy: None,
+                    ambiguous_match: false,
                 });
             }
         }
     }
 
     let mut seen_replay_keys = HashSet::new();
+    for leg_idx in ambiguous_legacy {
+        let dec = &legacy_decisions[leg_idx];
+        if dec.action != LegacyAction::Grabbed {
+            continue;
+        }
+        let guid_seed = format!(
+            "ambiguous|{}|{:?}|{:?}|{:?}|{}",
+            dec.app, dec.title_id, dec.episode_id, dec.event_id, dec.release_title
+        );
+        candidates.push(EvaluationCandidate {
+            source: CandidateSource::HistoryReplay,
+            release: IndexerRelease {
+                guid: format!("legacy-ambiguous:{}:{}", dec.app, fnv1a_64_hex(&guid_seed)),
+                indexer_id: dec
+                    .indexer_id
+                    .clone()
+                    .unwrap_or_else(|| format!("legacy-{}", dec.app)),
+                title: dec.release_title.clone(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: dec.size_bytes,
+                seeders: None,
+                leechers: None,
+                published_at: dec.occurred_at,
+                categories: Vec::new(),
+            },
+            legacy: Some(dec.clone()),
+            ambiguous_match: true,
+        });
+    }
+
     for (leg_idx, dec) in legacy_decisions.iter().enumerate() {
         if dec.action != LegacyAction::Grabbed || consumed_legacy.contains(&leg_idx) {
             continue;
@@ -429,6 +484,7 @@ pub async fn run_shadow_cycle(
                 categories: Vec::new(),
             },
             legacy: Some(dec.clone()),
+            ambiguous_match: false,
         });
     }
 
@@ -525,6 +581,12 @@ pub async fn run_shadow_cycle(
 
         let mut combined_rejections = policy_decision.rejections.clone();
         combined_rejections.extend(aired_guard_rejections.iter().cloned());
+        if candidate.ambiguous_match {
+            combined_rejections.push(
+                "ambiguous_legacy_match: multiple feed candidates share release title without disambiguating indexer/size"
+                    .to_owned(),
+            );
+        }
         let final_accepted = policy_decision.accepted && aired_guard_rejections.is_empty();
         let final_decision = PolicyDecision {
             accepted: final_accepted,
@@ -559,14 +621,18 @@ pub async fn run_shadow_cycle(
         let legacy_action = legacy.map_or(LegacyAction::NotGrabbed, |d| d.action);
         let legacy_cf_score = legacy.and_then(|d| d.custom_format_score);
 
-        let divergence_kind = classify_divergence(
-            final_accepted,
-            policy_decision.accepted,
-            !aired_guard_rejections.is_empty(),
-            final_decision.total_score,
-            legacy_action,
-            legacy_cf_score,
-        );
+        let divergence_kind = if candidate.ambiguous_match {
+            DivergenceKind::AmbiguousLegacyMatch
+        } else {
+            classify_divergence(
+                final_accepted,
+                policy_decision.accepted,
+                !aired_guard_rejections.is_empty(),
+                final_decision.total_score,
+                legacy_action,
+                legacy_cf_score,
+            )
+        };
 
         let app_stats = by_app.entry(app_name.clone()).or_default();
         app_stats.evaluated += 1;
@@ -770,22 +836,65 @@ pub async fn build_shadow_diff_report(
     })
 }
 
-fn legacy_matches_release(decision: &LegacyDecision, release: &IndexerRelease) -> bool {
+fn correlation_tier(decision: &LegacyDecision, release: &IndexerRelease) -> Option<u8> {
     if let Some(ref dec_indexer) = decision.indexer_id
         && !dec_indexer.eq_ignore_ascii_case(&release.indexer_id)
     {
-        return false;
+        return None;
     }
     if let (Some(dec_size), Some(rel_size)) = (decision.size_bytes, release.size_bytes)
         && dec_size != rel_size
     {
-        return false;
+        return None;
     }
-    true
+    let idx_exact = decision
+        .indexer_id
+        .as_deref()
+        .is_some_and(|d| d.eq_ignore_ascii_case(&release.indexer_id));
+    let size_exact = decision
+        .size_bytes
+        .zip(release.size_bytes)
+        .is_some_and(|(d, r)| d == r);
+    Some(match (idx_exact, size_exact) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    })
+}
+
+fn sha256_short_hex(raw: &str) -> String {
+    let digest = Sha256::digest(raw.as_bytes());
+    let mut out = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn sanitize_guid(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    if lowered.starts_with("http://") || lowered.starts_with("https://") {
+        format!(
+            "{}#sha256:{}",
+            redact_url(raw.trim()),
+            sha256_short_hex(raw)
+        )
+    } else if lowered.starts_with("magnet:") {
+        format!(
+            "{}#sha256:{}",
+            sanitize_magnet_uri(raw.trim()),
+            sha256_short_hex(raw)
+        )
+    } else {
+        raw.to_owned()
+    }
 }
 
 fn sanitize_release_for_storage(release: &IndexerRelease) -> IndexerRelease {
     let mut clean = release.clone();
+    clean.guid = sanitize_guid(&release.guid);
     clean.download_url = release.download_url.as_deref().map(redact_url);
     clean.magnet_uri = release.magnet_uri.as_deref().map(sanitize_magnet_uri);
     clean
@@ -858,6 +967,14 @@ fn history_to_legacy_decisions(entries: &[HistoryEntryRecord]) -> Vec<LegacyDeci
                 "downloadFailed" | "downloadIgnored" => LegacyAction::Rejected,
                 _ => return None,
             };
+            let indexer_id = entry
+                .payload
+                .get("indexer")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let size_bytes = entry.payload.get("size_bytes").and_then(|v| v.as_u64());
             Some(LegacyDecision {
                 app: entry.source_app.clone(),
                 release_title: source_title.to_owned(),
@@ -867,8 +984,8 @@ fn history_to_legacy_decisions(entries: &[HistoryEntryRecord]) -> Vec<LegacyDeci
                 custom_format_score: entry.custom_format_score,
                 occurred_at: Some(entry.occurred_at),
                 event_id: Some(entry.source_id.clone()),
-                size_bytes: None,
-                indexer_id: None,
+                size_bytes,
+                indexer_id,
             })
         })
         .collect()

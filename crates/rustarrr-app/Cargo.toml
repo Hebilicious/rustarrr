@@ -30,6 +30,7 @@ rustarrr-subtitles.workspace = true
 schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10.9"
 thiserror.workspace = true
 tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }

@@ -989,6 +989,29 @@ async fn importer_verifies_zero_loss_dry_run_idempotency_and_secret_redaction() 
     );
     assert_eq!(attacker_hits.load(Ordering::SeqCst), 0);
     unconfigured_session.close();
+
+    let ephemeral_store = Arc::new(Store::connect_memory().await.expect("ephemeral mem store"));
+    let ephemeral_ctx = Arc::new(
+        AppContext::new()
+            .with_ephemeral_store(ephemeral_store)
+            .with_import_sources(base_config.clone()),
+    );
+    let ephemeral_session = Session::open(&app, TARGET_API, ephemeral_ctx);
+    let ephemeral_write = ephemeral_session
+        .invoke("migrate.import", json!({ "dryRun": false }), &cancel)
+        .await;
+    assert!(
+        matches!(ephemeral_write, Outcome::CallFailure(ref cf) if cf.kind == Kind::InvalidInput),
+        "non-dry-run import on ephemeral store must fail with InvalidInput, got {ephemeral_write:?}"
+    );
+    let ephemeral_dry = ephemeral_session
+        .invoke("migrate.import", json!({ "dryRun": true }), &cancel)
+        .await;
+    assert!(
+        matches!(ephemeral_dry, Outcome::Value(ref v) if v["zeroLoss"] == json!(true)),
+        "dry-run import on ephemeral store must still succeed, got {ephemeral_dry:?}"
+    );
+    ephemeral_session.close();
     session.close();
 
     let (redirect_url, h_redir) = spawn_router(Router::new().fallback({

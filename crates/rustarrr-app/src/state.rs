@@ -323,6 +323,7 @@ pub struct AppContext {
     tokens: Arc<RwLock<TokenRegistry>>,
     serving_url: Arc<watch::Sender<Option<String>>>,
     store: Option<Arc<Store>>,
+    store_is_durable: bool,
     import_sources: Option<Arc<ImportConfig>>,
 }
 
@@ -352,8 +353,12 @@ impl AppContext {
 
     pub async fn from_env_async() -> Result<Self, StoreError> {
         let ctx = Self::from_env();
-        let store = open_store_from_env().await?;
-        Ok(ctx.with_store(Arc::new(store)))
+        let (store, is_durable) = open_store_from_env().await?;
+        if is_durable {
+            Ok(ctx.with_store(Arc::new(store)))
+        } else {
+            Ok(ctx.with_ephemeral_store(Arc::new(store)))
+        }
     }
 
     pub fn with_bus(bus: Arc<dyn EventBus>) -> Self {
@@ -365,6 +370,7 @@ impl AppContext {
             tokens: Arc::new(RwLock::new(TokenRegistry::new())),
             serving_url: Arc::new(serving_url),
             store: None,
+            store_is_durable: false,
             import_sources: None,
         }
     }
@@ -377,6 +383,20 @@ impl AppContext {
             tokens: self.tokens.clone(),
             serving_url: self.serving_url.clone(),
             store: Some(store),
+            store_is_durable: true,
+            import_sources: self.import_sources.clone(),
+        }
+    }
+
+    pub fn with_ephemeral_store(&self, store: Arc<Store>) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: Some(store),
+            store_is_durable: false,
             import_sources: self.import_sources.clone(),
         }
     }
@@ -389,12 +409,17 @@ impl AppContext {
             tokens: self.tokens.clone(),
             serving_url: self.serving_url.clone(),
             store: self.store.clone(),
+            store_is_durable: self.store_is_durable,
             import_sources: Some(Arc::new(config)),
         }
     }
 
     pub fn store(&self) -> Option<&Arc<Store>> {
         self.store.as_ref()
+    }
+
+    pub fn store_is_durable(&self) -> bool {
+        self.store_is_durable
     }
 
     pub fn with_auth(&self, auth: AuthContext) -> Self {
@@ -405,6 +430,7 @@ impl AppContext {
             tokens: self.tokens.clone(),
             serving_url: self.serving_url.clone(),
             store: self.store.clone(),
+            store_is_durable: self.store_is_durable,
             import_sources: self.import_sources.clone(),
         }
     }
@@ -1471,6 +1497,12 @@ impl AppContext {
 
         let report = if cfg.dry_run {
             run_dry_run_import(&cfg).await
+        } else if !self.store_is_durable {
+            return Err(CallFailure::new(
+                Kind::InvalidInput,
+                "non-dry-run import requires durable storage (set RUSTARRR_DB_PATH or RUSTARRR_DB_URL)",
+            )
+            .into());
         } else if let Some(store) = &self.store {
             run_import(store, &cfg).await
         } else {
@@ -1492,6 +1524,14 @@ impl AppContext {
                         message,
                     }
                 }
+                ImportError::PaginationLimitExceeded {
+                    app,
+                    url,
+                    max_pages,
+                } => MigrateImportFailure::SourceUnavailable {
+                    app: app.to_owned(),
+                    message: format!("pagination at {url} exceeded ceiling of {max_pages} pages"),
+                },
                 ImportError::PolicyCompile { app, message } => {
                     MigrateImportFailure::PolicyCompileFailed {
                         app: app.to_owned(),
@@ -1665,7 +1705,7 @@ fn load_import_sources_from_env() -> Option<ImportConfig> {
     })
 }
 
-async fn open_store_from_env() -> Result<Store, StoreError> {
+async fn open_store_from_env() -> Result<(Store, bool), StoreError> {
     if let Some(ws_url) = env_non_empty("RUSTARRR_DB_URL") {
         let mut cfg = StoreConfig::websocket(ws_url);
         if let Some(ns) = env_non_empty("RUSTARRR_DB_NAMESPACE") {
@@ -1682,12 +1722,12 @@ async fn open_store_from_env() -> Result<Store, StoreError> {
         ) {
             cfg = cfg.with_credentials(StoreCredentials::Root { username, password });
         }
-        return Store::open(&cfg).await;
+        return Ok((Store::open(&cfg).await?, true));
     }
     if let Some(db_path) = env_non_empty("RUSTARRR_DB_PATH") {
-        return Store::connect_surrealkv(db_path).await;
+        return Ok((Store::connect_surrealkv(db_path).await?, true));
     }
-    Store::connect_memory().await
+    Ok((Store::connect_memory().await?, false))
 }
 
 fn convert_cat(count: CategoryCount) -> ImportCategoryCount {

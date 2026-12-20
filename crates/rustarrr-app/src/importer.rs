@@ -50,6 +50,12 @@ pub enum ImportError {
         url: String,
         message: String,
     },
+    #[error("{app} pagination at {url} exceeded ceiling of {max_pages} pages")]
+    PaginationLimitExceeded {
+        app: &'static str,
+        url: String,
+        max_pages: u32,
+    },
     #[error("store error: {0}")]
     Store(#[from] StoreError),
     #[error("policy compilation error for {app}: {message}")]
@@ -300,11 +306,24 @@ impl ReadOnlyApiClient {
         page_size: u32,
         extra_query: &[(&str, String)],
     ) -> Result<(u64, Vec<T>), ImportError> {
+        self.get_paginated_v3_with_limit(path, page_size, extra_query, MAX_PAGINATION_PAGES)
+            .await
+    }
+
+    async fn get_paginated_v3_with_limit<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        page_size: u32,
+        extra_query: &[(&str, String)],
+        max_pages: u32,
+    ) -> Result<(u64, Vec<T>), ImportError> {
         let effective_page_size = page_size.max(1);
+        let max_pages = max_pages.max(1);
         let mut all = Vec::new();
         let mut expected_total = 0u64;
+        let mut finished = false;
 
-        for page in 1..=MAX_PAGINATION_PAGES {
+        for page in 1..=max_pages {
             let mut query = vec![
                 ("page", page.to_string()),
                 ("pageSize", effective_page_size.to_string()),
@@ -314,12 +333,22 @@ impl ReadOnlyApiClient {
             let envelope: ServarrPage<T> = self.get_json(path, &query).await?;
             expected_total = envelope.total_records;
             if envelope.records.is_empty() {
+                finished = true;
                 break;
             }
             all.extend(envelope.records);
             if all.len() as u64 >= expected_total {
+                finished = true;
                 break;
             }
+        }
+        if !finished {
+            let safe_url = redact_url(self.build_url(path, &[])?.as_str());
+            return Err(ImportError::PaginationLimitExceeded {
+                app: self.app,
+                url: safe_url,
+                max_pages,
+            });
         }
         Ok((expected_total, all))
     }
@@ -329,12 +358,24 @@ impl ReadOnlyApiClient {
         path: &str,
         page_size: u32,
     ) -> Result<(u64, Vec<T>), ImportError> {
+        self.get_paginated_bazarr_with_limit(path, page_size, MAX_PAGINATION_PAGES)
+            .await
+    }
+
+    async fn get_paginated_bazarr_with_limit<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        page_size: u32,
+        max_pages: u32,
+    ) -> Result<(u64, Vec<T>), ImportError> {
         let effective_page_size = page_size.max(1);
+        let max_pages = max_pages.max(1);
         let mut all = Vec::new();
         let mut expected_total: Option<u64> = None;
         let mut start = 0u64;
+        let mut finished = false;
 
-        for _ in 0..MAX_PAGINATION_PAGES {
+        for _ in 0..max_pages {
             let query = [
                 ("start", start.to_string()),
                 ("length", effective_page_size.to_string()),
@@ -345,15 +386,30 @@ impl ReadOnlyApiClient {
             }
             let fetched = envelope.data.len() as u64;
             if fetched == 0 {
+                finished = true;
                 break;
             }
             all.extend(envelope.data);
             start += fetched;
             match expected_total {
-                Some(total) if all.len() as u64 >= total => break,
-                None if fetched < u64::from(effective_page_size) => break,
+                Some(total) if all.len() as u64 >= total => {
+                    finished = true;
+                    break;
+                }
+                None if fetched < u64::from(effective_page_size) => {
+                    finished = true;
+                    break;
+                }
                 _ => {}
             }
+        }
+        if !finished {
+            let safe_url = redact_url(self.build_url(path, &[])?.as_str());
+            return Err(ImportError::PaginationLimitExceeded {
+                app: self.app,
+                url: safe_url,
+                max_pages,
+            });
         }
         Ok((expected_total.unwrap_or(all.len() as u64), all))
     }
@@ -1502,6 +1558,24 @@ fn convert_servarr_history(app: &str, row: &ServarrHistoryItem) -> HistoryEntryR
         .iter()
         .filter_map(|l| l.name.clone())
         .collect();
+    let indexer = row
+        .indexer
+        .as_deref()
+        .or_else(|| {
+            row.data
+                .as_ref()
+                .and_then(|d| d.get("indexer"))
+                .and_then(JsonValue::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let size_bytes = parse_optional_u64(row.size.as_ref()).or_else(|| {
+        row.data
+            .as_ref()
+            .and_then(|d| d.get("size"))
+            .and_then(|v| parse_optional_u64(Some(v)))
+    });
     let source_id = row.id.to_string();
     HistoryEntryRecord {
         id: format!("{app}:history:{source_id}"),
@@ -1520,10 +1594,23 @@ fn convert_servarr_history(app: &str, row: &ServarrHistoryItem) -> HistoryEntryR
             "movie_id": row.movie_id,
             "series_id": row.series_id,
             "episode_id": row.episode_id,
+            "indexer": indexer,
+            "size_bytes": size_bytes,
             "custom_formats": row.custom_formats.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             "quality_cutoff_not_met": row.quality_cutoff_not_met,
         }),
     }
+}
+
+fn parse_optional_u64(value: Option<&JsonValue>) -> Option<u64> {
+    let value = value?;
+    if let Some(n) = value.as_u64() {
+        return Some(n);
+    }
+    if let Some(n) = value.as_i64() {
+        return u64::try_from(n).ok();
+    }
+    value.as_str()?.trim().parse::<u64>().ok()
 }
 
 fn convert_servarr_blocklist(app: &str, row: &ServarrBlocklistItem) -> BlocklistEntryRecord {
@@ -1953,6 +2040,9 @@ struct ServarrHistoryItem {
     custom_formats: Vec<ServarrNamedRef>,
     #[serde(default)]
     quality_cutoff_not_met: bool,
+    indexer: Option<String>,
+    size: Option<JsonValue>,
+    data: Option<JsonValue>,
 }
 
 #[derive(Deserialize)]
@@ -2045,4 +2135,65 @@ struct BazarrHistoryLanguage {
     code3: Option<String>,
     forced: Option<bool>,
     hi: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn bazarr_pagination_ceiling_returns_error_instead_of_truncating() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let router = Router::new().route(
+            "/api/episodes/history",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        { "action": 1, "subs_id": "s1" },
+                        { "action": 1, "subs_id": "s2" }
+                    ]
+                }))
+            }),
+        );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = ReadOnlyApiClient::new(
+            "bazarr",
+            &AppEndpointConfig::new(format!("http://{addr}"), "test-key"),
+            Duration::from_secs(5),
+        )
+        .expect("client");
+
+        let err = match client
+            .get_paginated_bazarr_with_limit::<BazarrHistoryItem>("/api/episodes/history", 2, 2)
+            .await
+        {
+            Err(err) => err,
+            Ok((total, items)) => {
+                panic!(
+                    "expected PaginationLimitExceeded, got Ok(total={total}, len={})",
+                    items.len()
+                )
+            }
+        };
+        assert!(
+            matches!(
+                err,
+                ImportError::PaginationLimitExceeded {
+                    app: "bazarr",
+                    max_pages: 2,
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        handle.abort();
+    }
 }

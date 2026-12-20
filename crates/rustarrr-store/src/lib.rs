@@ -1598,6 +1598,11 @@ impl Store {
             .query(
                 "BEGIN TRANSACTION; \
                  LET $run = type::record('shadow_run', $run_id); \
+                 LET $old_divs = (SELECT VALUE id FROM shadow_divergence WHERE run_id = $run_id); \
+                 DELETE shadow_has_divergence WHERE in = $run OR out IN $old_divs; \
+                 DELETE shadow_targets WHERE in IN $old_divs; \
+                 DELETE shadow_evaluated_release WHERE in IN $old_divs; \
+                 DELETE shadow_divergence WHERE run_id = $run_id; \
                  LET $run_row = (UPSERT ONLY $run SET \
                     app = $app, \
                     started_at = $started_at, \

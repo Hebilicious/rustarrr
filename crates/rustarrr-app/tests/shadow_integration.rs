@@ -12,8 +12,8 @@ use axum::routing::get;
 use chrono::{NaiveDate, TimeZone, Utc};
 use rustarrr_app::surfaces::TARGET_API;
 use rustarrr_app::{
-    AppContext, AppEndpointConfig, DivergenceKind, ShadowAppScope, ShadowCycleConfig, build_app,
-    run_shadow_cycle,
+    AppContext, AppEndpointConfig, DivergenceKind, LegacyAction, LegacyDecision, ShadowAppScope,
+    ShadowCycleConfig, build_app, run_shadow_cycle,
 };
 use rustarrr_domain::{
     CanonStatus, Episode, ExternalIds, IndexerRelease, MediaKind, Season, Title,
@@ -50,7 +50,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     <title>Mock Torznab Feed</title>
     <item>
       <title>Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb</title>
-      <guid>guid-movie-match</guid>
+      <guid>https://user:guidpass@tracker.invalid/details/1?apikey=guidsecret999</guid>
       <link>https://user:pass@tracker.invalid/dl/1?apikey=torzsecret123</link>
       <size>4200000000</size>
       <torznab:attr name="seeders" value="50"/>
@@ -138,7 +138,11 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
                                 "date": "2026-11-15T10:00:00Z",
                                 "customFormatScore": 150,
                                 "customFormats": [{ "id": 1, "name": "Preferred Group" }],
-                                "languages": [{ "id": 1, "name": "English" }]
+                                "languages": [{ "id": 1, "name": "English" }],
+                                "data": {
+                                    "indexer": "mock-torznab",
+                                    "size": "4200000000"
+                                }
                             }
                         ]
                     }))
@@ -422,7 +426,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
 
     let fixed_now = Utc.with_ymd_and_hms(2026, 11, 15, 12, 0, 0).unwrap();
     let duplicate_title_second_indexer = IndexerRelease {
-        guid: "guid-movie-second-indexer".to_owned(),
+        guid: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&tr=https://u:p@t.invalid/ann?passkey=magguidsecret".to_owned(),
         indexer_id: "secondary-indexer".to_owned(),
         title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
         download_url: Some("https://u2:p2@second.invalid/get?passkey=secpass456".to_owned()),
@@ -483,24 +487,71 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     assert!(multi_ep_targets.contains(&Some("sonarr:episode:201")));
     assert!(multi_ep_targets.contains(&Some("sonarr:episode:202")));
 
-    let movie_evals: Vec<&str> = cycle
+    let movie_evals: Vec<_> = cycle
         .evaluations
         .iter()
         .filter(|e| e.app == "radarr")
-        .filter_map(|e| e.release_id.as_deref())
         .collect();
     assert_eq!(
         movie_evals.len(),
         2,
         "two distinct movie releases sharing a title from different indexers must both be evaluated"
     );
-    for rel_id in &movie_evals {
+    let torz_eval = movie_evals
+        .iter()
+        .find(|e| {
+            e.release_id
+                .as_deref()
+                .is_some_and(|id| id.contains("mock-torznab"))
+        })
+        .expect("mock-torznab movie evaluation");
+    assert_eq!(
+        torz_eval.legacy_action,
+        LegacyAction::Grabbed,
+        "exact (indexer, size) match must receive legacy grab attribution even when second in vec"
+    );
+    assert_eq!(torz_eval.divergence_kind, DivergenceKind::Match);
+    let secondary_eval = movie_evals
+        .iter()
+        .find(|e| {
+            e.release_id
+                .as_deref()
+                .is_some_and(|id| id.contains("secondary-indexer"))
+        })
+        .expect("secondary-indexer movie evaluation");
+    assert_eq!(secondary_eval.legacy_action, LegacyAction::NotGrabbed);
+    assert_eq!(
+        secondary_eval.divergence_kind,
+        DivergenceKind::RustarrrAcceptedLegacyNotGrabbed
+    );
+
+    let mut persisted_guids = Vec::new();
+    for eval in &movie_evals {
+        let rel_id = eval.release_id.as_deref().expect("release_id");
         let persisted_rel = store
             .get_release(rel_id)
             .await
             .expect("get_release")
             .expect("persisted release");
+        persisted_guids.push(persisted_rel.guid.clone());
+        assert!(
+            persisted_rel.guid.contains("#sha256:"),
+            "URL/magnet guid must retain sha256 distinctness suffix: {}",
+            persisted_rel.guid
+        );
         let serialized = serde_json::to_string(&persisted_rel).expect("serialize release");
+        assert!(
+            !serialized.contains("guidpass"),
+            "leaked guid password: {serialized}"
+        );
+        assert!(
+            !serialized.contains("guidsecret999"),
+            "leaked guid apikey: {serialized}"
+        );
+        assert!(
+            !serialized.contains("magguidsecret"),
+            "leaked magnet guid passkey: {serialized}"
+        );
         assert!(
             !serialized.contains("torzsecret123"),
             "leaked torznab apikey: {serialized}"
@@ -518,6 +569,77 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             "leaked userinfo: {serialized}"
         );
     }
+    assert_ne!(persisted_guids[0], persisted_guids[1]);
+
+    let ambig_cycle = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-ambiguous-run".to_owned()),
+            app: ShadowAppScope::Radarr,
+            use_stored_history: false,
+            feed_releases: vec![
+                IndexerRelease {
+                    guid: "ambig-1".to_owned(),
+                    indexer_id: "idx-a".to_owned(),
+                    title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(4_200_000_000),
+                    seeders: Some(10),
+                    leechers: Some(1),
+                    published_at: Some(fixed_now),
+                    categories: vec![2000],
+                },
+                IndexerRelease {
+                    guid: "ambig-2".to_owned(),
+                    indexer_id: "idx-b".to_owned(),
+                    title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(4_200_000_000),
+                    seeders: Some(10),
+                    leechers: Some(1),
+                    published_at: Some(fixed_now),
+                    categories: vec![2000],
+                },
+            ],
+            legacy_decisions: vec![LegacyDecision {
+                app: "radarr".to_owned(),
+                release_title: "Stellar.Echo.2025.1080p.WEB-DL.DDP5.1.H265-NTb".to_owned(),
+                action: LegacyAction::Grabbed,
+                title_id: Some("radarr:movie:10".to_owned()),
+                episode_id: None,
+                custom_format_score: Some(150),
+                occurred_at: Some(fixed_now),
+                event_id: Some("ambig-evt-1".to_owned()),
+                size_bytes: None,
+                indexer_id: None,
+            }],
+            now: Some(fixed_now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("run ambiguous cycle");
+    assert!(
+        ambig_cycle
+            .evaluations
+            .iter()
+            .any(|e| e.divergence_kind == DivergenceKind::AmbiguousLegacyMatch),
+        "ambiguous multi-candidate correlation must record AmbiguousLegacyMatch: {:?}",
+        ambig_cycle.evaluations
+    );
+    assert!(
+        ambig_cycle
+            .evaluations
+            .iter()
+            .filter(|e| e.source == rustarrr_app::CandidateSource::Feed)
+            .all(|e| e.legacy_action == LegacyAction::NotGrabbed),
+        "ambiguous legacy grab must not be arbitrarily attributed to a feed candidate"
+    );
     let unaired_rel_id = cycle
         .evaluations
         .iter()
@@ -604,11 +726,78 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         "aborted transaction must roll back earlier shadow_divergence"
     );
 
+    let overwrite_run = ShadowRunRecord {
+        id: "shadow-overwrite-run".to_owned(),
+        app: "radarr".to_owned(),
+        started_at: fixed_now,
+        completed_at: fixed_now,
+        candidates_evaluated: 2,
+        matches: 0,
+        divergences: 2,
+        feed_indexers_ok: 1,
+        feed_indexers_failed: 0,
+        feed_errors: Vec::new(),
+        feed_candidates_evaluated: 2,
+        history_replay_candidates_evaluated: 0,
+        summary: json!({}),
+    };
+    let ov_div_1 = ShadowDivergenceRecord {
+        id: "overwrite-div-1".to_owned(),
+        run_id: overwrite_run.id.clone(),
+        app: "radarr".to_owned(),
+        target_kind: "title".to_owned(),
+        target_id: Some("radarr:movie:10".to_owned()),
+        release_id: None,
+        release_title: "Overwrite.Stale.1".to_owned(),
+        rustarrr_decision: "rejected".to_owned(),
+        legacy_action: "grabbed".to_owned(),
+        divergence_kind: "legacy_grabbed_rustarrr_rejected".to_owned(),
+        score: 0,
+        matched_rules: Vec::new(),
+        rejections: vec!["stale".to_owned()],
+        recorded_at: fixed_now,
+    };
+    let ov_div_2 = ShadowDivergenceRecord {
+        id: "overwrite-div-2".to_owned(),
+        release_title: "Overwrite.Stale.2".to_owned(),
+        ..ov_div_1.clone()
+    };
+    store
+        .record_shadow_run_atomic(&overwrite_run, &[ov_div_1, ov_div_2])
+        .await
+        .expect("initial 2-divergence run");
+    assert_eq!(
+        store
+            .list_shadow_divergences(Some("shadow-overwrite-run"), None, None)
+            .await
+            .expect("list before overwrite")
+            .len(),
+        2
+    );
+    let clean_overwrite_run = ShadowRunRecord {
+        matches: 2,
+        divergences: 0,
+        ..overwrite_run
+    };
+    store
+        .record_shadow_run_atomic(&clean_overwrite_run, &[])
+        .await
+        .expect("overwrite with 0 divergences");
+    assert!(
+        store
+            .list_shadow_divergences(Some("shadow-overwrite-run"), None, None)
+            .await
+            .expect("list after overwrite")
+            .is_empty(),
+        "overwriting run_id with 0 divergences must purge stale divergences"
+    );
+
     let first_div_id = cycle.divergences[0].id.clone();
     store.shutdown().await.expect("shutdown store");
 
     let cli_output = Command::new(env!("CARGO_BIN_EXE_rustarrr"))
         .args(["shadow", "diff", "--runId", "shadow-test-run-1"])
+        .env_remove("RUSTARRR_DB_URL")
         .env("RUSTARRR_DB_PATH", &db_path)
         .output()
         .expect("run rustarrr CLI against RUSTARRR_DB_PATH");
@@ -705,6 +894,25 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             assert_eq!(val["divergences"][0]["app"], json!("sonarr"));
         }
         other => panic!("expected filtered shadow.diff Outcome::Value, got {other:?}"),
+    }
+
+    let overwritten_diff = session
+        .invoke(
+            "shadow.diff",
+            json!({ "runId": "shadow-overwrite-run" }),
+            &cancel,
+        )
+        .await;
+    match overwritten_diff {
+        Outcome::Value(val) => {
+            assert_eq!(val["totalRuns"], json!(1));
+            assert_eq!(val["totalEvaluated"], json!(2));
+            assert_eq!(val["totalMatches"], json!(2));
+            assert_eq!(val["totalDivergences"], json!(0));
+            assert_eq!(val["byKind"], json!({}));
+            assert_eq!(val["divergences"], json!([]));
+        }
+        other => panic!("expected overwritten shadow.diff Outcome::Value, got {other:?}"),
     }
 
     let missing_outcome = session
