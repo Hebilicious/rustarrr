@@ -227,9 +227,13 @@ impl LibraryDeleter {
                 table: "import_journal".to_owned(),
                 id: journal.id.clone(),
             });
-            let mut stage_can_be_deleted = !matches!(
+            let mut stage_can_be_deleted = matches!(
                 journal.state,
-                ImportJournalState::Planned | ImportJournalState::Failed
+                ImportJournalState::Staging
+                    | ImportJournalState::Verifying
+                    | ImportJournalState::Committing
+                    | ImportJournalState::Aborting
+                    | ImportJournalState::RollingBack
             );
             if delete_files
                 && matches!(

@@ -817,7 +817,7 @@ async fn replacement_import_interrupted_before_rename_preserves_new_source_and_o
         );
         let deleter = rustarrr_import::LibraryDeleter::new(
             store.clone(),
-            ImportRoots::new(vec![lib_root], vec![dl_root]),
+            ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]),
             rustarrr_import::DownloadClientRegistry::new(),
             None,
         );
@@ -834,6 +834,63 @@ async fn replacement_import_interrupted_before_rename_preserves_new_source_and_o
         assert!(
             innocent_target.exists(),
             "library remove after failed stage creation must not delete symlink target"
+        );
+
+        let foreign_title = seed_movie_target(&store, "movie-planned-foreign", None).await;
+        let foreign_dir = lib_root.join("Planned Foreign (2025)");
+        std::fs::create_dir_all(&foreign_dir).expect("create foreign dir");
+        let foreign_stage = foreign_dir.join(".rustarrr-stage.job-planned-foreign.part");
+        std::fs::write(&foreign_stage, b"foreign-regular-file").expect("write foreign file");
+        let foreign_dest = foreign_dir.join("Planned Foreign (2025).mkv");
+        store
+            .upsert_import_journal(&rustarrr_store::ImportJournalRecord {
+                id: "job-planned-foreign".to_owned(),
+                state: ImportJournalState::Planned,
+                target: foreign_title,
+                download_id: None,
+                media_file_id: "mf-planned-foreign".to_owned(),
+                source_path: dl_root.join("missing.mkv").to_string_lossy().into_owned(),
+                stage_path: foreign_stage.to_string_lossy().into_owned(),
+                dest_path: foreign_dest.to_string_lossy().into_owned(),
+                mode: ImportMode::MoveAndRemove.to_journal_mode(),
+                source_size_bytes: None,
+                source_crc32: None,
+                staged_crc32: None,
+                required_subtitle_languages: vec![],
+                error: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            })
+            .await
+            .expect("seed planned journal");
+
+        let recovered_planned = normal_runner
+            .recover_pending_imports()
+            .await
+            .expect("recover planned journal");
+        assert_eq!(recovered_planned.len(), 1);
+        assert_eq!(
+            recovered_planned[0].final_state,
+            ImportJournalState::RolledBack
+        );
+        assert!(
+            foreign_stage.exists(),
+            "recovering Planned must not delete a foreign regular file at stage_path"
+        );
+
+        let del_foreign = deleter
+            .remove(
+                &rustarrr_store::DeleteScope::Title {
+                    id: "movie-planned-foreign".to_owned(),
+                },
+                true,
+            )
+            .await
+            .expect("remove after Planned recovery must succeed");
+        assert!(del_foreign.db_deleted);
+        assert!(
+            foreign_stage.exists(),
+            "deleting after Planned->RolledBack recovery must not delete foreign stage file"
         );
     }
 }

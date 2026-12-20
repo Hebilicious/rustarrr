@@ -588,6 +588,12 @@ impl ImportRunner {
         if !request.replace_existing && std::fs::symlink_metadata(&dest_path).is_ok() {
             return Err(ImportError::DestinationExists { path: dest_path });
         }
+        if std::fs::symlink_metadata(&stage_path).is_ok() {
+            return Err(ImportError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("stage path `{}` already exists", stage_path.display()),
+            )));
+        }
 
         let mut machine = ImportMachine::planned(
             request.job_id.clone(),
@@ -614,6 +620,17 @@ impl ImportRunner {
             }
         };
 
+        let _ = machine.transition(
+            ImportEvent::BeginStaging {
+                source_size_bytes: source_size,
+                source_crc32,
+            },
+            Utc::now(),
+        )?;
+        self.store
+            .upsert_import_journal(&machine.to_journal())
+            .await?;
+
         let src_for_acquire = canonical_source.clone();
         let stage_for_acquire = stage_path.clone();
         let mode = request.mode;
@@ -630,23 +647,6 @@ impl ImportRunner {
                 return Err(err);
             }
         };
-
-        let _ = machine.transition(
-            ImportEvent::BeginStaging {
-                source_size_bytes: source_size,
-                source_crc32,
-            },
-            Utc::now(),
-        )?;
-        if let Err(err) = self
-            .store
-            .upsert_import_journal(&machine.to_journal())
-            .await
-        {
-            drop(acquired);
-            let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
-            return Err(err.into());
-        }
 
         let crash_mid_write = matches!(
             self.fault_hook.check(FaultPoint::MidStageWrite),

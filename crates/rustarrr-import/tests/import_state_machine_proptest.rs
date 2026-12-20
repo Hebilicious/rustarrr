@@ -184,7 +184,9 @@ impl PhysicalWorld {
 
 #[derive(Debug, Clone)]
 enum ScenarioStep {
-    BeginStaging,
+    BeginStaging {
+        crash_before_acquire: bool,
+    },
     FinishStaging {
         corrupt_stage: bool,
     },
@@ -206,7 +208,9 @@ enum ScenarioStep {
 
 fn arb_step() -> impl Strategy<Value = ScenarioStep> {
     prop_oneof![
-        Just(ScenarioStep::BeginStaging),
+        any::<bool>().prop_map(|crash_before_acquire| ScenarioStep::BeginStaging {
+            crash_before_acquire
+        }),
         any::<bool>().prop_map(|corrupt_stage| ScenarioStep::FinishStaging { corrupt_stage }),
         (any::<bool>(), any::<bool>()).prop_map(|(bit_flip_size, bit_flip_crc)| {
             ScenarioStep::RunVerify {
@@ -309,22 +313,13 @@ proptest! {
             let prev_dest = world.dest;
 
             match step {
-                ScenarioStep::BeginStaging => {
+                ScenarioStep::BeginStaging {
+                    crash_before_acquire,
+                } => {
                     if matches!(machine.state, ImportState::Planned)
                         && world.stage == StageState::ForeignFile
                     {
-                        let effects = machine
-                            .transition(
-                                ImportEvent::StepFailed {
-                                    reason: "stage already exists".to_owned(),
-                                    stage_owned: false,
-                                },
-                                now,
-                            )
-                            .expect("StepFailed from Planned");
-                        world
-                            .apply_effects(&mut machine, &effects, false, now)
-                            .map_err(TestCaseError::fail)?;
+                        prop_assert_eq!(world.stage, StageState::ForeignFile);
                     } else {
                         let expect_ok = matches!(machine.state, ImportState::Planned);
                         let res = machine.transition(
@@ -336,8 +331,13 @@ proptest! {
                         );
                         prop_assert_eq!(res.is_ok(), expect_ok);
                         if let Ok(effects) = res {
+                            let limit = if crash_before_acquire {
+                                1
+                            } else {
+                                effects.len()
+                            };
                             world
-                                .apply_effects(&mut machine, &effects, false, now)
+                                .apply_effects(&mut machine, &effects[..limit], false, now)
                                 .map_err(TestCaseError::fail)?;
                         }
                     }
@@ -604,6 +604,19 @@ proptest! {
 
             if initial_stage == StageState::ForeignFile {
                 prop_assert_eq!(world.stage, StageState::ForeignFile);
+                let delete_would_touch_stage = matches!(
+                    machine.state,
+                    ImportState::Staging { .. }
+                        | ImportState::Verifying { .. }
+                        | ImportState::Committing { .. }
+                        | ImportState::Aborting { .. }
+                        | ImportState::RollingBack { .. }
+                );
+                prop_assert!(
+                    !delete_would_touch_stage,
+                    "foreign stage must never enter a state where deletion removes it: {:?}",
+                    machine.state
+                );
             }
             if was_terminal {
                 prop_assert_eq!(&machine.state, &prev_state);

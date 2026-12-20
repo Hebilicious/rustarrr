@@ -357,7 +357,7 @@ async fn four_place_remove_cleans_all_four_locations_and_retries_safely_on_trans
     store
         .upsert_import_journal(&ImportJournalRecord {
             id: "job-orphan-1".to_owned(),
-            state: ImportJournalState::RolledBack,
+            state: ImportJournalState::RollingBack,
             target: MediaTarget::Episode {
                 id: "ep-frieren-1".to_owned(),
             },
