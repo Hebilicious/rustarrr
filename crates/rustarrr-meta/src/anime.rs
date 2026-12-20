@@ -666,15 +666,20 @@ impl AnimeEpisodeMap {
                 let chosen = match ep.absolute_number {
                     Some(abs) if abs > 0 && assigned_abs.insert(abs) => abs,
                     _ => {
-                        while reserved_abs.contains(&next_abs) || assigned_abs.contains(&next_abs) {
-                            next_abs = next_abs.saturating_add(1);
+                        let mut candidate = if next_abs == 0 { 1 } else { next_abs };
+                        while reserved_abs.contains(&candidate) || assigned_abs.contains(&candidate)
+                        {
+                            candidate = if candidate == u32::MAX {
+                                1
+                            } else {
+                                candidate + 1
+                            };
                         }
-                        let synth = next_abs;
-                        assigned_abs.insert(synth);
-                        synth
+                        assigned_abs.insert(candidate);
+                        candidate
                     }
                 };
-                next_abs = chosen.saturating_add(1);
+                next_abs = if chosen == u32::MAX { 1 } else { chosen + 1 };
                 Some(chosen)
             } else {
                 None

@@ -163,6 +163,18 @@ pub fn infer_episode_list_completeness(
     {
         return EpisodeListCompleteness::Partial;
     }
+    for season in map.season_numbers().into_iter().filter(|&s| s > 0) {
+        let eps = map.season_episodes(season);
+        let Some(first) = eps.first() else {
+            continue;
+        };
+        let Some(last) = eps.last() else {
+            continue;
+        };
+        if first.tvdb_episode != 1 || last.tvdb_episode != eps.len() as u32 {
+            return EpisodeListCompleteness::Partial;
+        }
+    }
     EpisodeListCompleteness::Complete
 }
 
@@ -310,7 +322,7 @@ pub fn evaluate_aired_guard_with_completeness(
             .collect();
 
         for season in pack_seasons {
-            if !has_regular_episodes {
+            if season > 0 && !has_regular_episodes {
                 if total_aired == Some(0) {
                     rejections.push(AiredGuardRejection::SeasonNotFound {
                         season,

@@ -860,3 +860,82 @@ async fn non_identity_xem_http_mapping_resolves_scene_overrides() {
         (2, 2, Some(172))
     );
 }
+
+#[test]
+fn sparse_ongoing_schedule_with_future_row_and_specials_only_pack_are_guarded() {
+    let today = Utc.with_ymd_and_hms(2026, 4, 15, 12, 0, 0).unwrap();
+    let sparse_episodes = vec![
+        EpisodeMetadata {
+            season_number: 1,
+            episode_number: 2,
+            absolute_number: Some(2),
+            name: Some("Ep 2".to_owned()),
+            air_date: Some(NaiveDate::from_ymd_opt(2026, 4, 12).unwrap()),
+            canon_status: CanonStatus::Canon,
+        },
+        EpisodeMetadata {
+            season_number: 1,
+            episode_number: 3,
+            absolute_number: Some(3),
+            name: Some("Ep 3".to_owned()),
+            air_date: Some(NaiveDate::from_ymd_opt(2026, 4, 19).unwrap()),
+            canon_status: CanonStatus::Canon,
+        },
+    ];
+    let sparse_title = TitleMetadata {
+        name: "Ongoing Sparse Anime".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        aired_episode_count: Some(2),
+        episodes: sparse_episodes.clone(),
+    };
+    let sparse_map = AnimeEpisodeMap::build(&sparse_episodes, None, &[], None);
+    assert_eq!(
+        infer_episode_list_completeness(&sparse_map, &sparse_title),
+        EpisodeListCompleteness::Partial
+    );
+
+    let ep1 = parse_release("[Sub] Ongoing Sparse Anime - 01 (1080p)", MediaKind::Anime);
+    let ep2 = parse_release("[Sub] Ongoing Sparse Anime - 02 (1080p)", MediaKind::Anime);
+    let ep3 = parse_release("[Sub] Ongoing Sparse Anime - 03 (1080p)", MediaKind::Anime);
+    let d1 = evaluate_aired_guard(&ep1, &sparse_title, Some(&sparse_map), today);
+    let d2 = evaluate_aired_guard(&ep2, &sparse_title, Some(&sparse_map), today);
+    let d3 = evaluate_aired_guard(&ep3, &sparse_title, Some(&sparse_map), today);
+    assert!(d1.allowed, "ep 1 should be allowed when authoritative=2");
+    assert_eq!(d1.aired_episode_count, Some(2));
+    assert!(d2.allowed, "ep 2 aired on 2026-04-12");
+    assert!(!d3.allowed, "ep 3 airs in future 2026-04-19");
+
+    let future_specials = vec![EpisodeMetadata {
+        season_number: 0,
+        episode_number: 1,
+        absolute_number: None,
+        name: Some("OVA 1".to_owned()),
+        air_date: Some(NaiveDate::from_ymd_opt(2026, 8, 1).unwrap()),
+        canon_status: CanonStatus::Canon,
+    }];
+    let specials_title = TitleMetadata {
+        name: "Specials Only Show".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        aired_episode_count: None,
+        episodes: future_specials.clone(),
+    };
+    let specials_map = AnimeEpisodeMap::build(&future_specials, None, &[], None);
+    let s00_pack = ParsedRelease {
+        raw_title: "Specials.Only.Show.S00.1080p.WEB-DL".to_owned(),
+        release_type: ReleaseType::SeasonPack,
+        season: Some(0),
+        seasons: vec![0],
+        ..ParsedRelease::default()
+    };
+    let d_s00 = evaluate_aired_guard(&s00_pack, &specials_title, Some(&specials_map), today);
+    assert!(
+        !d_s00.allowed,
+        "future S00 pack must not bypass date validation"
+    );
+}

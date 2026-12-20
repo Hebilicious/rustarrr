@@ -109,7 +109,15 @@ proptest! {
 
     #[test]
     fn mixed_explicit_and_synthesized_absolutes_preserve_bijection_or_reject_duplicates(
-        explicit_opts in prop::collection::vec(prop::option::of(1u32..=25), 1..=15),
+        explicit_opts in prop::collection::vec(
+            prop_oneof![
+                3 => Just(None),
+                3 => (1u32..=25).prop_map(Some),
+                1 => Just(Some(u32::MAX)),
+                1 => Just(Some(u32::MAX - 1)),
+            ],
+            1..=15,
+        ),
     ) {
         let base_date = NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
         let episodes: Vec<EpisodeMetadata> = explicit_opts
