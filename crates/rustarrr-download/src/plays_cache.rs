@@ -251,12 +251,6 @@ fn remove_unretained_children(
             let contains_retained = retained_paths.iter().any(|r| r.starts_with(&safe_child));
             if contains_retained {
                 remove_unretained_children(&safe_child, plays_dir, retained_paths, deleted_paths)?;
-                let is_empty = std::fs::read_dir(&safe_child)
-                    .map(|mut it| it.next().is_none())
-                    .unwrap_or(false);
-                if is_empty {
-                    let _ = std::fs::remove_dir(&safe_child);
-                }
             } else {
                 std::fs::remove_dir_all(&safe_child).map_err(|e| {
                     DownloadError::Io(format!("failed removing unretained subdirectory: {e}"))

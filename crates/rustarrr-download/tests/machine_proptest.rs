@@ -512,6 +512,76 @@ proptest! {
         }
         prop_assert_eq!(machine.state(), OrchestratorState::Seeding);
 
+        let spawn_seeding = || {
+            let mut m = DownloadMachine::new(protocol, None, policy);
+            let mut mdl = IndependentModel::new(protocol, None, policy);
+            for (i, action) in prefix.iter().enumerate() {
+                let exp = mdl.advance(action);
+                let res = m.apply(to_event(action, i));
+                assert!(exp.accepted && res.is_ok());
+            }
+            (m, mdl)
+        };
+
+        let exact_ratio_upload = total_bytes
+            .saturating_mul(u64::from(target_ratio_bps))
+            .div_ceil(10_000);
+        for (uploaded, expect_done) in [
+            (exact_ratio_upload.saturating_sub(1), exact_ratio_upload == 0),
+            (exact_ratio_upload, true),
+            (exact_ratio_upload.saturating_add(1), true),
+        ] {
+            let (mut m, mut mdl) = spawn_seeding();
+            let act = StepAction::SeedingProgress {
+                uploaded,
+                total: total_bytes,
+                elapsed: 0,
+            };
+            let exp = mdl.advance(&act);
+            let effects = m.apply(to_event(&act, 100)).unwrap();
+            prop_assert!(exp.accepted);
+            prop_assert_eq!(m.state(), mdl.state);
+            prop_assert_eq!(
+                m.state() == OrchestratorState::Completed,
+                expect_done
+            );
+            prop_assert_eq!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, MachineEffect::RemoveTorrentKeepFiles { .. })),
+                expect_done
+            );
+        }
+
+        if let Some(limit) = max_seed_secs {
+            for (elapsed, expect_done) in [
+                (limit - 1, false),
+                (limit, true),
+                (limit + 1, true),
+            ] {
+                let (mut m, mut mdl) = spawn_seeding();
+                let act = StepAction::SeedingProgress {
+                    uploaded: 0,
+                    total: total_bytes,
+                    elapsed,
+                };
+                let exp = mdl.advance(&act);
+                let effects = m.apply(to_event(&act, 200)).unwrap();
+                prop_assert!(exp.accepted);
+                prop_assert_eq!(m.state(), mdl.state);
+                prop_assert_eq!(
+                    m.state() == OrchestratorState::Completed,
+                    expect_done
+                );
+                prop_assert_eq!(
+                    effects
+                        .iter()
+                        .any(|e| matches!(e, MachineEffect::RemoveTorrentKeepFiles { .. })),
+                    expect_done
+                );
+            }
+        }
+
         let mut hit_completed_from_seeding = false;
         let mut steps: Vec<StepAction> = seeding_actions
             .into_iter()
