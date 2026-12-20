@@ -827,10 +827,37 @@ impl Store {
         release_link: Option<(&str, &MediaTarget)>,
         event: Option<(&str, JsonValue)>,
     ) -> StoreResult<(DownloadCheckpoint, Option<EventRecord>)> {
+        self.upsert_download_checkpoint_inner(checkpoint, release_link, event, false)
+            .await?
+            .ok_or_else(|| StoreError::NotFound {
+                table: "download",
+                id: checkpoint.item.id.clone(),
+            })
+    }
+
+    pub async fn update_existing_download_checkpoint_atomic(
+        &self,
+        checkpoint: &DownloadCheckpoint,
+        event: Option<(&str, JsonValue)>,
+    ) -> StoreResult<Option<(DownloadCheckpoint, Option<EventRecord>)>> {
+        self.upsert_download_checkpoint_inner(checkpoint, None, event, true)
+            .await
+    }
+
+    async fn upsert_download_checkpoint_inner(
+        &self,
+        checkpoint: &DownloadCheckpoint,
+        release_link: Option<(&str, &MediaTarget)>,
+        event: Option<(&str, JsonValue)>,
+        require_existing: bool,
+    ) -> StoreResult<Option<(DownloadCheckpoint, Option<EventRecord>)>> {
         let _guard = self.write_lock.lock().await;
         let current = self.load_download_lifecycle(&checkpoint.item.id).await?;
         let next = match current {
             None => {
+                if require_existing {
+                    return Ok(None);
+                }
                 if checkpoint.imported {
                     return Err(StoreError::InvalidInput(
                         "cannot create a download checkpoint already marked imported".to_owned(),
@@ -871,6 +898,9 @@ impl Store {
             "BEGIN TRANSACTION; \
              LET $dl = type::record('download', $download_id); \
              LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+             IF $require_existing AND $existing_dl = NONE { \
+                THROW 'download_removed'; \
+             }; \
              IF $expected_state IS NONE AND $existing_dl != NONE { \
                 THROW 'concurrent download lifecycle conflict'; \
              }; \
@@ -928,6 +958,9 @@ impl Store {
             "BEGIN TRANSACTION; \
              LET $dl = type::record('download', $download_id); \
              LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+             IF $require_existing AND $existing_dl = NONE { \
+                THROW 'download_removed'; \
+             }; \
              IF $expected_state IS NONE AND $existing_dl != NONE { \
                 THROW 'concurrent download lifecycle conflict'; \
              }; \
@@ -979,6 +1012,7 @@ impl Store {
             .db
             .query(query)
             .bind(("download_id", checkpoint.item.id.clone()))
+            .bind(("require_existing", require_existing))
             .bind(("expected_state", expected_state))
             .bind(("expected_imported", expected_imported))
             .bind(("release_id", release_id))
@@ -1015,7 +1049,19 @@ impl Store {
             false
         };
 
-        let mut response = builder.await?.check()?;
+        let mut response = match builder.await {
+            Ok(resp) => match resp.check() {
+                Ok(checked) => checked,
+                Err(err) if require_existing && err.to_string().contains("download_removed") => {
+                    return Ok(None);
+                }
+                Err(err) => return Err(StoreError::Database(err.to_string())),
+            },
+            Err(err) if require_existing && err.to_string().contains("download_removed") => {
+                return Ok(None);
+            }
+            Err(err) => return Err(StoreError::Database(err.to_string())),
+        };
 
         let ret = txn_return_index(&response);
         let dl_row: Option<DownloadCheckpointRow> = response.take((ret, "download"))?;
@@ -1031,7 +1077,7 @@ impl Store {
             })?
             .into_checkpoint()?;
         let ev = ev_row.map(EventLogRow::into_record).transpose()?;
-        Ok((saved, ev))
+        Ok(Some((saved, ev)))
     }
 
     pub async fn import_media_file_atomic(

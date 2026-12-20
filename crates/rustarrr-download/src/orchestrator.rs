@@ -342,7 +342,7 @@ impl DownloadOrchestrator {
         )
     }
 
-    async fn persist_job(
+    async fn persist_new_job(
         &self,
         job: &ManagedJob,
         release_link: Option<(&str, &MediaTarget)>,
@@ -353,6 +353,27 @@ impl DownloadOrchestrator {
             .upsert_download_checkpoint_atomic(&checkpoint, release_link, event)
             .await?;
         Ok(())
+    }
+
+    async fn persist_job(
+        &self,
+        job: &ManagedJob,
+        _release_link: Option<(&str, &MediaTarget)>,
+        event: Option<(&str, serde_json::Value)>,
+    ) -> DownloadResult<()> {
+        let checkpoint = job.to_checkpoint()?;
+        match self
+            .store
+            .update_existing_download_checkpoint_atomic(&checkpoint, event)
+            .await?
+        {
+            Some(_) => Ok(()),
+            None => Err(DownloadError::NotFound(job.download_id.clone())),
+        }
+    }
+
+    pub async fn forget_download(&self, download_id: &str) {
+        self.jobs.write().await.remove(download_id);
     }
 
     pub async fn get_snapshot(&self, download_id: &str) -> Option<DownloadSnapshot> {
@@ -411,7 +432,7 @@ impl DownloadOrchestrator {
         };
 
         let link = spec.release_id.as_deref().zip(spec.target.as_ref());
-        self.persist_job(
+        self.persist_new_job(
             &job,
             link,
             Some((
@@ -954,14 +975,22 @@ impl DownloadOrchestrator {
             return Ok(snap);
         }
 
-        match job.machine.protocol() {
-            DownloadProtocol::RealDebrid => self.poll_real_debrid(&mut job).await?,
-            DownloadProtocol::BitTorrent => self.poll_bittorrent(&mut job).await?,
-            DownloadProtocol::QBittorrent => self.poll_qbittorrent(&mut job).await?,
+        let poll_res = match job.machine.protocol() {
+            DownloadProtocol::RealDebrid => self.poll_real_debrid(&mut job).await,
+            DownloadProtocol::BitTorrent => self.poll_bittorrent(&mut job).await,
+            DownloadProtocol::QBittorrent => self.poll_qbittorrent(&mut job).await,
+        };
+        if let Err(DownloadError::NotFound(id)) = poll_res {
+            self.jobs.write().await.remove(download_id);
+            return Err(DownloadError::NotFound(id));
         }
+        poll_res?;
 
         let snap = job.to_snapshot();
-        self.jobs.write().await.insert(job.download_id.clone(), job);
+        let mut jobs = self.jobs.write().await;
+        if jobs.contains_key(&job.download_id) {
+            jobs.insert(job.download_id.clone(), job);
+        }
         Ok(snap)
     }
 
@@ -1409,7 +1438,10 @@ impl DownloadOrchestrator {
 
         self.persist_job(&job, None, None).await?;
         let snap = job.to_snapshot();
-        self.jobs.write().await.insert(job.download_id.clone(), job);
+        let mut jobs = self.jobs.write().await;
+        if jobs.contains_key(&job.download_id) {
+            jobs.insert(job.download_id.clone(), job);
+        }
         Ok(snap)
     }
 
@@ -1418,6 +1450,27 @@ impl DownloadOrchestrator {
         download_id: &str,
         delete_files: bool,
         reason: Option<String>,
+    ) -> DownloadResult<DownloadSnapshot> {
+        self.cancel_download_inner(download_id, delete_files, reason, false)
+            .await
+    }
+
+    pub async fn cancel_active_download(
+        &self,
+        download_id: &str,
+        delete_files: bool,
+        reason: Option<String>,
+    ) -> DownloadResult<DownloadSnapshot> {
+        self.cancel_download_inner(download_id, delete_files, reason, true)
+            .await
+    }
+
+    async fn cancel_download_inner(
+        &self,
+        download_id: &str,
+        delete_files: bool,
+        reason: Option<String>,
+        forbid_completed: bool,
     ) -> DownloadResult<DownloadSnapshot> {
         let lock = self.job_lock(download_id).await;
         let _job_guard = lock.lock().await;
@@ -1429,6 +1482,22 @@ impl DownloadOrchestrator {
             .get(download_id)
             .cloned()
             .ok_or_else(|| DownloadError::NotFound(download_id.to_owned()))?;
+
+        if forbid_completed
+            && matches!(
+                job.machine.state(),
+                OrchestratorState::Completed
+                    | OrchestratorState::Seeding
+                    | OrchestratorState::Imported
+                    | OrchestratorState::Failed
+                    | OrchestratorState::Cancelled
+            )
+        {
+            return Err(DownloadError::InvalidTransition {
+                from: job.machine.state(),
+                event: "cancel_active",
+            });
+        }
 
         let mut candidate = job.machine.clone();
         let effects = candidate.apply(OrchestratorEvent::Cancel {
@@ -1453,7 +1522,10 @@ impl DownloadOrchestrator {
         )
         .await?;
         let snap = job.to_snapshot();
-        self.jobs.write().await.insert(job.download_id.clone(), job);
+        let mut jobs = self.jobs.write().await;
+        if jobs.contains_key(&job.download_id) {
+            jobs.insert(job.download_id.clone(), job);
+        }
         Ok(snap)
     }
 }

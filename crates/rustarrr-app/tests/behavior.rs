@@ -850,6 +850,74 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
         ),
         "cancelling an already-cancelled download must fail with InvalidState, got {second_cancel:?}"
     );
+
+    backend.qb_completed.store(false, Ordering::Release);
+    let racing = ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            title_id: Some("title-1".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start racing magnet");
+    let poll_entered = Arc::new(tokio::sync::Notify::new());
+    let release_poll = Arc::new(tokio::sync::Notify::new());
+    *backend.qb_poll_gate.lock().await =
+        Some((Arc::clone(&poll_entered), Arc::clone(&release_poll)));
+    backend.qb_completed.store(true, Ordering::Release);
+
+    let poll_task = tokio::spawn({
+        let ctx = ctx.clone();
+        async move {
+            ctx.poll_downloads_once().await;
+        }
+    });
+    tokio::time::timeout(HANG_GUARD, poll_entered.notified())
+        .await
+        .expect("poll must reach backend response barrier");
+
+    let cancel_task = tokio::spawn({
+        let ctx = ctx.clone();
+        let id = racing.download_id.clone();
+        async move {
+            ctx.download_cancel(DownloadCancelInput {
+                download_id: id,
+                delete_data: Some(true),
+            })
+            .await
+        }
+    });
+    tokio::task::yield_now().await;
+    release_poll.notify_one();
+
+    tokio::time::timeout(HANG_GUARD, poll_task)
+        .await
+        .expect("poll join timeout")
+        .expect("poll join");
+    let race_cancel = tokio::time::timeout(HANG_GUARD, cancel_task)
+        .await
+        .expect("cancel join timeout")
+        .expect("cancel join");
+    assert!(
+        matches!(
+            race_cancel,
+            Err(DownloadCancelFailure::InvalidState {
+                state: DownloadState::Completed,
+                ..
+            })
+        ),
+        "concurrent download.cancel arriving during completing poll must be rejected under job_lock, got {race_cancel:?}"
+    );
+    assert_eq!(
+        backend.qb_delete_files_cancels.load(Ordering::Acquire),
+        0,
+        "concurrent cancel against completing download must never send deleteFiles=true to backend"
+    );
+    assert_eq!(
+        ctx.download_state(&racing.download_id).await,
+        Some(DownloadState::Completed)
+    );
 }
 
 #[tokio::test]

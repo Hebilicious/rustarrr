@@ -840,6 +840,86 @@ async fn library_remove_cleans_db_files_jellyfin_and_downloads_and_title_find_me
     assert!(removed_with_failed.removed_from_db);
     assert_eq!(removed_with_failed.cancelled_downloads, 0);
 
+    dl_ctx
+        .library_add(LibraryAddInput {
+            title_id: "inflight-remove-film".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Inflight Remove Film".to_owned(),
+            year: Some(2025),
+            profile_id: None,
+            seasons: None,
+            monitored: Some(true),
+            search_now: Some(false),
+        })
+        .await
+        .expect("add inflight-remove title");
+    let inflight_dl = dl_ctx
+        .download_magnet(DownloadMagnetInput {
+            magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            title_id: Some("inflight-remove-film".to_owned()),
+            protocol: Some(DownloadProtocol::QBittorrent),
+            sequential: Some(false),
+        })
+        .await
+        .expect("start inflight download");
+
+    let poll_entered = Arc::new(tokio::sync::Notify::new());
+    let release_poll = Arc::new(tokio::sync::Notify::new());
+    *dl_backend.qb_poll_gate.lock().await =
+        Some((Arc::clone(&poll_entered), Arc::clone(&release_poll)));
+    let inflight_poll = tokio::spawn({
+        let dl_ctx = dl_ctx.clone();
+        async move {
+            dl_ctx.poll_downloads_once().await;
+        }
+    });
+    tokio::time::timeout(HANG_GUARD, poll_entered.notified())
+        .await
+        .expect("inflight poll must reach backend barrier");
+
+    let cancels_before = dl_backend.qb_cancels.load(Ordering::Acquire);
+    let removed_during_poll = dl_ctx
+        .library_remove(LibraryRemoveInput {
+            title_id: "inflight-remove-film".to_owned(),
+            delete_files: Some(true),
+            cancel_downloads: Some(false),
+        })
+        .await
+        .expect("library.remove(cancelDownloads=false) during in-flight poll");
+    assert!(removed_during_poll.removed_from_db);
+    assert_eq!(removed_during_poll.cancelled_downloads, 0);
+    assert_eq!(
+        dl_backend.qb_cancels.load(Ordering::Acquire),
+        cancels_before,
+        "cancelDownloads=false during in-flight poll must not cancel remote download"
+    );
+
+    release_poll.notify_one();
+    tokio::time::timeout(HANG_GUARD, inflight_poll)
+        .await
+        .expect("inflight poll join timeout")
+        .expect("inflight poll join");
+
+    assert!(
+        store
+            .get_download(&inflight_dl.download_id)
+            .await
+            .expect("check store after inflight poll settled")
+            .is_none(),
+        "settling an in-flight poll must never resurrect a download deleted by library.remove(cancelDownloads=false)"
+    );
+    let dl_list_after = dl_ctx
+        .download_list(DownloadListInput::default())
+        .await
+        .expect("download.list after inflight remove");
+    assert!(
+        !dl_list_after
+            .items
+            .iter()
+            .any(|item| item.download_id == inflight_dl.download_id),
+        "deleted download must remain absent from download.list after in-flight poll settles"
+    );
+
     jf_handle.abort();
 }
 

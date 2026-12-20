@@ -31,6 +31,7 @@ use rustarrr_store::{
 };
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
 
 fn ebml_vint_size(len: usize) -> Vec<u8> {
@@ -649,12 +650,16 @@ pub async fn seed_fixture_store(
     )
 }
 
+pub type PollGate = Arc<AsyncMutex<Option<(Arc<Notify>, Arc<Notify>)>>>;
+
 pub struct MockDownloadBackend {
     pub rd_submits: Arc<AtomicUsize>,
     pub rd_cancels: Arc<AtomicUsize>,
     pub qb_submits: Arc<AtomicUsize>,
     pub qb_cancels: Arc<AtomicUsize>,
+    pub qb_delete_files_cancels: Arc<AtomicUsize>,
     pub qb_completed: Arc<AtomicBool>,
+    pub qb_poll_gate: PollGate,
     pub rd_base_url: String,
     pub qb_base_url: String,
     _server: JoinHandle<()>,
@@ -675,7 +680,9 @@ pub async fn attach_mock_downloads(
     let rd_cancels = Arc::new(AtomicUsize::new(0));
     let qb_submits = Arc::new(AtomicUsize::new(0));
     let qb_cancels = Arc::new(AtomicUsize::new(0));
+    let qb_delete_files_cancels = Arc::new(AtomicUsize::new(0));
     let qb_completed = Arc::new(AtomicBool::new(false));
+    let qb_poll_gate: PollGate = Arc::new(AsyncMutex::new(None));
     let content_file = dl_root.join("completed.mkv");
     let _ = std::fs::write(&content_file, b"mock-media-payload");
     let content_path_str = content_file.to_string_lossy().into_owned();
@@ -684,7 +691,9 @@ pub async fn attach_mock_downloads(
     let rd_del_c = Arc::clone(&rd_cancels);
     let qb_sub_c = Arc::clone(&qb_submits);
     let qb_del_c = Arc::clone(&qb_cancels);
+    let qb_del_files_c = Arc::clone(&qb_delete_files_cancels);
     let qb_done_c = Arc::clone(&qb_completed);
+    let qb_gate_c = Arc::clone(&qb_poll_gate);
 
     let router = Router::new()
         .route("/torrents", get(|| async { (StatusCode::OK, Json(json!([]))) }))
@@ -748,8 +757,14 @@ pub async fn attach_mock_downloads(
             "/api/v2/torrents/info",
             get(move || {
                 let done = Arc::clone(&qb_done_c);
+                let gate = Arc::clone(&qb_gate_c);
                 let path = content_path_str.clone();
                 async move {
+                    let maybe_gate = gate.lock().await.take();
+                    if let Some((entered, release)) = maybe_gate {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
                     let is_done = done.load(Ordering::Acquire);
                     (
                         StatusCode::OK,
@@ -776,10 +791,14 @@ pub async fn attach_mock_downloads(
         )
         .route(
             "/api/v2/torrents/delete",
-            post(move || {
+            post(move |body: String| {
                 let c = Arc::clone(&qb_del_c);
+                let df = Arc::clone(&qb_del_files_c);
                 async move {
                     c.fetch_add(1, Ordering::AcqRel);
+                    if body.contains("deleteFiles=true") {
+                        df.fetch_add(1, Ordering::AcqRel);
+                    }
                     (StatusCode::OK, "Ok.")
                 }
             }),
@@ -832,7 +851,9 @@ pub async fn attach_mock_downloads(
             rd_cancels,
             qb_submits,
             qb_cancels,
+            qb_delete_files_cancels,
             qb_completed,
+            qb_poll_gate,
             rd_base_url: base_url.clone(),
             qb_base_url: base_url,
             _server: server,

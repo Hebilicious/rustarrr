@@ -1340,6 +1340,12 @@ impl AppContext {
                 },
             })?;
 
+        if let Some(orch) = &self.download_orchestrator {
+            for dl_id in &targets.active_download_ids {
+                orch.forget_download(dl_id).await;
+            }
+        }
+
         Ok(LibraryRemoveOutput {
             title_id: input.title_id,
             removed_from_db: report.db_deleted,
@@ -2031,56 +2037,37 @@ impl AppContext {
             });
         };
 
-        let Some(snap) = orch.get_snapshot(&input.download_id).await else {
-            if matches!(
-                cur_state,
-                DownloadState::Completed | DownloadState::Seeding | DownloadState::Failed
-            ) {
-                return Err(DownloadCancelFailure::InvalidState {
-                    download_id: input.download_id,
-                    state: cur_state,
-                    message: format!("download is already in terminal state {cur_state:?}"),
-                });
-            }
-            return Err(DownloadCancelFailure::ClientUnavailable {
-                message: format!(
-                    "Download '{}' is not managed by the active orchestrator.",
-                    input.download_id
-                ),
-            });
-        };
-
-        if matches!(
-            snap.state,
-            OrchestratorState::Completed
-                | OrchestratorState::Seeding
-                | OrchestratorState::Imported
-                | OrchestratorState::Failed
-                | OrchestratorState::Cancelled
-        ) {
-            let snap_state = from_domain_download_state(snap.state.to_domain_state());
-            return Err(DownloadCancelFailure::InvalidState {
-                download_id: input.download_id,
-                state: snap_state,
-                message: format!(
-                    "cannot cancel download in completed or terminal state {:?}",
-                    snap.state
-                ),
-            });
-        }
-
-        orch.cancel_download(
+        orch.cancel_active_download(
             &input.download_id,
             delete_data,
             Some("Cancelled by client".to_owned()),
         )
         .await
         .map_err(|err| match err {
-            DownloadError::InvalidTransition { .. } => DownloadCancelFailure::InvalidState {
+            DownloadError::InvalidTransition { from, .. } => DownloadCancelFailure::InvalidState {
                 download_id: input.download_id.clone(),
-                state: cur_state,
+                state: from_domain_download_state(from.to_domain_state()),
                 message: err.to_string(),
             },
+            DownloadError::NotFound(_) => {
+                if matches!(
+                    cur_state,
+                    DownloadState::Completed | DownloadState::Seeding | DownloadState::Failed
+                ) {
+                    DownloadCancelFailure::InvalidState {
+                        download_id: input.download_id.clone(),
+                        state: cur_state,
+                        message: format!("download is already in terminal state {cur_state:?}"),
+                    }
+                } else {
+                    DownloadCancelFailure::ClientUnavailable {
+                        message: format!(
+                            "Download '{}' is not managed by the active orchestrator.",
+                            input.download_id
+                        ),
+                    }
+                }
+            }
             other => DownloadCancelFailure::ClientUnavailable {
                 message: other.to_string(),
             },
