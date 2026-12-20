@@ -59,6 +59,11 @@ DEFINE FIELD IF NOT EXISTS downloaded_bytes ON TABLE download TYPE int DEFAULT 0
 DEFINE FIELD IF NOT EXISTS output_path ON TABLE download TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS error ON TABLE download TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS imported ON TABLE download TYPE bool DEFAULT false;
+DEFINE FIELD IF NOT EXISTS external_id ON TABLE download TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS orchestrator_state ON TABLE download TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS failure_cause ON TABLE download TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS request ON TABLE download TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS rerouted_from ON TABLE download TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE download TYPE datetime DEFAULT time::now();
 
 DEFINE TABLE IF NOT EXISTS media_file SCHEMAFULL;

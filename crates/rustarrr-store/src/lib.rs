@@ -21,9 +21,10 @@ use surrealdb::{IndexedResults, Surreal};
 use tokio::sync::Mutex;
 
 use crate::codec::{
-    DownloadRow, EpisodeRow, EventLogRow, IndexerRow, MediaFileRow, ProfileRow, RulePackRow,
-    RuleScoreRow, SeasonRow, SubtitleFileRow, TitleRow, canon_status_to_str,
-    download_protocol_to_str, download_state_from_str, download_state_to_str, media_kind_to_str,
+    DownloadCheckpointRow, DownloadRow, EpisodeRow, EventLogRow, IndexerRow, MediaFileRow,
+    ProfileRow, RulePackRow, RuleScoreRow, SeasonRow, SubtitleFileRow, TitleRow,
+    canon_status_to_str, download_protocol_to_str, download_state_from_str, download_state_to_str,
+    media_kind_to_str,
 };
 use crate::download_lifecycle::{
     DownloadLifecycle, transition_grab, transition_import, transition_progress,
@@ -31,8 +32,8 @@ use crate::download_lifecycle::{
 pub use crate::error::{StoreError, StoreResult};
 pub use crate::events::EventSubscription;
 pub use crate::types::{
-    DeleteScope, DeleteTargets, DownloadStateUpdate, EventRecord, GrabAttempt, GrabProvenance,
-    IndexerRecord, MediaTarget, MissingSubtitleTarget, ProfileRecord, RecordRef,
+    DeleteScope, DeleteTargets, DownloadCheckpoint, DownloadStateUpdate, EventRecord, GrabAttempt,
+    GrabProvenance, IndexerRecord, MediaTarget, MissingSubtitleTarget, ProfileRecord, RecordRef,
     ReleaseEvaluationSummary, RulePackRecord, StoreConfig, StoreCredentials, StoreEndpoint,
     TitleSearchHit,
 };
@@ -672,6 +673,266 @@ impl Store {
             .ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
             .into_record()?;
         Ok((dl, ev))
+    }
+
+    pub async fn get_download(&self, download_id: &str) -> StoreResult<Option<DownloadItem>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('download', $id)")
+            .bind(("id", download_id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<DownloadRow> = response.take(0)?;
+        row.map(DownloadRow::into_domain).transpose()
+    }
+
+    pub async fn list_downloads(&self) -> StoreResult<Vec<DownloadItem>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM download ORDER BY updated_at ASC")
+            .await?
+            .check()?;
+        let rows: Vec<DownloadRow> = response.take(0)?;
+        rows.into_iter().map(DownloadRow::into_domain).collect()
+    }
+
+    pub async fn get_download_checkpoint(
+        &self,
+        download_id: &str,
+    ) -> StoreResult<Option<DownloadCheckpoint>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('download', $id)")
+            .bind(("id", download_id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<DownloadCheckpointRow> = response.take(0)?;
+        row.map(DownloadCheckpointRow::into_checkpoint).transpose()
+    }
+
+    pub async fn list_download_checkpoints(&self) -> StoreResult<Vec<DownloadCheckpoint>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM download ORDER BY updated_at ASC")
+            .await?
+            .check()?;
+        let rows: Vec<DownloadCheckpointRow> = response.take(0)?;
+        rows.into_iter()
+            .map(DownloadCheckpointRow::into_checkpoint)
+            .collect()
+    }
+
+    pub async fn upsert_download_checkpoint_atomic(
+        &self,
+        checkpoint: &DownloadCheckpoint,
+        release_link: Option<(&str, &MediaTarget)>,
+        event: Option<(&str, JsonValue)>,
+    ) -> StoreResult<(DownloadCheckpoint, Option<EventRecord>)> {
+        let _guard = self.write_lock.lock().await;
+        let current = self.load_download_lifecycle(&checkpoint.item.id).await?;
+        let next = match current {
+            None => {
+                if checkpoint.imported {
+                    return Err(StoreError::InvalidInput(
+                        "cannot create a download checkpoint already marked imported".to_owned(),
+                    ));
+                }
+                transition_grab(None, checkpoint.item.state)?
+            }
+            Some(existing) => {
+                if checkpoint.imported && !existing.to_persisted().imported {
+                    transition_import(existing)?
+                } else {
+                    transition_progress(existing, checkpoint.item.state)?
+                }
+            }
+        };
+
+        let expected_state =
+            current.map(|c| download_state_to_str(c.to_persisted().state).to_owned());
+        let expected_imported = current.map(|c| c.to_persisted().imported);
+
+        let total_bytes = i64::try_from(checkpoint.item.total_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "total_bytes overflow: {}",
+                checkpoint.item.total_bytes
+            ))
+        })?;
+        let downloaded_bytes = i64::try_from(checkpoint.item.downloaded_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "downloaded_bytes overflow: {}",
+                checkpoint.item.downloaded_bytes
+            ))
+        })?;
+        let release_id = release_link.map(|(rid, _)| rid.to_owned());
+        let target_rec =
+            release_link.map(|(_, target)| RecordId::new(target.table(), target.id().to_owned()));
+
+        let query = if event.is_some() {
+            "BEGIN TRANSACTION; \
+             LET $dl = type::record('download', $download_id); \
+             LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+             IF $expected_state IS NONE AND $existing_dl != NONE { \
+                THROW 'concurrent download lifecycle conflict'; \
+             }; \
+             IF $expected_state IS NOT NONE AND ($existing_dl = NONE OR $existing_dl.state != $expected_state OR $existing_dl.imported != $expected_imported) { \
+                THROW 'concurrent download lifecycle conflict'; \
+             }; \
+             IF $release_id IS NOT NONE { \
+                LET $rel = type::record('release', $release_id); \
+                IF (SELECT VALUE id FROM ONLY $rel) = NONE { \
+                    THROW 'release not found'; \
+                }; \
+                IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'grab target not found'; \
+                }; \
+             }; \
+             LET $dl_row = (UPSERT ONLY $dl SET \
+                protocol = $protocol, \
+                name = $name, \
+                state = $state, \
+                progress_bps = $progress_bps, \
+                total_bytes = $total_bytes, \
+                downloaded_bytes = $downloaded_bytes, \
+                output_path = $output_path, \
+                error = $error, \
+                imported = $imported, \
+                external_id = $external_id, \
+                orchestrator_state = $orchestrator_state, \
+                failure_cause = $failure_cause, \
+                request = $request, \
+                rerouted_from = $rerouted_from, \
+                updated_at = time::now() \
+             RETURN AFTER); \
+             IF $release_id IS NOT NONE { \
+                LET $rel = type::record('release', $release_id); \
+                DELETE grabbed_as WHERE out = $dl AND in != $rel; \
+                IF array::len(SELECT VALUE id FROM grabbed_as WHERE in = $rel AND out = $dl) = 0 { \
+                    RELATE $rel->grabbed_as->$dl SET grabbed_at = time::now(); \
+                }; \
+                DELETE grabbed_for WHERE in = $dl AND out != $target; \
+                IF array::len(SELECT VALUE id FROM grabbed_for WHERE in = $dl AND out = $target) = 0 { \
+                    RELATE $dl->grabbed_for->$target; \
+                }; \
+             }; \
+             LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+             LET $ev = (CREATE ONLY event_log SET \
+                seq = $counter.seq, \
+                event_type = $event_type, \
+                entity_id = $download_id, \
+                payload = $event_payload, \
+                occurred_at = time::now() \
+             RETURN AFTER); \
+             RETURN { download: $dl_row, event: $ev }; \
+             COMMIT TRANSACTION;"
+        } else {
+            "BEGIN TRANSACTION; \
+             LET $dl = type::record('download', $download_id); \
+             LET $existing_dl = (SELECT state, imported FROM ONLY $dl); \
+             IF $expected_state IS NONE AND $existing_dl != NONE { \
+                THROW 'concurrent download lifecycle conflict'; \
+             }; \
+             IF $expected_state IS NOT NONE AND ($existing_dl = NONE OR $existing_dl.state != $expected_state OR $existing_dl.imported != $expected_imported) { \
+                THROW 'concurrent download lifecycle conflict'; \
+             }; \
+             IF $release_id IS NOT NONE { \
+                LET $rel = type::record('release', $release_id); \
+                IF (SELECT VALUE id FROM ONLY $rel) = NONE { \
+                    THROW 'release not found'; \
+                }; \
+                IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'grab target not found'; \
+                }; \
+             }; \
+             LET $dl_row = (UPSERT ONLY $dl SET \
+                protocol = $protocol, \
+                name = $name, \
+                state = $state, \
+                progress_bps = $progress_bps, \
+                total_bytes = $total_bytes, \
+                downloaded_bytes = $downloaded_bytes, \
+                output_path = $output_path, \
+                error = $error, \
+                imported = $imported, \
+                external_id = $external_id, \
+                orchestrator_state = $orchestrator_state, \
+                failure_cause = $failure_cause, \
+                request = $request, \
+                rerouted_from = $rerouted_from, \
+                updated_at = time::now() \
+             RETURN AFTER); \
+             IF $release_id IS NOT NONE { \
+                LET $rel = type::record('release', $release_id); \
+                DELETE grabbed_as WHERE out = $dl AND in != $rel; \
+                IF array::len(SELECT VALUE id FROM grabbed_as WHERE in = $rel AND out = $dl) = 0 { \
+                    RELATE $rel->grabbed_as->$dl SET grabbed_at = time::now(); \
+                }; \
+                DELETE grabbed_for WHERE in = $dl AND out != $target; \
+                IF array::len(SELECT VALUE id FROM grabbed_for WHERE in = $dl AND out = $target) = 0 { \
+                    RELATE $dl->grabbed_for->$target; \
+                }; \
+             }; \
+             RETURN { download: $dl_row }; \
+             COMMIT TRANSACTION;"
+        };
+
+        let mut builder = self
+            .db
+            .query(query)
+            .bind(("download_id", checkpoint.item.id.clone()))
+            .bind(("expected_state", expected_state))
+            .bind(("expected_imported", expected_imported))
+            .bind(("release_id", release_id))
+            .bind(("target", target_rec))
+            .bind((
+                "protocol",
+                download_protocol_to_str(checkpoint.item.protocol).to_owned(),
+            ))
+            .bind(("name", checkpoint.item.name.clone()))
+            .bind(("state", download_state_to_str(next.state).to_owned()))
+            .bind(("imported", next.imported))
+            .bind(("progress_bps", i64::from(checkpoint.item.progress_bps)))
+            .bind(("total_bytes", total_bytes))
+            .bind(("downloaded_bytes", downloaded_bytes))
+            .bind(("output_path", checkpoint.item.output_path.clone()))
+            .bind(("error", checkpoint.item.error.clone()))
+            .bind(("external_id", checkpoint.external_id.clone()))
+            .bind(("orchestrator_state", checkpoint.orchestrator_state.clone()))
+            .bind(("failure_cause", checkpoint.failure_cause.clone()))
+            .bind(("request", checkpoint.request.clone()))
+            .bind((
+                "rerouted_from",
+                checkpoint
+                    .rerouted_from
+                    .map(|p| download_protocol_to_str(p).to_owned()),
+            ));
+
+        let has_event = if let Some((event_type, event_payload)) = event {
+            builder = builder
+                .bind(("event_type", event_type.to_owned()))
+                .bind(("event_payload", event_payload));
+            true
+        } else {
+            false
+        };
+
+        let mut response = builder.await?.check()?;
+
+        let ret = txn_return_index(&response);
+        let dl_row: Option<DownloadCheckpointRow> = response.take((ret, "download"))?;
+        let ev_row: Option<EventLogRow> = if has_event {
+            response.take((ret, "event"))?
+        } else {
+            None
+        };
+        let saved = dl_row
+            .ok_or_else(|| StoreError::NotFound {
+                table: "download",
+                id: checkpoint.item.id.clone(),
+            })?
+            .into_checkpoint()?;
+        let ev = ev_row.map(EventLogRow::into_record).transpose()?;
+        Ok((saved, ev))
     }
 
     pub async fn import_media_file_atomic(
