@@ -184,6 +184,9 @@ fn arb_job_event() -> impl Strategy<Value = SubtitleJobEvent> {
             reason: "db error".to_owned(),
         }),
         Just(SubtitleJobEvent::RollbackCompleted),
+        Just(SubtitleJobEvent::RollbackFailed {
+            reason: "rollback io error".to_owned(),
+        }),
         Just(SubtitleJobEvent::StepFailed {
             reason: "io error".to_owned(),
         }),
@@ -201,6 +204,7 @@ enum ModelPhase {
     WritingSidecar,
     CommittingRecord,
     RollingBack,
+    RollbackFailed,
     Ready,
     Failed,
 }
@@ -258,6 +262,9 @@ fn step_independent_model(
             Some(ModelPhase::RollingBack)
         }
         (ModelPhase::RollingBack, SubtitleJobEvent::RollbackCompleted) => Some(ModelPhase::Failed),
+        (ModelPhase::RollingBack, SubtitleJobEvent::RollbackFailed { .. }) => {
+            Some(ModelPhase::RollbackFailed)
+        }
         (
             ModelPhase::Pending
             | ModelPhase::Searching
@@ -285,6 +292,7 @@ fn phase_of(state: &SubtitleJobState) -> ModelPhase {
         SubtitleJobState::WritingSidecar { .. } => ModelPhase::WritingSidecar,
         SubtitleJobState::CommittingRecord { .. } => ModelPhase::CommittingRecord,
         SubtitleJobState::RollingBackSidecar { .. } => ModelPhase::RollingBack,
+        SubtitleJobState::RollbackFailed { .. } => ModelPhase::RollbackFailed,
         SubtitleJobState::Ready { .. } => ModelPhase::Ready,
         SubtitleJobState::Failed { .. } => ModelPhase::Failed,
     }

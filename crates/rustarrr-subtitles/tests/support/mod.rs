@@ -270,6 +270,66 @@ pub fn build_synthetic_tx3g_mp4_with_flags(
     out
 }
 
+pub fn build_oversized_stsz_tx3g_mp4(lang: &[u8; 3], declared_samples: u32) -> Vec<u8> {
+    let mut ftyp_payload = Vec::new();
+    ftyp_payload.extend_from_slice(b"isom");
+    ftyp_payload.extend_from_slice(&0x200u32.to_be_bytes());
+    ftyp_payload.extend_from_slice(b"isommp42");
+    let ftyp = mp4_box(b"ftyp", &ftyp_payload);
+
+    let mut tkhd_body = vec![0u8; 84];
+    tkhd_body[12..16].copy_from_slice(&1u32.to_be_bytes());
+    let tkhd = mp4_box(b"tkhd", &tkhd_body);
+
+    let mut mdhd_body = vec![0u8; 24];
+    mdhd_body[12..16].copy_from_slice(&1000u32.to_be_bytes());
+    mdhd_body[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    mdhd_body[20..22].copy_from_slice(&pack_iso_639_2(lang).to_be_bytes());
+    let mdhd = mp4_box(b"mdhd", &mdhd_body);
+
+    let mut hdlr_body = vec![0u8; 24];
+    hdlr_body[8..12].copy_from_slice(b"sbtl");
+    hdlr_body.extend_from_slice(b"Full Dialogue\0");
+    let hdlr = mp4_box(b"hdlr", &hdlr_body);
+
+    let mut stsd_body = Vec::new();
+    stsd_body.extend_from_slice(&0u32.to_be_bytes());
+    stsd_body.extend_from_slice(&1u32.to_be_bytes());
+    stsd_body.extend_from_slice(&20u32.to_be_bytes());
+    stsd_body.extend_from_slice(b"tx3g");
+    stsd_body.extend_from_slice(&[0u8; 12]);
+    let stsd = mp4_box(b"stsd", &stsd_body);
+
+    let mut stsz_body = Vec::new();
+    stsz_body.extend_from_slice(&0u32.to_be_bytes());
+    stsz_body.extend_from_slice(&10u32.to_be_bytes());
+    stsz_body.extend_from_slice(&declared_samples.to_be_bytes());
+    let stsz = mp4_box(b"stsz", &stsz_body);
+
+    let mut stbl_body = Vec::new();
+    stbl_body.extend_from_slice(&stsd);
+    stbl_body.extend_from_slice(&stsz);
+    let stbl = mp4_box(b"stbl", &stbl_body);
+    let minf = mp4_box(b"minf", &stbl);
+
+    let mut mdia_body = Vec::new();
+    mdia_body.extend_from_slice(&mdhd);
+    mdia_body.extend_from_slice(&hdlr);
+    mdia_body.extend_from_slice(&minf);
+    let mdia = mp4_box(b"mdia", &mdia_body);
+
+    let mut trak_body = Vec::new();
+    trak_body.extend_from_slice(&tkhd);
+    trak_body.extend_from_slice(&mdia);
+    let trak = mp4_box(b"trak", &trak_body);
+    let moov = mp4_box(b"moov", &trak);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&ftyp);
+    out.extend_from_slice(&moov);
+    out
+}
+
 pub fn build_synthetic_speech_wav(
     sample_rate: u32,
     duration_ms: u32,

@@ -298,6 +298,7 @@ struct Mp4TrackSampleTable {
     sample_to_chunk: Vec<(u32, u32)>,
     sample_sizes: Vec<u32>,
     chunk_offsets: Vec<u64>,
+    oversized: bool,
 }
 
 fn read_u16_be(buf: &[u8], off: usize) -> Option<u16> {
@@ -456,6 +457,7 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
 
         let mut codec = String::new();
         let mut forced = false;
+        let mut oversized = false;
         let mut sample_durations = Vec::new();
         let mut sample_to_chunk = Vec::new();
         let mut sample_sizes = Vec::new();
@@ -472,37 +474,47 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                     }
                 }
                 b"stts" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4)
-                        .unwrap_or(0)
-                        .min(MAX_MP4_SAMPLES as u32) as usize;
-                    for i in 0..count {
-                        let off = 8 + i * 8;
-                        if let (Some(sc), Some(sd)) =
-                            (read_u32_be(sdata, off), read_u32_be(sdata, off + 4))
-                        {
-                            sample_durations.push((sc, sd));
+                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    if count > MAX_MP4_SAMPLES {
+                        oversized = true;
+                    } else {
+                        let mut expanded_total = 0u64;
+                        for i in 0..count {
+                            let off = 8 + i * 8;
+                            if let (Some(sc), Some(sd)) =
+                                (read_u32_be(sdata, off), read_u32_be(sdata, off + 4))
+                            {
+                                expanded_total = expanded_total.saturating_add(u64::from(sc));
+                                if expanded_total > MAX_MP4_SAMPLES as u64 {
+                                    oversized = true;
+                                    break;
+                                }
+                                sample_durations.push((sc, sd));
+                            }
                         }
                     }
                 }
                 b"stsc" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4)
-                        .unwrap_or(0)
-                        .min(MAX_MP4_SAMPLES as u32) as usize;
-                    for i in 0..count {
-                        let off = 8 + i * 12;
-                        if let (Some(fc), Some(spc)) =
-                            (read_u32_be(sdata, off), read_u32_be(sdata, off + 4))
-                        {
-                            sample_to_chunk.push((fc, spc));
+                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    if count > MAX_MP4_SAMPLES {
+                        oversized = true;
+                    } else {
+                        for i in 0..count {
+                            let off = 8 + i * 12;
+                            if let (Some(fc), Some(spc)) =
+                                (read_u32_be(sdata, off), read_u32_be(sdata, off + 4))
+                            {
+                                sample_to_chunk.push((fc, spc));
+                            }
                         }
                     }
                 }
                 b"stsz" if sdata.len() >= 12 => {
                     let fixed = read_u32_be(sdata, 4).unwrap_or(0);
-                    let count = read_u32_be(sdata, 8)
-                        .unwrap_or(0)
-                        .min(MAX_MP4_SAMPLES as u32) as usize;
-                    if fixed > 0 {
+                    let count = read_u32_be(sdata, 8).unwrap_or(0) as usize;
+                    if count > MAX_MP4_SAMPLES {
+                        oversized = true;
+                    } else if fixed > 0 {
                         sample_sizes.resize(count, fixed);
                     } else {
                         for i in 0..count {
@@ -513,22 +525,26 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                     }
                 }
                 b"stco" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4)
-                        .unwrap_or(0)
-                        .min(MAX_MP4_SAMPLES as u32) as usize;
-                    for i in 0..count {
-                        if let Some(off) = read_u32_be(sdata, 8 + i * 4) {
-                            chunk_offsets.push(u64::from(off));
+                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    if count > MAX_MP4_SAMPLES {
+                        oversized = true;
+                    } else {
+                        for i in 0..count {
+                            if let Some(off) = read_u32_be(sdata, 8 + i * 4) {
+                                chunk_offsets.push(u64::from(off));
+                            }
                         }
                     }
                 }
                 b"co64" if sdata.len() >= 8 => {
-                    let count = read_u32_be(sdata, 4)
-                        .unwrap_or(0)
-                        .min(MAX_MP4_SAMPLES as u32) as usize;
-                    for i in 0..count {
-                        if let Some(off) = read_u64_be(sdata, 8 + i * 8) {
-                            chunk_offsets.push(off);
+                    let count = read_u32_be(sdata, 4).unwrap_or(0) as usize;
+                    if count > MAX_MP4_SAMPLES {
+                        oversized = true;
+                    } else {
+                        for i in 0..count {
+                            if let Some(off) = read_u64_be(sdata, 8 + i * 8) {
+                                chunk_offsets.push(off);
+                            }
                         }
                     }
                 }
@@ -555,6 +571,7 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
             sample_to_chunk,
             sample_sizes,
             chunk_offsets,
+            oversized,
         });
     }
     tracks
@@ -607,15 +624,22 @@ fn extract_from_mp4(
         return Ok(None);
     };
 
-    let max_samples = table.sample_sizes.len().min(MAX_MP4_SAMPLES);
-    let mut durations = Vec::with_capacity(max_samples);
-    'stts_loop: for (count, dur) in &table.sample_durations {
-        for _ in 0..*count {
-            if durations.len() >= max_samples {
-                break 'stts_loop;
-            }
-            durations.push(*dur);
+    if table.oversized {
+        return Err(SubtitleError::EmbeddedExtraction(format!(
+            "MP4 subtitle track {} exceeds maximum sample limit ({MAX_MP4_SAMPLES})",
+            table.info.track_number
+        )));
+    }
+
+    let mut durations = Vec::with_capacity(table.sample_sizes.len());
+    for (count, dur) in &table.sample_durations {
+        if durations.len().saturating_add(*count as usize) > MAX_MP4_SAMPLES {
+            return Err(SubtitleError::EmbeddedExtraction(format!(
+                "MP4 subtitle track {} exceeds maximum sample limit ({MAX_MP4_SAMPLES})",
+                table.info.track_number
+            )));
         }
+        durations.extend(std::iter::repeat_n(*dur, *count as usize));
     }
 
     let mut sample_positions: Vec<(u64, usize)> = Vec::with_capacity(table.sample_sizes.len());
@@ -762,14 +786,15 @@ impl EmbeddedSubtitleCache {
             .map_err(|err| SubtitleError::EmbeddedExtraction(err.to_string()))?;
         let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_path = entry_path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         let write_res = (|| -> std::io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
             file.write_all(&encoded)?;
             file.flush()?;
             file.sync_all()?;
+            drop(file);
             std::fs::rename(&tmp_path, &entry_path)?;
             Ok(())
         })();

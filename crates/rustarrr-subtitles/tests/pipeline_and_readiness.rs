@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Redirect;
@@ -12,10 +13,10 @@ use axum::{Json, Router};
 use chrono::Utc;
 use encoding_rs::{WINDOWS_874, WINDOWS_1252};
 use rustarrr_domain::{
-    ExtensionError, ExternalIds, MediaFile, MediaKind, MediaProbeSummary, SubtitleProvider,
-    SubtitleQuery, Title,
+    ExtensionError, ExternalIds, MediaFile, MediaKind, MediaProbeSummary, SubtitleCandidate,
+    SubtitleProvider, SubtitleQuery, Title,
 };
-use rustarrr_store::{MediaTarget, Store};
+use rustarrr_store::{MediaTarget, RecordRef, Store};
 use rustarrr_subtitles::{
     EnsureSubtitlesRequest, GuardConfig, LlmTranslator, LlmTranslatorConfig, OpenSubtitlesConfig,
     OpenSubtitlesProvider, SubdlConfig, SubdlProvider, SubtitleError, SubtitleJobState,
@@ -826,4 +827,221 @@ async fn pipeline_guards_syncs_translates_and_emits_library_ready_only_when_all_
         .await
         .expect_err("path outside library_roots must be rejected");
     assert!(matches!(escape_err, SubtitleError::PathContainment { .. }));
+}
+
+struct DeleteMediaOnDownloadProvider {
+    store: Store,
+    media_file_id: String,
+    payload: Vec<u8>,
+}
+
+#[async_trait]
+impl SubtitleProvider for DeleteMediaOnDownloadProvider {
+    fn id(&self) -> &str {
+        "sabotage-provider"
+    }
+
+    async fn search(
+        &self,
+        _query: &SubtitleQuery,
+    ) -> Result<Vec<SubtitleCandidate>, ExtensionError> {
+        Ok(vec![SubtitleCandidate {
+            id: "1".to_owned(),
+            provider: self.id().to_owned(),
+            language: "en".to_owned(),
+            release_name: Some("Replacement.1080p".to_owned()),
+            hearing_impaired: false,
+            hash_matched: true,
+            score: 100,
+        }])
+    }
+
+    async fn download(&self, _candidate_id: &str) -> Result<Vec<u8>, ExtensionError> {
+        self.store
+            .delete_records_atomic(
+                &[RecordRef {
+                    table: "media_file".to_owned(),
+                    id: self.media_file_id.clone(),
+                }],
+                None,
+            )
+            .await
+            .map_err(|err| ExtensionError::Unavailable {
+                message: err.to_string(),
+            })?;
+        Ok(self.payload.clone())
+    }
+}
+
+#[tokio::test]
+async fn pipeline_rolls_back_sidecar_on_store_commit_failure() {
+    let dir = tempdir().expect("tempdir");
+    let lib_root = dir.path().join("library");
+    let cache_dir = dir.path().join("cache");
+    let movie_dir = lib_root.join("Rollback Film (2025)");
+    std::fs::create_dir_all(&movie_dir).expect("create movie dir");
+
+    let mkv_path = movie_dir.join("Rollback Film (2025).mkv");
+    let empty_mkv = build_synthetic_subtitle_mkv(&[SyntheticMkvSubTrack {
+        track_number: 1,
+        codec_id: "S_HDMV/PGS",
+        language: "eng",
+        name: Some("PGS only"),
+        forced: false,
+        default: false,
+        commentary: false,
+        zlib_compress: false,
+        blocks: vec![(1_000, 1_000, vec![0x50, 0x47, 0x00, 0x01])],
+    }]);
+    std::fs::write(&mkv_path, &empty_mkv).expect("write mkv");
+    let en_sidecar = movie_dir.join("Rollback Film (2025).en.srt");
+    let original_bytes = b"\xff\xfeoriginal-legacy-sidecar-bytes";
+    std::fs::write(&en_sidecar, original_bytes).expect("write original sidecar");
+
+    let store = Store::connect_memory().await.expect("connect store");
+    store
+        .upsert_title(&Title {
+            id: "title-rb".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Rollback Film".to_owned(),
+            sort_name: "rollback film".to_owned(),
+            year: Some(2025),
+            aliases: vec![],
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("upsert title");
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "title-rb".to_owned(),
+            },
+            None,
+            &MediaFile {
+                id: "mf-rb-1".to_owned(),
+                path: mkv_path.to_string_lossy().into_owned(),
+                size_bytes: 23,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: MediaProbeSummary::default(),
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned()],
+        )
+        .await
+        .expect("import media file 1");
+
+    let valid_en_srt = b"1\n00:00:01,000 --> 00:00:04,000\nThis replacement subtitle must be rolled back on store failure.\n".to_vec();
+    let provider: Arc<dyn SubtitleProvider> = Arc::new(DeleteMediaOnDownloadProvider {
+        store: store.clone(),
+        media_file_id: "mf-rb-1".to_owned(),
+        payload: valid_en_srt.clone(),
+    });
+    let pipeline = SubtitlePipeline::new(
+        store.clone(),
+        SubtitlePipelineConfig {
+            library_roots: vec![lib_root.clone()],
+            cache_dir: cache_dir.clone(),
+            guard: GuardConfig::default(),
+            sync: SyncConfig::default(),
+            enable_audio_sync: false,
+        },
+        vec![provider],
+        None,
+    )
+    .expect("init pipeline");
+
+    let query = SubtitleQuery {
+        title: "Rollback Film".to_owned(),
+        kind: MediaKind::Movie,
+        external_ids: ExternalIds::default(),
+        season: None,
+        episode: None,
+        file_hash: None,
+        file_size_bytes: None,
+        languages: vec!["en".to_owned()],
+    };
+
+    let err = pipeline
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-rb-1".to_owned(),
+            media_path: mkv_path.clone(),
+            query: query.clone(),
+            wanted_languages: vec!["en".to_owned()],
+        })
+        .await
+        .expect_err("store commit failure must propagate");
+    assert!(
+        matches!(err, SubtitleError::Store(_)),
+        "expected Store error, got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&en_sidecar).expect("read restored sidecar"),
+        original_bytes,
+        "previous sidecar bytes must be restored byte-for-byte after store failure"
+    );
+
+    let fresh_mkv = movie_dir.join("Rollback Fresh (2025).mkv");
+    std::fs::write(&fresh_mkv, &empty_mkv).expect("write fresh mkv");
+    let fresh_sidecar = movie_dir.join("Rollback Fresh (2025).en.srt");
+    store
+        .import_media_file_atomic(
+            &MediaTarget::Title {
+                id: "title-rb".to_owned(),
+            },
+            None,
+            &MediaFile {
+                id: "mf-rb-2".to_owned(),
+                path: fresh_mkv.to_string_lossy().into_owned(),
+                size_bytes: 23,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: MediaProbeSummary::default(),
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned()],
+        )
+        .await
+        .expect("import media file 2");
+    let provider2: Arc<dyn SubtitleProvider> = Arc::new(DeleteMediaOnDownloadProvider {
+        store: store.clone(),
+        media_file_id: "mf-rb-2".to_owned(),
+        payload: valid_en_srt,
+    });
+    let pipeline2 = SubtitlePipeline::new(
+        store,
+        SubtitlePipelineConfig {
+            library_roots: vec![lib_root],
+            cache_dir,
+            guard: GuardConfig::default(),
+            sync: SyncConfig::default(),
+            enable_audio_sync: false,
+        },
+        vec![provider2],
+        None,
+    )
+    .expect("init pipeline 2");
+
+    let err2 = pipeline2
+        .ensure_subtitles(EnsureSubtitlesRequest {
+            media_file_id: "mf-rb-2".to_owned(),
+            media_path: fresh_mkv,
+            query,
+            wanted_languages: vec!["en".to_owned()],
+        })
+        .await
+        .expect_err("store commit failure on new sidecar must propagate");
+    assert!(
+        matches!(err2, SubtitleError::Store(_)),
+        "expected Store error, got {err2:?}"
+    );
+    assert!(
+        !fresh_sidecar.exists(),
+        "newly written sidecar must be removed after store failure"
+    );
 }

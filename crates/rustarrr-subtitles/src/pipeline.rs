@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -62,6 +62,7 @@ pub struct SubtitlePipeline {
     cache: EmbeddedSubtitleCache,
     providers: Vec<Arc<dyn SubtitleProvider>>,
     translator: Option<Arc<LlmTranslator>>,
+    sidecar_locks: StdMutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl SubtitlePipeline {
@@ -78,7 +79,19 @@ impl SubtitlePipeline {
             cache,
             providers,
             translator,
+            sidecar_locks: StdMutex::new(HashMap::new()),
         })
+    }
+
+    fn acquire_sidecar_lock(&self, sidecar_path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.sidecar_locks.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = guard.get(sidecar_path).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        guard.insert(sidecar_path.to_path_buf(), Arc::downgrade(&lock));
+        lock
     }
 
     fn resolve_contained_media_path(&self, candidate: &Path) -> SubtitleResult<(PathBuf, PathBuf)> {
@@ -166,14 +179,15 @@ impl SubtitlePipeline {
             ".rustarrr-sub.{}.{seq}.{file_name}.tmp",
             std::process::id()
         ));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         let write_res = (|| -> std::io::Result<()> {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
             f.write_all(content)?;
             f.flush()?;
             f.sync_all()?;
+            drop(f);
             std::fs::rename(&tmp_path, sidecar_path)?;
             let dir = File::open(parent)?;
             dir.sync_all()?;
@@ -197,14 +211,14 @@ impl SubtitlePipeline {
         }
     }
 
-    fn rollback_sidecar(sidecar_path: &Path, previous: Option<&[u8]>) {
+    fn rollback_sidecar(sidecar_path: &Path, previous: Option<&[u8]>) -> SubtitleResult<()> {
         match previous {
-            Some(bytes) => {
-                let _ = Self::write_sidecar_atomic(sidecar_path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(sidecar_path);
-            }
+            Some(bytes) => Self::write_sidecar_atomic(sidecar_path, bytes),
+            None => match std::fs::remove_file(sidecar_path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.into()),
+            },
         }
     }
 
@@ -551,6 +565,9 @@ impl SubtitlePipeline {
         };
 
         let sidecar_path = Self::sidecar_path_for(library_root, canonical_media, lang)?;
+        let sidecar_lock = self.acquire_sidecar_lock(&sidecar_path);
+        let _pub_guard = sidecar_lock.lock().await;
+
         let previous_sidecar = Self::snapshot_existing_sidecar(&sidecar_path)?;
         let formatted = format_srt(&final_cues);
         if let Err(err) = Self::write_sidecar_atomic(&sidecar_path, formatted.as_bytes()) {
@@ -581,9 +598,20 @@ impl SubtitlePipeline {
                 let _ = machine.transition(SubtitleJobEvent::RecordCommitFailed {
                     reason: err.to_string(),
                 });
-                Self::rollback_sidecar(&sidecar_path, previous_sidecar.as_deref());
-                let _ = machine.transition(SubtitleJobEvent::RollbackCompleted);
-                return Err(err.into());
+                match Self::rollback_sidecar(&sidecar_path, previous_sidecar.as_deref()) {
+                    Ok(()) => {
+                        let _ = machine.transition(SubtitleJobEvent::RollbackCompleted);
+                        return Err(err.into());
+                    }
+                    Err(rollback_err) => {
+                        let _ = machine.transition(SubtitleJobEvent::RollbackFailed {
+                            reason: rollback_err.to_string(),
+                        });
+                        return Err(SubtitleError::InvalidInput(format!(
+                            "subtitle commit failed ({err}) and sidecar rollback failed ({rollback_err})"
+                        )));
+                    }
+                }
             }
         };
         machine

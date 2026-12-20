@@ -5,8 +5,8 @@ use rustarrr_subtitles::{
     verify_english_against_reference,
 };
 use support::{
-    SyntheticMkvSubTrack, build_synthetic_subtitle_mkv, build_synthetic_tx3g_mp4,
-    build_synthetic_tx3g_mp4_with_flags,
+    SyntheticMkvSubTrack, build_oversized_stsz_tx3g_mp4, build_synthetic_subtitle_mkv,
+    build_synthetic_tx3g_mp4, build_synthetic_tx3g_mp4_with_flags,
 };
 use tempfile::tempdir;
 
@@ -178,4 +178,14 @@ fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
         forced_res.is_none(),
         "forced tx3g track must be excluded regardless of handler name"
     );
+
+    let oversized_mp4_path = dir.path().join("movie_oversized.mp4");
+    let oversized_bytes = build_oversized_stsz_tx3g_mp4(b"eng", 50_001);
+    std::fs::write(&oversized_mp4_path, &oversized_bytes).expect("write oversized mp4");
+    let oversized_err = extract_embedded_subtitle(&oversized_mp4_path, "en")
+        .expect_err("oversized MP4 track must fail instead of truncating dialogue");
+    assert!(matches!(
+        oversized_err,
+        SubtitleError::EmbeddedExtraction(_)
+    ));
 }

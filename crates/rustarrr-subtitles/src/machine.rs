@@ -27,6 +27,11 @@ pub enum SubtitleJobState {
         path: String,
         reason: String,
     },
+    RollbackFailed {
+        path: String,
+        commit_error: String,
+        rollback_error: String,
+    },
     Ready {
         path: String,
         source: String,
@@ -39,7 +44,10 @@ pub enum SubtitleJobState {
 
 impl SubtitleJobState {
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Ready { .. } | Self::Failed { .. })
+        matches!(
+            self,
+            Self::Ready { .. } | Self::Failed { .. } | Self::RollbackFailed { .. }
+        )
     }
 }
 
@@ -59,6 +67,7 @@ pub enum SubtitleJobEvent {
     RecordCommitted,
     RecordCommitFailed { reason: String },
     RollbackCompleted,
+    RollbackFailed { reason: String },
     StepFailed { reason: String },
 }
 
@@ -198,6 +207,22 @@ impl SubtitleJobMachine {
                 let reason = reason.clone();
                 self.state = SubtitleJobState::Failed { reason };
             }
+            (
+                SubtitleJobState::RollingBackSidecar { path, reason },
+                SubtitleJobEvent::RollbackFailed {
+                    reason: rollback_error,
+                },
+            ) => {
+                let path = path.clone();
+                let commit_error = reason.clone();
+                self.rejections
+                    .push(format!("rollback failed: {rollback_error}"));
+                self.state = SubtitleJobState::RollbackFailed {
+                    path,
+                    commit_error,
+                    rollback_error,
+                };
+            }
             (state, SubtitleJobEvent::StepFailed { reason })
                 if !state.is_terminal()
                     && !matches!(
@@ -232,6 +257,7 @@ fn state_name(state: &SubtitleJobState) -> &'static str {
         SubtitleJobState::WritingSidecar { .. } => "writing_sidecar",
         SubtitleJobState::CommittingRecord { .. } => "committing_record",
         SubtitleJobState::RollingBackSidecar { .. } => "rolling_back_sidecar",
+        SubtitleJobState::RollbackFailed { .. } => "rollback_failed",
         SubtitleJobState::Ready { .. } => "ready",
         SubtitleJobState::Failed { .. } => "failed",
     }
@@ -253,6 +279,7 @@ fn event_name(event: &SubtitleJobEvent) -> &'static str {
         SubtitleJobEvent::RecordCommitted => "record_committed",
         SubtitleJobEvent::RecordCommitFailed { .. } => "record_commit_failed",
         SubtitleJobEvent::RollbackCompleted => "rollback_completed",
+        SubtitleJobEvent::RollbackFailed { .. } => "rollback_failed",
         SubtitleJobEvent::StepFailed { .. } => "step_failed",
     }
 }
