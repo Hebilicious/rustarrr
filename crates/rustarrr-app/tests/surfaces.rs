@@ -214,6 +214,16 @@ fn capability_cases() -> Vec<CapabilityCase> {
             input: json!({}),
             assert_key: "healthy",
         },
+        CapabilityCase {
+            id: "migrate.import",
+            input: json!({ "dryRun": true }),
+            assert_key: "zeroLoss",
+        },
+        CapabilityCase {
+            id: "shadow.diff",
+            input: json!({}),
+            assert_key: "totalRuns",
+        },
     ]
 }
 

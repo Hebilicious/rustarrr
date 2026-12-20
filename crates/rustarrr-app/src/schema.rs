@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -1221,4 +1223,144 @@ pub struct EpisodeAiredPayload {
 pub struct HealthChangedPayload {
     pub healthy: bool,
     pub issue: HealthIssue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateImportInput {
+    #[schemars(length(min = 1, max = 512))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radarr_url: Option<String>,
+    #[schemars(length(min = 1, max = 512))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sonarr_url: Option<String>,
+    #[schemars(length(min = 1, max = 512))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prowlarr_url: Option<String>,
+    #[schemars(length(min = 1, max = 512))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bazarr_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+    #[schemars(range(min = 1, max = 1000))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_size: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCategoryCount {
+    pub source: u64,
+    pub persisted: u64,
+    pub matched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCompiledPackSummary {
+    pub app: String,
+    pub pack_id: String,
+    pub custom_format_count: u64,
+    pub compiled_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateImportOutput {
+    pub dry_run: bool,
+    pub zero_loss: bool,
+    pub movies: ImportCategoryCount,
+    pub series: ImportCategoryCount,
+    pub seasons: ImportCategoryCount,
+    pub episodes: ImportCategoryCount,
+    pub media_files: ImportCategoryCount,
+    pub subtitles: ImportCategoryCount,
+    pub indexers: ImportCategoryCount,
+    pub profiles: ImportCategoryCount,
+    pub custom_formats: ImportCategoryCount,
+    pub rule_packs: ImportCategoryCount,
+    pub history_entries: ImportCategoryCount,
+    pub blocklist_entries: ImportCategoryCount,
+    pub compiled_packs: Vec<ImportCompiledPackSummary>,
+    pub discrepancies: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "_tag")]
+pub enum MigrateImportFailure {
+    SourceUnavailable { app: String, message: String },
+    PolicyCompileFailed { app: String, message: String },
+    StoreUnavailable { message: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowDiffInput {
+    #[schemars(length(min = 1, max = 128))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[schemars(length(min = 1, max = 32))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[schemars(range(min = 1, max = 500))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowRunSummary {
+    pub run_id: String,
+    pub app: String,
+    pub started_at: String,
+    pub completed_at: String,
+    pub candidates_evaluated: u64,
+    pub matches: u64,
+    pub divergences: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowDivergenceSummary {
+    pub divergence_id: String,
+    pub run_id: String,
+    pub app: String,
+    pub target_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    pub release_title: String,
+    pub rustarrr_decision: String,
+    pub legacy_action: String,
+    pub divergence_kind: String,
+    pub score: i32,
+    pub matched_rules: Vec<RuleScore>,
+    pub rejections: Vec<String>,
+    pub recorded_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowDiffOutput {
+    pub total_runs: u64,
+    pub total_evaluated: u64,
+    pub total_matches: u64,
+    pub total_divergences: u64,
+    pub by_kind: BTreeMap<String, u64>,
+    pub runs: Vec<ShadowRunSummary>,
+    pub divergences: Vec<ShadowDivergenceSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "_tag")]
+pub enum ShadowDiffFailure {
+    RunNotFound {
+        #[serde(rename = "runId")]
+        run_id: String,
+    },
+    StoreUnavailable {
+        message: String,
+    },
 }

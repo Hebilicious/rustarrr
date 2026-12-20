@@ -1,0 +1,783 @@
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use rustarrr_domain::{
+    Episode, EpisodeMetadata, IndexerRelease, MediaKind, PolicyDecision, RuleScore, Title,
+    TitleMetadata,
+};
+use rustarrr_indexers::IndexerManager;
+use rustarrr_meta::evaluate_aired_guard;
+use rustarrr_parse::parse_release;
+use rustarrr_policy::{
+    AppDialect, QualityProfile, QualityProfileItem, RegoModuleSource, ReleaseEvaluationInput,
+    ScoringEngine,
+};
+use rustarrr_store::{
+    HistoryEntryRecord, MediaTarget, ProfileRecord, RulePackRecord, ShadowDivergenceRecord,
+    ShadowRunRecord, Store, StoreError,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use thiserror::Error;
+
+use crate::importer::{AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex};
+
+#[derive(Debug, Error)]
+pub enum ShadowError {
+    #[error("store error: {0}")]
+    Store(#[from] StoreError),
+    #[error("legacy history fetch error: {0}")]
+    HistoryFetch(#[from] ImportError),
+    #[error("policy evaluation error: {0}")]
+    Policy(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowAppScope {
+    Radarr,
+    Sonarr,
+    #[default]
+    All,
+}
+
+impl ShadowAppScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Radarr => "radarr",
+            Self::Sonarr => "sonarr",
+            Self::All => "all",
+        }
+    }
+
+    fn allows_kind(self, kind: MediaKind) -> bool {
+        match self {
+            Self::Radarr => kind == MediaKind::Movie,
+            Self::Sonarr => matches!(kind, MediaKind::Series | MediaKind::Anime),
+            Self::All => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyAction {
+    Grabbed,
+    NotGrabbed,
+    Rejected,
+}
+
+impl LegacyAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grabbed => "grabbed",
+            Self::NotGrabbed => "not_grabbed",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DivergenceKind {
+    Match,
+    AiredGuardRejected,
+    LegacyGrabbedRustarrrRejected,
+    RustarrrAcceptedLegacyNotGrabbed,
+    ScoreMismatch,
+}
+
+impl DivergenceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Match => "match",
+            Self::AiredGuardRejected => "aired_guard_rejected",
+            Self::LegacyGrabbedRustarrrRejected => "legacy_grabbed_rustarrr_rejected",
+            Self::RustarrrAcceptedLegacyNotGrabbed => "rustarrr_accepted_legacy_not_grabbed",
+            Self::ScoreMismatch => "score_mismatch",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyDecision {
+    pub app: String,
+    pub release_title: String,
+    pub action: LegacyAction,
+    pub title_id: Option<String>,
+    pub episode_id: Option<String>,
+    pub custom_format_score: Option<i32>,
+    pub occurred_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShadowCycleConfig {
+    pub run_id: Option<String>,
+    pub app: ShadowAppScope,
+    pub radarr_history_source: Option<AppEndpointConfig>,
+    pub sonarr_history_source: Option<AppEndpointConfig>,
+    pub history_limit: u32,
+    pub use_stored_history: bool,
+    pub feed_releases: Vec<IndexerRelease>,
+    pub legacy_decisions: Vec<LegacyDecision>,
+    pub now: Option<DateTime<Utc>>,
+    pub timeout_secs: u64,
+}
+
+impl Default for ShadowCycleConfig {
+    fn default() -> Self {
+        Self {
+            run_id: None,
+            app: ShadowAppScope::All,
+            radarr_history_source: None,
+            sonarr_history_source: None,
+            history_limit: 100,
+            use_stored_history: true,
+            feed_releases: Vec::new(),
+            legacy_decisions: Vec::new(),
+            now: None,
+            timeout_secs: 30,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowEvaluationItem {
+    pub app: String,
+    pub release_id: Option<String>,
+    pub release_title: String,
+    pub target_kind: String,
+    pub target_id: Option<String>,
+    pub rustarrr_accepted: bool,
+    pub legacy_action: LegacyAction,
+    pub divergence_kind: DivergenceKind,
+    pub score: i32,
+    pub matched_rules: Vec<RuleScore>,
+    pub rejections: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowCycleResult {
+    pub run: ShadowRunRecord,
+    pub grabs_issued: u64,
+    pub evaluations: Vec<ShadowEvaluationItem>,
+    pub divergences: Vec<ShadowDivergenceRecord>,
+    pub by_kind: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowDiffReport {
+    pub total_runs: u64,
+    pub total_evaluated: u64,
+    pub total_matches: u64,
+    pub total_divergences: u64,
+    pub by_kind: BTreeMap<String, u64>,
+    pub runs: Vec<ShadowRunRecord>,
+    pub divergences: Vec<ShadowDivergenceRecord>,
+}
+
+pub async fn run_shadow_cycle(
+    store: &Store,
+    indexer_manager: Option<&IndexerManager>,
+    config: &ShadowCycleConfig,
+) -> Result<ShadowCycleResult, ShadowError> {
+    let started_at = config.now.unwrap_or_else(Utc::now);
+    let timeout = Duration::from_secs(config.timeout_secs.max(1));
+    let run_id = config.run_id.clone().unwrap_or_else(|| {
+        format!(
+            "shadow-{}-{}",
+            config.app.as_str(),
+            started_at.timestamp_millis()
+        )
+    });
+
+    let mut feed_releases = config.feed_releases.clone();
+    if let Some(manager) = indexer_manager {
+        let report = manager.sync_feed().await;
+        feed_releases.extend(report.releases);
+    }
+
+    let mut legacy_decisions = config.legacy_decisions.clone();
+    let has_live_history_source =
+        config.radarr_history_source.is_some() || config.sonarr_history_source.is_some();
+
+    if let Some(radarr) = &config.radarr_history_source
+        && matches!(config.app, ShadowAppScope::Radarr | ShadowAppScope::All)
+    {
+        let entries =
+            fetch_recent_servarr_history("radarr", radarr, config.history_limit, timeout).await?;
+        legacy_decisions.extend(history_to_legacy_decisions(&entries));
+    }
+
+    if let Some(sonarr) = &config.sonarr_history_source
+        && matches!(config.app, ShadowAppScope::Sonarr | ShadowAppScope::All)
+    {
+        let entries =
+            fetch_recent_servarr_history("sonarr", sonarr, config.history_limit, timeout).await?;
+        legacy_decisions.extend(history_to_legacy_decisions(&entries));
+    }
+
+    if config.use_stored_history && !has_live_history_source && legacy_decisions.is_empty() {
+        let app_filter = match config.app {
+            ShadowAppScope::Radarr => Some("radarr"),
+            ShadowAppScope::Sonarr => Some("sonarr"),
+            ShadowAppScope::All => None,
+        };
+        let entries = store
+            .list_history_entries(app_filter, Some(config.history_limit as usize))
+            .await?;
+        legacy_decisions.extend(history_to_legacy_decisions(&entries));
+    }
+
+    let titles = store.list_titles().await?;
+    let original_languages = store.list_title_original_languages().await?;
+    let profiles = store.list_profiles().await?;
+    let rule_packs = store.list_rule_packs().await?;
+
+    let mut episodes_by_title: HashMap<String, Vec<Episode>> = HashMap::new();
+    for title in &titles {
+        if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
+            let eps = store.list_episodes_for_title(&title.id).await?;
+            episodes_by_title.insert(title.id.clone(), eps);
+        }
+    }
+
+    let titles_by_id: HashMap<&str, &Title> = titles.iter().map(|t| (t.id.as_str(), t)).collect();
+    let profiles_by_id: HashMap<&str, &ProfileRecord> =
+        profiles.iter().map(|p| (p.id.as_str(), p)).collect();
+
+    let radarr_engine = build_scoring_engine(AppDialect::Radarr, &rule_packs)?;
+    let sonarr_engine = build_scoring_engine(AppDialect::Sonarr, &rule_packs)?;
+
+    let mut legacy_by_key: HashMap<String, LegacyDecision> = HashMap::new();
+    for dec in &legacy_decisions {
+        let key = normalize_release_key(&dec.release_title);
+        let replace = legacy_by_key.get(&key).is_none_or(|existing| {
+            existing.action != LegacyAction::Grabbed && dec.action == LegacyAction::Grabbed
+        });
+        if replace {
+            legacy_by_key.insert(key, dec.clone());
+        }
+    }
+
+    let mut candidates: Vec<IndexerRelease> = Vec::new();
+    let mut seen_keys = HashMap::new();
+    for release in feed_releases {
+        let key = normalize_release_key(&release.title);
+        if seen_keys.insert(key, ()).is_none() {
+            candidates.push(release);
+        }
+    }
+
+    for dec in &legacy_decisions {
+        if dec.action != LegacyAction::Grabbed {
+            continue;
+        }
+        let key = normalize_release_key(&dec.release_title);
+        if seen_keys.insert(key.clone(), ()).is_none() {
+            candidates.push(IndexerRelease {
+                guid: format!("legacy:{}:{}", dec.app, fnv1a_64_hex(&dec.release_title)),
+                indexer_id: format!("legacy-{}", dec.app),
+                title: dec.release_title.clone(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: None,
+                seeders: None,
+                leechers: None,
+                published_at: dec.occurred_at,
+                categories: Vec::new(),
+            });
+        }
+    }
+
+    let mut evaluations = Vec::new();
+    let mut pending_divergences = Vec::new();
+    let mut matches_count = 0u64;
+    let mut divergences_count = 0u64;
+    let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+
+    for (idx, release) in candidates.iter().enumerate() {
+        let key = normalize_release_key(&release.title);
+        let legacy = legacy_by_key.get(&key);
+
+        let matched_title = legacy
+            .and_then(|d| d.title_id.as_deref())
+            .and_then(|id| titles_by_id.get(id).copied())
+            .or_else(|| match_release_to_title(&release.title, &titles));
+
+        let Some(title) = matched_title else {
+            continue;
+        };
+        if !config.app.allows_kind(title.kind) {
+            continue;
+        }
+
+        let dialect = match title.kind {
+            MediaKind::Movie => AppDialect::Radarr,
+            MediaKind::Series | MediaKind::Anime => AppDialect::Sonarr,
+        };
+        let app_name = dialect.as_str().to_owned();
+        let parsed = parse_release(&release.title, title.kind);
+
+        let matched_episode = if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
+            let eps = episodes_by_title
+                .get(&title.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            legacy
+                .and_then(|d| d.episode_id.as_deref())
+                .and_then(|eid| eps.iter().find(|e| e.id == eid))
+                .or_else(|| match_parsed_episode(&parsed, eps))
+        } else {
+            None
+        };
+
+        let target = match matched_episode {
+            Some(ep) => MediaTarget::Episode { id: ep.id.clone() },
+            None => MediaTarget::Title {
+                id: title.id.clone(),
+            },
+        };
+        let (target_kind, target_id) = match &target {
+            MediaTarget::Title { id } => ("title".to_owned(), Some(id.clone())),
+            MediaTarget::Episode { id } => ("episode".to_owned(), Some(id.clone())),
+        };
+
+        let aired_guard_rejections: Vec<String> =
+            if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
+                let eps = episodes_by_title
+                    .get(&title.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let meta = build_title_metadata(title, eps);
+                let guard = evaluate_aired_guard(&parsed, &meta, None, started_at);
+                if guard.allowed {
+                    Vec::new()
+                } else {
+                    guard
+                        .rejections
+                        .into_iter()
+                        .map(|r| format!("aired_guard: {r}"))
+                        .collect()
+                }
+            } else {
+                Vec::new()
+            };
+
+        let policy_profile = resolve_policy_profile(title, &profiles_by_id, &profiles);
+        let engine = match dialect {
+            AppDialect::Radarr => &radarr_engine,
+            AppDialect::Sonarr => &sonarr_engine,
+        };
+        let mut eval_input = ReleaseEvaluationInput::new(dialect, parsed.clone());
+        eval_input.size_bytes = release.size_bytes;
+        eval_input.original_language = original_languages.get(&title.id).cloned();
+        eval_input.assume_original_language_if_unknown = true;
+
+        let policy_decision = engine
+            .evaluate(&policy_profile, &eval_input)
+            .map_err(|err| ShadowError::Policy(err.to_string()))?;
+
+        let mut combined_rejections = policy_decision.rejections.clone();
+        combined_rejections.extend(aired_guard_rejections.iter().cloned());
+        let final_accepted = policy_decision.accepted && aired_guard_rejections.is_empty();
+        let final_decision = PolicyDecision {
+            accepted: final_accepted,
+            total_score: policy_decision.total_score,
+            matched_rules: policy_decision.matched_rules.clone(),
+            rejections: combined_rejections,
+        };
+
+        let release_id = format!(
+            "shadow_rel:{}:{}",
+            release.indexer_id,
+            fnv1a_64_hex(&release.guid)
+        );
+        store
+            .record_release_evaluation(
+                &release_id,
+                release,
+                Some(&parsed),
+                &target,
+                &final_decision,
+            )
+            .await?;
+
+        let legacy_action = legacy.map_or(LegacyAction::NotGrabbed, |d| d.action);
+        let legacy_cf_score = legacy.and_then(|d| d.custom_format_score);
+
+        let divergence_kind = classify_divergence(
+            final_accepted,
+            policy_decision.accepted,
+            !aired_guard_rejections.is_empty(),
+            final_decision.total_score,
+            legacy_action,
+            legacy_cf_score,
+        );
+
+        *by_kind
+            .entry(divergence_kind.as_str().to_owned())
+            .or_insert(0) += 1;
+
+        if divergence_kind == DivergenceKind::Match {
+            matches_count += 1;
+        } else {
+            divergences_count += 1;
+            let div_id = format!("{run_id}:div:{idx}:{}", fnv1a_64_hex(&release.title));
+            pending_divergences.push(ShadowDivergenceRecord {
+                id: div_id,
+                run_id: run_id.clone(),
+                app: app_name.clone(),
+                target_kind: target_kind.clone(),
+                target_id: target_id.clone(),
+                release_id: Some(release_id.clone()),
+                release_title: release.title.clone(),
+                rustarrr_decision: if final_accepted {
+                    "accepted".to_owned()
+                } else {
+                    "rejected".to_owned()
+                },
+                legacy_action: legacy_action.as_str().to_owned(),
+                divergence_kind: divergence_kind.as_str().to_owned(),
+                score: final_decision.total_score,
+                matched_rules: final_decision.matched_rules.clone(),
+                rejections: final_decision.rejections.clone(),
+                recorded_at: started_at,
+            });
+        }
+
+        evaluations.push(ShadowEvaluationItem {
+            app: app_name,
+            release_id: Some(release_id),
+            release_title: release.title.clone(),
+            target_kind,
+            target_id,
+            rustarrr_accepted: final_accepted,
+            legacy_action,
+            divergence_kind,
+            score: final_decision.total_score,
+            matched_rules: final_decision.matched_rules,
+            rejections: final_decision.rejections,
+        });
+    }
+
+    let completed_at = config.now.unwrap_or_else(Utc::now);
+    let run_record = ShadowRunRecord {
+        id: run_id.clone(),
+        app: config.app.as_str().to_owned(),
+        started_at,
+        completed_at,
+        candidates_evaluated: evaluations.len() as u64,
+        matches: matches_count,
+        divergences: divergences_count,
+        summary: json!({
+            "grabs_issued": 0,
+            "by_kind": by_kind,
+        }),
+    };
+    let persisted_run = store.record_shadow_run(&run_record).await?;
+
+    let mut persisted_divergences = Vec::with_capacity(pending_divergences.len());
+    for div in &pending_divergences {
+        persisted_divergences.push(store.record_shadow_divergence(div).await?);
+    }
+
+    Ok(ShadowCycleResult {
+        run: persisted_run,
+        grabs_issued: 0,
+        evaluations,
+        divergences: persisted_divergences,
+        by_kind,
+    })
+}
+
+pub async fn build_shadow_diff_report(
+    store: &Store,
+    run_id: Option<&str>,
+    app: Option<&str>,
+    limit: Option<usize>,
+) -> Result<ShadowDiffReport, ShadowError> {
+    let all_runs = store.list_shadow_runs(None).await?;
+    let runs: Vec<ShadowRunRecord> = all_runs
+        .into_iter()
+        .filter(|r| {
+            run_id.is_none_or(|id| r.id == id) && app.is_none_or(|a| r.app == a || r.app == "all")
+        })
+        .collect();
+
+    let divergences = store.list_shadow_divergences(run_id, app, limit).await?;
+
+    let mut total_evaluated = 0u64;
+    let mut total_matches = 0u64;
+    let mut total_divergences = 0u64;
+    for run in &runs {
+        total_evaluated += run.candidates_evaluated;
+        total_matches += run.matches;
+        total_divergences += run.divergences;
+    }
+
+    let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    for div in &divergences {
+        *by_kind.entry(div.divergence_kind.clone()).or_insert(0) += 1;
+    }
+
+    Ok(ShadowDiffReport {
+        total_runs: runs.len() as u64,
+        total_evaluated,
+        total_matches,
+        total_divergences,
+        by_kind,
+        runs,
+        divergences,
+    })
+}
+
+fn classify_divergence(
+    final_accepted: bool,
+    policy_accepted: bool,
+    aired_guard_rejected: bool,
+    score: i32,
+    legacy_action: LegacyAction,
+    legacy_cf_score: Option<i32>,
+) -> DivergenceKind {
+    match (final_accepted, legacy_action) {
+        (true, LegacyAction::Grabbed) => {
+            if let Some(legacy_score) = legacy_cf_score
+                && legacy_score != score
+            {
+                DivergenceKind::ScoreMismatch
+            } else {
+                DivergenceKind::Match
+            }
+        }
+        (false, LegacyAction::Grabbed) => {
+            if policy_accepted && aired_guard_rejected {
+                DivergenceKind::AiredGuardRejected
+            } else {
+                DivergenceKind::LegacyGrabbedRustarrrRejected
+            }
+        }
+        (true, LegacyAction::NotGrabbed | LegacyAction::Rejected) => {
+            DivergenceKind::RustarrrAcceptedLegacyNotGrabbed
+        }
+        (false, LegacyAction::NotGrabbed | LegacyAction::Rejected) => DivergenceKind::Match,
+    }
+}
+
+fn history_to_legacy_decisions(entries: &[HistoryEntryRecord]) -> Vec<LegacyDecision> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let source_title = entry.source_title.as_ref()?.trim();
+            if source_title.is_empty() {
+                return None;
+            }
+            let action = match entry.event_type.as_str() {
+                "grabbed" => LegacyAction::Grabbed,
+                "downloadFailed" | "downloadIgnored" => LegacyAction::Rejected,
+                _ => return None,
+            };
+            Some(LegacyDecision {
+                app: entry.source_app.clone(),
+                release_title: source_title.to_owned(),
+                action,
+                title_id: entry.title_id.clone(),
+                episode_id: entry.episode_id.clone(),
+                custom_format_score: entry.custom_format_score,
+                occurred_at: Some(entry.occurred_at),
+            })
+        })
+        .collect()
+}
+
+fn build_scoring_engine(
+    dialect: AppDialect,
+    packs: &[RulePackRecord],
+) -> Result<ScoringEngine, ShadowError> {
+    let other_app = match dialect {
+        AppDialect::Radarr => "imported_sonarr_",
+        AppDialect::Sonarr => "imported_radarr_",
+    };
+    let modules: Vec<RegoModuleSource> = packs
+        .iter()
+        .filter(|p| p.enabled && !p.id.starts_with(other_app))
+        .map(|p| RegoModuleSource {
+            id: format!("pack_{}.rego", p.id),
+            content: p.rego_source.clone(),
+        })
+        .collect();
+    ScoringEngine::from_rego_modules(modules).map_err(|err| ShadowError::Policy(err.to_string()))
+}
+
+fn resolve_policy_profile(
+    title: &Title,
+    profiles_by_id: &HashMap<&str, &ProfileRecord>,
+    all_profiles: &[ProfileRecord],
+) -> QualityProfile {
+    let record = title
+        .profile_id
+        .as_deref()
+        .and_then(|id| profiles_by_id.get(id).copied())
+        .or_else(|| all_profiles.iter().find(|p| p.kind == title.kind))
+        .or_else(|| all_profiles.first());
+
+    if let Some(rec) = record {
+        if let Some(raw_profile) = rec.config.get("policy_profile")
+            && let Ok(parsed) = serde_json::from_value::<QualityProfile>(raw_profile.clone())
+        {
+            return parsed;
+        }
+        return default_permissive_profile(&rec.name, rec.cutoff_score, rec.upgrade_allowed);
+    }
+
+    default_permissive_profile("Default", 0, true)
+}
+
+fn default_permissive_profile(
+    name: &str,
+    cutoff_score: i32,
+    upgrade_allowed: bool,
+) -> QualityProfile {
+    QualityProfile {
+        name: name.to_owned(),
+        upgrade_allowed,
+        cutoff_name: Some("Bluray-1080p".to_owned()),
+        min_format_score: 0,
+        cutoff_format_score: cutoff_score,
+        min_upgrade_format_score: 1,
+        items: vec![
+            QualityProfileItem::leaf("SDTV", true),
+            QualityProfileItem::leaf("WEBDL-480p", true),
+            QualityProfileItem::leaf("WEBRip-480p", true),
+            QualityProfileItem::leaf("DVD", true),
+            QualityProfileItem::leaf("HDTV-720p", true),
+            QualityProfileItem::leaf("WEBDL-720p", true),
+            QualityProfileItem::leaf("WEBRip-720p", true),
+            QualityProfileItem::leaf("Bluray-720p", true),
+            QualityProfileItem::leaf("HDTV-1080p", true),
+            QualityProfileItem::leaf("WEBDL-1080p", true),
+            QualityProfileItem::leaf("WEBRip-1080p", true),
+            QualityProfileItem::leaf("Bluray-1080p", true),
+            QualityProfileItem::leaf("Remux-1080p", true),
+            QualityProfileItem::leaf("Bluray-1080p Remux", true),
+            QualityProfileItem::leaf("HDTV-2160p", true),
+            QualityProfileItem::leaf("WEBDL-2160p", true),
+            QualityProfileItem::leaf("WEBRip-2160p", true),
+            QualityProfileItem::leaf("Bluray-2160p", true),
+            QualityProfileItem::leaf("Remux-2160p", true),
+            QualityProfileItem::leaf("Bluray-2160p Remux", true),
+        ],
+        format_scores: BTreeMap::new(),
+    }
+}
+
+fn build_title_metadata(title: &Title, episodes: &[Episode]) -> TitleMetadata {
+    TitleMetadata {
+        kind: title.kind,
+        name: title.name.clone(),
+        year: title.year,
+        aliases: title.aliases.clone(),
+        external_ids: title.external_ids.clone(),
+        aired_episode_count: title.aired_episode_count,
+        episodes: episodes
+            .iter()
+            .map(|ep| EpisodeMetadata {
+                season_number: ep.season_number,
+                episode_number: ep.episode_number,
+                absolute_number: ep.absolute_number,
+                name: ep.name.clone(),
+                air_date: ep.air_date,
+                canon_status: ep.canon_status,
+            })
+            .collect(),
+    }
+}
+
+fn match_release_to_title<'a>(release_title: &str, titles: &'a [Title]) -> Option<&'a Title> {
+    let movie_parsed = parse_release(release_title, MediaKind::Movie);
+    let series_parsed = parse_release(release_title, MediaKind::Series);
+
+    let movie_key = normalize_title_name(&movie_parsed.title);
+    let series_key = normalize_title_name(&series_parsed.title);
+    let has_episode_marker = series_parsed.season.is_some()
+        || !series_parsed.episodes.is_empty()
+        || !series_parsed.absolute_episodes.is_empty();
+
+    for title in titles {
+        let candidate_names = std::iter::once(title.name.as_str())
+            .chain(title.aliases.iter().map(String::as_str))
+            .map(normalize_title_name)
+            .filter(|n| !n.is_empty());
+
+        match title.kind {
+            MediaKind::Movie
+                if !has_episode_marker
+                    && candidate_names.clone().any(|n| n == movie_key)
+                    && title
+                        .year
+                        .zip(movie_parsed.year)
+                        .is_none_or(|(ty, py)| ty.abs_diff(py) <= 1) =>
+            {
+                return Some(title);
+            }
+            MediaKind::Series | MediaKind::Anime
+                if has_episode_marker && candidate_names.clone().any(|n| n == series_key) =>
+            {
+                return Some(title);
+            }
+            _ => {}
+        }
+    }
+
+    for title in titles {
+        let candidate_names = std::iter::once(title.name.as_str())
+            .chain(title.aliases.iter().map(String::as_str))
+            .map(normalize_title_name)
+            .filter(|n| !n.is_empty());
+        let probe = match title.kind {
+            MediaKind::Movie => &movie_key,
+            MediaKind::Series | MediaKind::Anime => &series_key,
+        };
+        if !probe.is_empty() && candidate_names.clone().any(|n| n == *probe) {
+            return Some(title);
+        }
+    }
+
+    None
+}
+
+fn match_parsed_episode<'a>(
+    parsed: &rustarrr_domain::ParsedRelease,
+    episodes: &'a [Episode],
+) -> Option<&'a Episode> {
+    if let (Some(season), Some(&ep_num)) = (parsed.season, parsed.episodes.first())
+        && let Some(found) = episodes
+            .iter()
+            .find(|e| e.season_number == season && e.episode_number == ep_num)
+    {
+        return Some(found);
+    }
+    if let Some(&abs) = parsed.absolute_episodes.first()
+        && let Some(found) = episodes.iter().find(|e| e.absolute_number == Some(abs))
+    {
+        return Some(found);
+    }
+    None
+}
+
+fn normalize_title_name(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn normalize_release_key(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}

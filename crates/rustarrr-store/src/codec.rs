@@ -8,7 +8,8 @@ use surrealdb::types::{Datetime, RecordId, RecordIdKey, SurrealValue};
 
 use crate::error::{StoreError, StoreResult};
 use crate::types::{
-    EventRecord, IndexerRecord, MetadataCacheEntry, ProfileRecord, RecordRef, RulePackRecord,
+    BlocklistEntryRecord, EventRecord, HistoryEntryRecord, IndexerRecord, MetadataCacheEntry,
+    ProfileRecord, RecordRef, RulePackRecord, ShadowDivergenceRecord, ShadowRunRecord,
 };
 
 pub(crate) fn record_id_key_string(id: &RecordId) -> String {
@@ -491,5 +492,178 @@ impl MetadataCacheRow {
             cached_at: self.cached_at.into_inner(),
             expires_at: self.expires_at.into_inner(),
         }
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct CountRow {
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct HistoryEntryRow {
+    pub id: RecordId,
+    pub source_app: String,
+    pub source_id: String,
+    pub event_type: String,
+    pub title_id: Option<String>,
+    pub episode_id: Option<String>,
+    pub source_title: Option<String>,
+    pub quality: Option<String>,
+    pub languages: Vec<String>,
+    pub custom_format_score: Option<i64>,
+    pub download_id: Option<String>,
+    pub occurred_at: Datetime,
+    pub payload: JsonValue,
+}
+
+impl HistoryEntryRow {
+    pub(crate) fn into_record(self) -> StoreResult<HistoryEntryRecord> {
+        let custom_format_score = self
+            .custom_format_score
+            .map(|score| {
+                i32::try_from(score).map_err(|_| {
+                    StoreError::Serialization(format!("invalid custom_format_score: {score}"))
+                })
+            })
+            .transpose()?;
+        Ok(HistoryEntryRecord {
+            id: record_id_key_string(&self.id),
+            source_app: self.source_app,
+            source_id: self.source_id,
+            event_type: self.event_type,
+            title_id: self.title_id,
+            episode_id: self.episode_id,
+            source_title: self.source_title,
+            quality: self.quality,
+            languages: self.languages,
+            custom_format_score,
+            download_id: self.download_id,
+            occurred_at: self.occurred_at.into_inner(),
+            payload: self.payload,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct BlocklistEntryRow {
+    pub id: RecordId,
+    pub source_app: String,
+    pub source_id: String,
+    pub title_id: Option<String>,
+    pub episode_ids: Vec<String>,
+    pub source_title: String,
+    pub indexer: Option<String>,
+    pub protocol: Option<String>,
+    pub quality: Option<String>,
+    pub message: Option<String>,
+    pub recorded_at: Datetime,
+    pub payload: JsonValue,
+}
+
+impl BlocklistEntryRow {
+    pub(crate) fn into_record(self) -> BlocklistEntryRecord {
+        BlocklistEntryRecord {
+            id: record_id_key_string(&self.id),
+            source_app: self.source_app,
+            source_id: self.source_id,
+            title_id: self.title_id,
+            episode_ids: self.episode_ids,
+            source_title: self.source_title,
+            indexer: self.indexer,
+            protocol: self.protocol,
+            quality: self.quality,
+            message: self.message,
+            recorded_at: self.recorded_at.into_inner(),
+            payload: self.payload,
+        }
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct ShadowRunRow {
+    pub id: RecordId,
+    pub app: String,
+    pub started_at: Datetime,
+    pub completed_at: Datetime,
+    pub candidates_evaluated: i64,
+    pub matches: i64,
+    pub divergences: i64,
+    pub summary: JsonValue,
+}
+
+impl ShadowRunRow {
+    pub(crate) fn into_record(self) -> StoreResult<ShadowRunRecord> {
+        Ok(ShadowRunRecord {
+            id: record_id_key_string(&self.id),
+            app: self.app,
+            started_at: self.started_at.into_inner(),
+            completed_at: self.completed_at.into_inner(),
+            candidates_evaluated: u64::try_from(self.candidates_evaluated).map_err(|_| {
+                StoreError::Serialization(format!(
+                    "invalid candidates_evaluated: {}",
+                    self.candidates_evaluated
+                ))
+            })?,
+            matches: u64::try_from(self.matches).map_err(|_| {
+                StoreError::Serialization(format!("invalid matches: {}", self.matches))
+            })?,
+            divergences: u64::try_from(self.divergences).map_err(|_| {
+                StoreError::Serialization(format!("invalid divergences: {}", self.divergences))
+            })?,
+            summary: self.summary,
+        })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct ShadowDivergenceRow {
+    pub id: RecordId,
+    pub run_id: String,
+    pub app: String,
+    pub target_kind: String,
+    pub target_id: Option<String>,
+    pub release_id: Option<String>,
+    pub release_title: String,
+    pub rustarrr_decision: String,
+    pub legacy_action: String,
+    pub divergence_kind: String,
+    pub score: i64,
+    pub matched_rules: Vec<RuleScoreRow>,
+    pub rejections: Vec<String>,
+    pub recorded_at: Datetime,
+}
+
+impl ShadowDivergenceRow {
+    pub(crate) fn into_record(self) -> StoreResult<ShadowDivergenceRecord> {
+        let matched_rules = self
+            .matched_rules
+            .into_iter()
+            .map(RuleScoreRow::into_domain)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let score = i32::try_from(self.score).map_err(|_| {
+            StoreError::Serialization(format!("invalid divergence score: {}", self.score))
+        })?;
+        Ok(ShadowDivergenceRecord {
+            id: record_id_key_string(&self.id),
+            run_id: self.run_id,
+            app: self.app,
+            target_kind: self.target_kind,
+            target_id: self.target_id,
+            release_id: self.release_id,
+            release_title: self.release_title,
+            rustarrr_decision: self.rustarrr_decision,
+            legacy_action: self.legacy_action,
+            divergence_kind: self.divergence_kind,
+            score,
+            matched_rules,
+            rejections: self.rejections,
+            recorded_at: self.recorded_at.into_inner(),
+        })
     }
 }

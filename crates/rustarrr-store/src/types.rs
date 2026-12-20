@@ -280,3 +280,73 @@ pub struct MetadataCacheEntry {
     pub cached_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntryRecord {
+    pub id: String,
+    pub source_app: String,
+    pub source_id: String,
+    pub event_type: String,
+    pub title_id: Option<String>,
+    pub episode_id: Option<String>,
+    pub source_title: Option<String>,
+    pub quality: Option<String>,
+    pub languages: Vec<String>,
+    pub custom_format_score: Option<i32>,
+    pub download_id: Option<String>,
+    pub occurred_at: DateTime<Utc>,
+    pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlocklistEntryRecord {
+    pub id: String,
+    pub source_app: String,
+    pub source_id: String,
+    pub title_id: Option<String>,
+    pub episode_ids: Vec<String>,
+    pub source_title: String,
+    pub indexer: Option<String>,
+    pub protocol: Option<String>,
+    pub quality: Option<String>,
+    pub message: Option<String>,
+    pub recorded_at: DateTime<Utc>,
+    pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowRunRecord {
+    pub id: String,
+    pub app: String,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: DateTime<Utc>,
+    pub candidates_evaluated: u64,
+    pub matches: u64,
+    pub divergences: u64,
+    pub summary: JsonValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowDivergenceRecord {
+    pub id: String,
+    pub run_id: String,
+    pub app: String,
+    pub target_kind: String,
+    pub target_id: Option<String>,
+    pub release_id: Option<String>,
+    pub release_title: String,
+    pub rustarrr_decision: String,
+    pub legacy_action: String,
+    pub divergence_kind: String,
+    pub score: i32,
+    pub matched_rules: Vec<RuleScore>,
+    pub rejections: Vec<String>,
+    pub recorded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowDivergenceLinks {
+    pub run_ids: Vec<String>,
+    pub target_refs: Vec<RecordRef>,
+    pub release_ids: Vec<String>,
+}

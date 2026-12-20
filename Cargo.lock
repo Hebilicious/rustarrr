@@ -4658,6 +4658,7 @@ name = "rustarrr-app"
 version = "0.1.0"
 dependencies = [
  "acid-cat-core",
+ "axum",
  "chrono",
  "futures",
  "http",
@@ -4665,6 +4666,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "proptest",
+ "reqwest",
  "rustarrr-domain",
  "rustarrr-download",
  "rustarrr-import",
@@ -4677,10 +4679,12 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
@@ -4750,7 +4754,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "url",
 ]

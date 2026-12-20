@@ -3,11 +3,16 @@ use std::sync::{Arc, RwLock};
 
 use acid_cat_core::{CallFailure, Kind};
 use chrono::{SecondsFormat, Utc};
+use rustarrr_store::Store;
 
 use tokio::sync::watch;
 
 use crate::bus::{DomainEvent, EventBus, InMemoryEventBus};
 use crate::download_machine::{DownloadEvent, DownloadTransitionError, transition_download};
+use crate::importer::{
+    AppEndpointConfig, CategoryCount, ImportConfig, ImportError, ImportReport, run_dry_run_import,
+    run_import,
+};
 use crate::schema::{
     CachedStream, CanonStatus, DownloadCancelFailure, DownloadCancelInput, DownloadCancelOutput,
     DownloadCompletedPayload, DownloadFailedPayload, DownloadGrabFailure, DownloadGrabInput,
@@ -15,23 +20,27 @@ use crate::schema::{
     DownloadMagnetFailure, DownloadMagnetInput, DownloadMagnetOutput, DownloadProgressedPayload,
     DownloadProtocol, DownloadReleasesFailure, DownloadReleasesInput, DownloadReleasesOutput,
     DownloadState, EpisodeSummary, EvaluatedRelease, ExternalIds, FileReadinessStatus,
-    HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, IndexerAddFailure, IndexerAddInput,
-    IndexerAddOutput, IndexerListInput, IndexerListOutput, IndexerSearchFailure,
-    IndexerSearchInput, IndexerSearchOutput, IndexerSummary, IndexerTestFailure, IndexerTestInput,
-    IndexerTestOutput, LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure,
-    LibraryImportInput, LibraryImportOutput, LibraryImportedPayload, LibraryItemSummary,
-    LibraryListInput, LibraryListOutput, LibraryReadyPayload, LibraryRemoveFailure,
-    LibraryRemoveInput, LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput,
-    LibraryStatusOutput, MediaFileSummary, MediaKind, PolicyDecisionSummary, PolicyKind,
-    PolicyListOutput, PolicyPack, PolicySetFailure, PolicySetInput, PolicySetOutput,
-    ProfileListOutput, ProfileSetFailure, ProfileSetInput, ProfileSetOutput, QualityProfile,
-    RawIndexerResult, ReleaseGrabbedPayload, RuleScore, SeasonSummary, StreamFindFailure,
-    StreamFindInput, StreamFindOutput, SubtitleCandidateSummary, SubtitleCheckFailure,
-    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
-    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput, SubtitleSummary,
-    SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode, SubtitleSyncOutput, TitleFindInput,
-    TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
+    HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, ImportCategoryCount,
+    ImportCompiledPackSummary, IndexerAddFailure, IndexerAddInput, IndexerAddOutput,
+    IndexerListInput, IndexerListOutput, IndexerSearchFailure, IndexerSearchInput,
+    IndexerSearchOutput, IndexerSummary, IndexerTestFailure, IndexerTestInput, IndexerTestOutput,
+    LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure, LibraryImportInput,
+    LibraryImportOutput, LibraryImportedPayload, LibraryItemSummary, LibraryListInput,
+    LibraryListOutput, LibraryReadyPayload, LibraryRemoveFailure, LibraryRemoveInput,
+    LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput,
+    MediaFileSummary, MediaKind, MigrateImportFailure, MigrateImportInput, MigrateImportOutput,
+    PolicyDecisionSummary, PolicyKind, PolicyListOutput, PolicyPack, PolicySetFailure,
+    PolicySetInput, PolicySetOutput, ProfileListOutput, ProfileSetFailure, ProfileSetInput,
+    ProfileSetOutput, QualityProfile, RawIndexerResult, ReleaseGrabbedPayload, RuleScore,
+    SeasonSummary, ShadowDiffFailure, ShadowDiffInput, ShadowDiffOutput, ShadowDivergenceSummary,
+    ShadowRunSummary, StreamFindFailure, StreamFindInput, StreamFindOutput,
+    SubtitleCandidateSummary, SubtitleCheckFailure, SubtitleCheckInput, SubtitleCheckOutput,
+    SubtitleFindFailure, SubtitleFindInput, SubtitleFindOutput, SubtitleGetFailure,
+    SubtitleGetInput, SubtitleGetOutput, SubtitleSummary, SubtitleSyncFailure, SubtitleSyncInput,
+    SubtitleSyncMode, SubtitleSyncOutput, TitleFindInput, TitleFindOutput, TitleGetFailure,
+    TitleGetInput, TitleGetOutput, TitleMatch,
 };
+use crate::shadow::build_shadow_diff_report;
 
 pub const SCOPE_MEDIA_READ: &str = "media.read";
 pub const SCOPE_MEDIA_WRITE: &str = "media.write";
@@ -313,6 +322,8 @@ pub struct AppContext {
     auth: AuthContext,
     tokens: Arc<RwLock<TokenRegistry>>,
     serving_url: Arc<watch::Sender<Option<String>>>,
+    store: Option<Arc<Store>>,
+    import_sources: Option<Arc<ImportConfig>>,
 }
 
 impl Default for AppContext {
@@ -344,7 +355,37 @@ impl AppContext {
             auth: AuthContext::local_operator(),
             tokens: Arc::new(RwLock::new(TokenRegistry::new())),
             serving_url: Arc::new(serving_url),
+            store: None,
+            import_sources: None,
         }
+    }
+
+    pub fn with_store(&self, store: Arc<Store>) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: Some(store),
+            import_sources: self.import_sources.clone(),
+        }
+    }
+
+    pub fn with_import_sources(&self, config: ImportConfig) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            state: self.state.clone(),
+            auth: self.auth.clone(),
+            tokens: self.tokens.clone(),
+            serving_url: self.serving_url.clone(),
+            store: self.store.clone(),
+            import_sources: Some(Arc::new(config)),
+        }
+    }
+
+    pub fn store(&self) -> Option<&Arc<Store>> {
+        self.store.as_ref()
     }
 
     pub fn with_auth(&self, auth: AuthContext) -> Self {
@@ -354,6 +395,8 @@ impl AppContext {
             auth,
             tokens: self.tokens.clone(),
             serving_url: self.serving_url.clone(),
+            store: self.store.clone(),
+            import_sources: self.import_sources.clone(),
         }
     }
 
@@ -1397,6 +1440,214 @@ impl AppContext {
             .downloads
             .get(download_id)
             .map(|dl| dl.state)
+    }
+
+    pub async fn migrate_import(
+        &self,
+        input: MigrateImportInput,
+    ) -> Result<MigrateImportOutput, MigrateImportFailure> {
+        let mut cfg = self.import_sources.as_deref().cloned().unwrap_or_default();
+
+        if let Some(url) = input.radarr_url {
+            let api_key = cfg
+                .radarr
+                .as_ref()
+                .map(|c| c.api_key.expose().to_owned())
+                .or_else(|| std::env::var("RADARR_API_KEY").ok())
+                .unwrap_or_default();
+            cfg.radarr = Some(AppEndpointConfig::new(url, api_key));
+        }
+        if let Some(url) = input.sonarr_url {
+            let api_key = cfg
+                .sonarr
+                .as_ref()
+                .map(|c| c.api_key.expose().to_owned())
+                .or_else(|| std::env::var("SONARR_API_KEY").ok())
+                .unwrap_or_default();
+            cfg.sonarr = Some(AppEndpointConfig::new(url, api_key));
+        }
+        if let Some(url) = input.prowlarr_url {
+            let api_key = cfg
+                .prowlarr
+                .as_ref()
+                .map(|c| c.api_key.expose().to_owned())
+                .or_else(|| std::env::var("PROWLARR_API_KEY").ok())
+                .unwrap_or_default();
+            cfg.prowlarr = Some(AppEndpointConfig::new(url, api_key));
+        }
+        if let Some(url) = input.bazarr_url {
+            let api_key = cfg
+                .bazarr
+                .as_ref()
+                .map(|c| c.api_key.expose().to_owned())
+                .or_else(|| std::env::var("BAZARR_API_KEY").ok())
+                .unwrap_or_default();
+            cfg.bazarr = Some(AppEndpointConfig::new(url, api_key));
+        }
+        cfg.dry_run = input.dry_run.unwrap_or(true);
+        if let Some(page_size) = input.page_size {
+            cfg.page_size = page_size;
+        }
+
+        let report = if cfg.dry_run {
+            run_dry_run_import(&cfg).await
+        } else if let Some(store) = &self.store {
+            run_import(store, &cfg).await
+        } else {
+            return Err(MigrateImportFailure::StoreUnavailable {
+                message: "No durable store is attached to AppContext for non-dry-run import."
+                    .to_owned(),
+            });
+        };
+
+        report
+            .map(import_report_to_output)
+            .map_err(|err| match err {
+                ImportError::InvalidEndpoint { app, message }
+                | ImportError::Http { app, message, .. }
+                | ImportError::HttpStatus { app, message, .. }
+                | ImportError::Decode { app, message, .. } => {
+                    MigrateImportFailure::SourceUnavailable {
+                        app: app.to_owned(),
+                        message,
+                    }
+                }
+                ImportError::PolicyCompile { app, message } => {
+                    MigrateImportFailure::PolicyCompileFailed {
+                        app: app.to_owned(),
+                        message,
+                    }
+                }
+                ImportError::Store(err) => MigrateImportFailure::StoreUnavailable {
+                    message: err.to_string(),
+                },
+            })
+    }
+
+    pub async fn shadow_diff(
+        &self,
+        input: ShadowDiffInput,
+    ) -> Result<ShadowDiffOutput, ShadowDiffFailure> {
+        let Some(store) = &self.store else {
+            if let Some(run_id) = input.run_id {
+                return Err(ShadowDiffFailure::RunNotFound { run_id });
+            }
+            return Ok(ShadowDiffOutput {
+                total_runs: 0,
+                total_evaluated: 0,
+                total_matches: 0,
+                total_divergences: 0,
+                by_kind: BTreeMap::new(),
+                runs: Vec::new(),
+                divergences: Vec::new(),
+            });
+        };
+
+        let report = build_shadow_diff_report(
+            store,
+            input.run_id.as_deref(),
+            input.app.as_deref(),
+            input.limit.map(|n| n as usize),
+        )
+        .await
+        .map_err(|err| ShadowDiffFailure::StoreUnavailable {
+            message: err.to_string(),
+        })?;
+
+        if let Some(run_id) = input.run_id
+            && report.runs.is_empty()
+        {
+            return Err(ShadowDiffFailure::RunNotFound { run_id });
+        }
+
+        Ok(ShadowDiffOutput {
+            total_runs: report.total_runs,
+            total_evaluated: report.total_evaluated,
+            total_matches: report.total_matches,
+            total_divergences: report.total_divergences,
+            by_kind: report.by_kind,
+            runs: report
+                .runs
+                .into_iter()
+                .map(|run| ShadowRunSummary {
+                    run_id: run.id,
+                    app: run.app,
+                    started_at: run.started_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    completed_at: run
+                        .completed_at
+                        .to_rfc3339_opts(SecondsFormat::Millis, true),
+                    candidates_evaluated: run.candidates_evaluated,
+                    matches: run.matches,
+                    divergences: run.divergences,
+                })
+                .collect(),
+            divergences: report
+                .divergences
+                .into_iter()
+                .map(|div| ShadowDivergenceSummary {
+                    divergence_id: div.id,
+                    run_id: div.run_id,
+                    app: div.app,
+                    target_kind: div.target_kind,
+                    target_id: div.target_id,
+                    release_title: div.release_title,
+                    rustarrr_decision: div.rustarrr_decision,
+                    legacy_action: div.legacy_action,
+                    divergence_kind: div.divergence_kind,
+                    score: div.score,
+                    matched_rules: div
+                        .matched_rules
+                        .into_iter()
+                        .map(|r| RuleScore {
+                            rule_name: r.rule_name,
+                            score: r.score,
+                        })
+                        .collect(),
+                    rejections: div.rejections,
+                    recorded_at: div.recorded_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                })
+                .collect(),
+        })
+    }
+}
+
+fn convert_cat(count: CategoryCount) -> ImportCategoryCount {
+    ImportCategoryCount {
+        source: count.source,
+        persisted: count.persisted,
+        matched: count.matched,
+    }
+}
+
+fn import_report_to_output(report: ImportReport) -> MigrateImportOutput {
+    MigrateImportOutput {
+        dry_run: report.dry_run,
+        zero_loss: report.zero_loss,
+        movies: convert_cat(report.movies),
+        series: convert_cat(report.series),
+        seasons: convert_cat(report.seasons),
+        episodes: convert_cat(report.episodes),
+        media_files: convert_cat(report.media_files),
+        subtitles: convert_cat(report.subtitles),
+        indexers: convert_cat(report.indexers),
+        profiles: convert_cat(report.profiles),
+        custom_formats: convert_cat(report.custom_formats),
+        rule_packs: convert_cat(report.rule_packs),
+        history_entries: convert_cat(report.history_entries),
+        blocklist_entries: convert_cat(report.blocklist_entries),
+        compiled_packs: report
+            .compiled_packs
+            .into_iter()
+            .map(|p| ImportCompiledPackSummary {
+                app: p.app,
+                pack_id: p.pack_id,
+                custom_format_count: p.custom_format_count,
+                compiled_ok: p.compiled_ok,
+                error: p.error,
+            })
+            .collect(),
+        discrepancies: report.discrepancies,
+        warnings: report.warnings,
     }
 }
 
