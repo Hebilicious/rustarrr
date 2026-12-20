@@ -1,5 +1,6 @@
 dependsOn:
   - "rustarrr-domain"
+  - "rustarrr-policy"
 
 fileGroups:
   sources:

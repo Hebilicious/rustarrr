@@ -1,2 +1,9 @@
 dependsOn:
   - "rustarrr-domain"
+
+tasks:
+  test:
+    inputs:
+      - "/crates/rustarrr-oracle/fixtures/policy_scoring_fixtures.json"
+    options:
+      mergeInputs: "append"
