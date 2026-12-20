@@ -955,6 +955,24 @@ impl Store {
         media_file: &MediaFile,
         required_subtitle_languages: &[String],
     ) -> StoreResult<(MediaFile, EventRecord)> {
+        self.import_media_file_atomic_with_job(
+            target,
+            download_id,
+            media_file,
+            required_subtitle_languages,
+            None,
+        )
+        .await
+    }
+
+    pub async fn import_media_file_atomic_with_job(
+        &self,
+        target: &MediaTarget,
+        download_id: Option<&str>,
+        media_file: &MediaFile,
+        required_subtitle_languages: &[String],
+        import_job_id: Option<&str>,
+    ) -> StoreResult<(MediaFile, EventRecord)> {
         let _guard = self.write_lock.lock().await;
         let (dl_transition, expected_dl_state, expected_dl_imported) = match download_id {
             Some(dl_id) => match self.load_download_lifecycle(dl_id).await? {
@@ -1007,6 +1025,7 @@ impl Store {
                     size_bytes = $size_bytes, \
                     crc32 = $crc32, \
                     jellyfin_item_id = $jellyfin_item_id, \
+                    import_job_id = $import_job_id, \
                     probe = $probe, \
                     required_subtitle_languages = $required_subtitle_languages, \
                     ready_emitted = $next_ready_emitted, \
@@ -1053,6 +1072,7 @@ impl Store {
             .bind(("size_bytes", size_bytes))
             .bind(("crc32", media_file.crc32.map(i64::from)))
             .bind(("jellyfin_item_id", media_file.jellyfin_item_id.clone()))
+            .bind(("import_job_id", import_job_id.map(str::to_owned)))
             .bind(("probe", probe_json))
             .bind((
                 "required_subtitle_languages",
@@ -1253,6 +1273,16 @@ impl Store {
     }
 
     pub async fn get_media_file(&self, id: &str) -> StoreResult<Option<MediaFile>> {
+        Ok(self
+            .get_media_file_commit_record(id)
+            .await?
+            .map(|(mf, _)| mf))
+    }
+
+    pub async fn get_media_file_commit_record(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<(MediaFile, Option<String>)>> {
         let mut response = self
             .db
             .query("SELECT * FROM ONLY type::record('media_file', $id)")
@@ -1260,7 +1290,7 @@ impl Store {
             .await?
             .check()?;
         let row: Option<MediaFileRow> = response.take(0)?;
-        row.map(MediaFileRow::into_domain).transpose()
+        row.map(MediaFileRow::into_domain_with_job).transpose()
     }
 
     pub async fn update_media_file_jellyfin_id(

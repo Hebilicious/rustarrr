@@ -18,6 +18,9 @@ pub enum ImportError {
     #[error("destination `{path}` already exists")]
     DestinationExists { path: PathBuf },
 
+    #[error("filesystem for `{path}` does not support atomic no-clobber publication")]
+    NoClobberUnsupported { path: PathBuf },
+
     #[error("media probe failed: {0}")]
     Probe(String),
 

@@ -740,6 +740,82 @@ async fn replacement_import_interrupted_before_rename_preserves_new_source_and_o
     assert_eq!(crc32_file(&new_source).expect("new source crc").1, new_crc);
     assert_eq!(crc32_file(&dest_path).expect("old dest intact").1, old_crc);
     assert!(!stage_path.exists());
+
+    let identical_source = dl_root.join("identical_reimport.mkv");
+    std::fs::write(&identical_source, &old_bytes).expect("write identical source");
+    let (_, identical_crc) = crc32_file(&identical_source).expect("crc identical");
+    assert_eq!(identical_crc, old_crc);
+
+    let err_same = crashing_runner
+        .import_file(ImportRequest {
+            job_id: "job-upgrade-identical".to_owned(),
+            target: MediaTarget::Title {
+                id: "movie-upgrade".to_owned(),
+            },
+            download_id: None,
+            media_file_id: "mf-upgrade".to_owned(),
+            source_path: identical_source.clone(),
+            library_root: lib_root.clone(),
+            naming: MediaNaming::Movie {
+                title: "Upgrade Film".to_owned(),
+                year: Some(2024),
+            },
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: true,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect_err("crash before rename with identical bytes");
+    assert!(matches!(err_same, ImportError::FaultInjected { .. }));
+
+    let same_stage = stage_path_for(&dest_path, "job-upgrade-identical").expect("stage path");
+    assert!(same_stage.exists());
+
+    let recovered_same = normal_runner
+        .recover_pending_imports()
+        .await
+        .expect("recover identical-bytes interrupted replacement");
+    assert_eq!(recovered_same.len(), 1);
+    assert_eq!(recovered_same[0].action, RecoveryAction::MarkedFailed);
+    assert_eq!(recovered_same[0].final_state, ImportJournalState::Failed);
+    assert!(
+        identical_source.exists(),
+        "identical-bytes replacement interrupted before rename must not delete its source"
+    );
+    assert!(!same_stage.exists());
+
+    #[cfg(unix)]
+    {
+        let innocent_target = lib_root.join("Innocent.mkv");
+        std::fs::write(&innocent_target, b"do-not-delete").expect("write innocent");
+        let colliding_stage = stage_path_for(&dest_path, "job-symlink-stage").expect("stage");
+        std::os::unix::fs::symlink(&innocent_target, &colliding_stage).expect("symlink stage");
+        let symlink_err = normal_runner
+            .import_file(ImportRequest {
+                job_id: "job-symlink-stage".to_owned(),
+                target: MediaTarget::Title {
+                    id: "movie-upgrade".to_owned(),
+                },
+                download_id: None,
+                media_file_id: "mf-upgrade".to_owned(),
+                source_path: identical_source,
+                library_root: lib_root,
+                naming: MediaNaming::Movie {
+                    title: "Upgrade Film".to_owned(),
+                    year: Some(2024),
+                },
+                mode: ImportMode::MoveAndRemove,
+                replace_existing: true,
+                required_subtitle_languages: vec![],
+            })
+            .await
+            .expect_err("pre-existing stage symlink must fail");
+        assert!(matches!(symlink_err, ImportError::Io(_)));
+        assert!(
+            innocent_target.exists(),
+            "failed exclusive stage creation must not delete symlink target"
+        );
+    }
 }
 
 #[tokio::test]

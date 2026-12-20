@@ -339,12 +339,18 @@ pub(crate) struct MediaFileRow {
     pub size_bytes: i64,
     pub crc32: Option<i64>,
     pub jellyfin_item_id: Option<String>,
+    pub import_job_id: Option<String>,
     pub probe: JsonValue,
     pub imported_at: Datetime,
 }
 
 impl MediaFileRow {
     pub(crate) fn into_domain(self) -> StoreResult<MediaFile> {
+        let (mf, _) = self.into_domain_with_job()?;
+        Ok(mf)
+    }
+
+    pub(crate) fn into_domain_with_job(self) -> StoreResult<(MediaFile, Option<String>)> {
         let probe: MediaProbeSummary = serde_json::from_value(self.probe)?;
         let crc32 = self
             .crc32
@@ -353,7 +359,8 @@ impl MediaFileRow {
                     .map_err(|_| StoreError::Serialization(format!("invalid crc32: {c}")))
             })
             .transpose()?;
-        Ok(MediaFile {
+        let import_job_id = self.import_job_id;
+        let mf = MediaFile {
             id: record_id_key_string(&self.id),
             path: self.path,
             size_bytes: u64::try_from(self.size_bytes).map_err(|_| {
@@ -363,7 +370,8 @@ impl MediaFileRow {
             jellyfin_item_id: self.jellyfin_item_id,
             probe,
             imported_at: self.imported_at.into_inner(),
-        })
+        };
+        Ok((mf, import_job_id))
     }
 }
 

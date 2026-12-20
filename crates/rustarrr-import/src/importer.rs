@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use chrono::Utc;
 use crc_turbo::{CrcAlgorithm, Digest};
 use rustarrr_domain::{MediaFile, MediaServer};
 use rustarrr_store::{EventRecord, ImportJournalState, MediaTarget, Store};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::error::{ImportError, ImportResult};
 use crate::machine::{ImportEffect, ImportEvent, ImportMachine, ImportMode, RecoveryObservation};
@@ -82,6 +82,7 @@ pub struct RecoveryResult {
     pub media_file_id: String,
     pub final_state: ImportJournalState,
     pub action: RecoveryAction,
+    pub jellyfin_sync_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +169,20 @@ fn is_cross_device(err: &std::io::Error) -> bool {
 }
 
 #[cfg(unix)]
+fn files_share_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn files_share_inode(_a: &Path, _b: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn verify_same_inode(source: &Path, staged: &Path) -> ImportResult<()> {
     use std::os::unix::fs::MetadataExt;
     let src_meta = std::fs::metadata(source)?;
@@ -185,41 +200,82 @@ fn verify_same_inode(_source: &Path, _staged: &Path) -> ImportResult<()> {
     Ok(())
 }
 
-fn stage_copy_blocking(source: &Path, stage: &Path, crash_mid_write: bool) -> ImportResult<()> {
+struct StageFailure {
+    error: ImportError,
+    stage_created: bool,
+}
+
+fn stage_copy_blocking(
+    source: &Path,
+    stage: &Path,
+    crash_mid_write: bool,
+) -> Result<(), StageFailure> {
     if let Some(parent) = stage.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| StageFailure {
+            error: err.into(),
+            stage_created: false,
+        })?;
     }
-    let mut reader = File::open(source)?;
+    let mut reader = File::open(source).map_err(|err| StageFailure {
+        error: err.into(),
+        stage_created: false,
+    })?;
     let mut writer = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(stage)?;
+        .open(stage)
+        .map_err(|err| StageFailure {
+            error: err.into(),
+            stage_created: false,
+        })?;
 
     let mut buf = vec![0u8; IO_BUF_SIZE];
     let mut wrote_any = false;
     loop {
-        let read = reader.read(&mut buf)?;
+        let read = reader.read(&mut buf).map_err(|err| StageFailure {
+            error: err.into(),
+            stage_created: true,
+        })?;
         if read == 0 {
             break;
         }
         if crash_mid_write {
             let partial = (read / 2).max(1);
-            writer.write_all(&buf[..partial])?;
-            writer.flush()?;
-            return Err(ImportError::FaultInjected {
-                stage: "mid_stage_write",
+            writer
+                .write_all(&buf[..partial])
+                .and_then(|()| writer.flush())
+                .map_err(|err| StageFailure {
+                    error: err.into(),
+                    stage_created: true,
+                })?;
+            return Err(StageFailure {
+                error: ImportError::FaultInjected {
+                    stage: "mid_stage_write",
+                },
+                stage_created: true,
             });
         }
-        writer.write_all(&buf[..read])?;
+        writer.write_all(&buf[..read]).map_err(|err| StageFailure {
+            error: err.into(),
+            stage_created: true,
+        })?;
         wrote_any = true;
     }
     if !wrote_any && crash_mid_write {
-        return Err(ImportError::FaultInjected {
-            stage: "mid_stage_write",
+        return Err(StageFailure {
+            error: ImportError::FaultInjected {
+                stage: "mid_stage_write",
+            },
+            stage_created: true,
         });
     }
-    writer.flush()?;
-    writer.sync_all()?;
+    writer
+        .flush()
+        .and_then(|()| writer.sync_all())
+        .map_err(|err| StageFailure {
+            error: err.into(),
+            stage_created: true,
+        })?;
     Ok(())
 }
 
@@ -228,20 +284,32 @@ fn stage_hardlink_blocking(
     stage: &Path,
     allow_copy_fallback: bool,
     crash_mid_write: bool,
-) -> ImportResult<()> {
+) -> Result<(), StageFailure> {
     if let Some(parent) = stage.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| StageFailure {
+            error: err.into(),
+            stage_created: false,
+        })?;
     }
     match std::fs::hard_link(source, stage) {
         Ok(()) => {
-            verify_same_inode(source, stage)?;
+            verify_same_inode(source, stage).map_err(|error| StageFailure {
+                error,
+                stage_created: true,
+            })?;
             if crash_mid_write {
-                return Err(ImportError::FaultInjected {
-                    stage: "mid_stage_write",
+                return Err(StageFailure {
+                    error: ImportError::FaultInjected {
+                        stage: "mid_stage_write",
+                    },
+                    stage_created: true,
                 });
             }
             if let Some(parent) = stage.parent() {
-                sync_dir(parent)?;
+                sync_dir(parent).map_err(|error| StageFailure {
+                    error,
+                    stage_created: true,
+                })?;
             }
             Ok(())
         }
@@ -249,13 +317,19 @@ fn stage_hardlink_blocking(
             if allow_copy_fallback {
                 stage_copy_blocking(source, stage, crash_mid_write)
             } else {
-                Err(ImportError::CrossDeviceHardlink {
-                    source_path: source.to_path_buf(),
-                    stage_path: stage.to_path_buf(),
+                Err(StageFailure {
+                    error: ImportError::CrossDeviceHardlink {
+                        source_path: source.to_path_buf(),
+                        stage_path: stage.to_path_buf(),
+                    },
+                    stage_created: false,
                 })
             }
         }
-        Err(err) => Err(err.into()),
+        Err(err) => Err(StageFailure {
+            error: err.into(),
+            stage_created: false,
+        }),
     }
 }
 
@@ -297,14 +371,9 @@ fn publish_staged_file(stage: &Path, dest: &Path, replace_existing: bool) -> Imp
             })
         }
         Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
-            if std::fs::symlink_metadata(dest).is_ok() {
-                return Err(ImportError::DestinationExists {
-                    path: dest.to_path_buf(),
-                });
-            }
-            std::fs::rename(stage, dest)?;
-            sync_dir(parent)?;
-            Ok(())
+            Err(ImportError::NoClobberUnsupported {
+                path: dest.to_path_buf(),
+            })
         }
         Err(err) => Err(err.into()),
     }
@@ -318,13 +387,33 @@ fn remove_file_if_exists(path: &Path) -> ImportResult<()> {
     }
 }
 
+type DestLockTable = Arc<StdMutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>>;
+
+struct DestinationLockGuard {
+    guard: Option<OwnedMutexGuard<()>>,
+    key: PathBuf,
+    table: DestLockTable,
+}
+
+impl Drop for DestinationLockGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        if let Ok(mut map) = self.table.lock()
+            && let Some(weak) = map.get(&self.key)
+            && weak.strong_count() == 0
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
 pub struct ImportRunner {
     store: Store,
     roots: ImportRoots,
     probe_config: ProbeConfig,
     media_server: Option<Arc<dyn MediaServer>>,
     fault_hook: Arc<dyn FaultHook>,
-    dest_locks: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>,
+    dest_locks: DestLockTable,
 }
 
 impl ImportRunner {
@@ -335,7 +424,7 @@ impl ImportRunner {
             probe_config: ProbeConfig::default(),
             media_server: None,
             fault_hook: Arc::new(NoopFaultHook),
-            dest_locks: Arc::new(Mutex::new(HashMap::new())),
+            dest_locks: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -354,11 +443,28 @@ impl ImportRunner {
         self
     }
 
-    async fn destination_lock(&self, dest: &Path) -> Arc<Mutex<()>> {
-        let mut map = self.dest_locks.lock().await;
-        map.entry(dest.to_path_buf())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
+    async fn lock_destination(&self, dest: &Path) -> DestinationLockGuard {
+        let key = dest.to_path_buf();
+        let mutex = {
+            let mut map = self
+                .dest_locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let fresh = Arc::new(AsyncMutex::new(()));
+                map.insert(key.clone(), Arc::downgrade(&fresh));
+                fresh
+            }
+        };
+        let guard = mutex.lock_owned().await;
+        DestinationLockGuard {
+            guard: Some(guard),
+            key,
+            table: Arc::clone(&self.dest_locks),
+        }
     }
 
     async fn sync_media_server(&self, media_file: &mut MediaFile) -> Option<String> {
@@ -380,7 +486,10 @@ impl ImportRunner {
                     Err(err) => Some(format!("failed persisting jellyfin item id: {err}")),
                 }
             }
-            Ok(None) => None,
+            Ok(None) => Some(format!(
+                "media server did not index `{}` after rescan",
+                media_file.path
+            )),
             Err(err) => Some(format!("media server lookup failed: {err}")),
         }
     }
@@ -413,6 +522,13 @@ impl ImportRunner {
     }
 
     fn cleanup_stage_and_empty_dirs(&self, stage_path: &Path) -> ImportResult<()> {
+        if let Ok(meta) = std::fs::symlink_metadata(stage_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(ImportError::PathContainment {
+                path: stage_path.to_path_buf(),
+            });
+        }
         let (root, resolved) = Self::find_containing_root(&self.roots.library_roots, stage_path)?;
         remove_file_if_exists(&resolved)?;
         if let Some(parent) = resolved.parent() {
@@ -449,8 +565,7 @@ impl ImportRunner {
         let stage_path = stage_path_for(&dest_path, &request.job_id)?;
         ensure_contained_within(&canonical_library_root, &stage_path)?;
 
-        let dest_lock = self.destination_lock(&dest_path).await;
-        let _dest_guard = dest_lock.lock().await;
+        let _dest_guard = self.lock_destination(&dest_path).await;
 
         if !request.replace_existing && std::fs::symlink_metadata(&dest_path).is_ok() {
             return Err(ImportError::DestinationExists { path: dest_path });
@@ -524,14 +639,16 @@ impl ImportRunner {
         .await
         .map_err(|err| ImportError::Io(std::io::Error::other(err.to_string())))?;
 
-        if let Err(err) = stage_res {
-            if matches!(err, ImportError::FaultInjected { .. }) {
-                return Err(err);
+        if let Err(failure) = stage_res {
+            if matches!(failure.error, ImportError::FaultInjected { .. }) {
+                return Err(failure.error);
             }
-            let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
+            if failure.stage_created {
+                let _ = self.cleanup_stage_and_empty_dirs(&stage_path);
+            }
             let _ = machine.transition(
                 ImportEvent::StepFailed {
-                    reason: err.to_string(),
+                    reason: failure.error.to_string(),
                 },
                 Utc::now(),
             );
@@ -539,7 +656,7 @@ impl ImportRunner {
                 .store
                 .upsert_import_journal(&machine.to_journal())
                 .await;
-            return Err(err);
+            return Err(failure.error);
         }
 
         if matches!(
@@ -654,15 +771,14 @@ impl ImportRunner {
 
         let (mut saved_file, event) = self
             .store
-            .import_media_file_atomic(
+            .import_media_file_atomic_with_job(
                 &request.target,
                 request.download_id.as_deref(),
                 &media_file,
                 &request.required_subtitle_languages,
+                Some(&request.job_id),
             )
             .await?;
-
-        let jellyfin_sync_warning = self.sync_media_server(&mut saved_file).await;
 
         if matches!(
             self.fault_hook
@@ -673,6 +789,8 @@ impl ImportRunner {
                 stage: "after_db_commit_before_source_cleanup",
             });
         }
+
+        let jellyfin_sync_warning = self.sync_media_server(&mut saved_file).await;
 
         if request.mode.removes_source() {
             self.cleanup_source_if_move(&canonical_source)?;
@@ -698,7 +816,22 @@ impl ImportRunner {
         let pending = self.store.list_pending_import_journals().await?;
         let mut results = Vec::with_capacity(pending.len());
 
-        for record in pending {
+        for snapshot in pending {
+            let dest_path = PathBuf::from(&snapshot.dest_path);
+            let _dest_guard = self.lock_destination(&dest_path).await;
+
+            let Some(record) = self.store.get_import_journal(&snapshot.id).await? else {
+                continue;
+            };
+            if matches!(
+                record.state,
+                ImportJournalState::Committed
+                    | ImportJournalState::RolledBack
+                    | ImportJournalState::Failed
+            ) {
+                continue;
+            }
+
             let expected_size = record.source_size_bytes;
             let expected_crc = record.source_crc32;
             let mut machine = ImportMachine::from_journal(record)?;
@@ -706,9 +839,6 @@ impl ImportRunner {
             let stage_path = PathBuf::from(&machine.stage_path);
             let dest_path = PathBuf::from(&machine.dest_path);
             let source_path = PathBuf::from(&machine.source_path);
-
-            let dest_lock = self.destination_lock(&dest_path).await;
-            let _dest_guard = dest_lock.lock().await;
 
             let stage_contained =
                 ensure_contained_in_any_root(&self.roots.library_roots, &stage_path).ok();
@@ -718,7 +848,14 @@ impl ImportRunner {
             let stage_exists = stage_contained.as_ref().is_some_and(|p| p.exists());
             let dest_exists = dest_contained.as_ref().is_some_and(|p| p.exists());
 
-            let dest_verified_this_job = if dest_exists {
+            let stage_blocks_dest_ownership = match (&stage_contained, &dest_contained) {
+                (Some(stage_p), Some(dest_p)) if stage_exists && dest_exists => {
+                    !files_share_inode(stage_p, dest_p)
+                }
+                _ => false,
+            };
+
+            let dest_verified_this_job = if dest_exists && !stage_blocks_dest_ownership {
                 if let (Some(dest_p), Some(exp_sz), Some(exp_crc)) =
                     (dest_contained.clone(), expected_size, expected_crc)
                 {
@@ -733,15 +870,19 @@ impl ImportRunner {
                 false
             };
 
-            let db_committed_this_job =
-                match self.store.get_media_file(&machine.media_file_id).await? {
-                    Some(mf) => {
-                        expected_size.is_some_and(|sz| mf.size_bytes == sz)
-                            && expected_crc.is_some_and(|crc| mf.crc32 == Some(crc))
-                            && mf.path == machine.dest_path
-                    }
-                    None => false,
-                };
+            let committed_record = self
+                .store
+                .get_media_file_commit_record(&machine.media_file_id)
+                .await?;
+            let db_committed_this_job = match &committed_record {
+                Some((mf, Some(committed_job_id))) => {
+                    committed_job_id == &machine.job_id
+                        && expected_size.is_some_and(|sz| mf.size_bytes == sz)
+                        && expected_crc.is_some_and(|crc| mf.crc32 == Some(crc))
+                        && mf.path == machine.dest_path
+                }
+                _ => false,
+            };
 
             let effects = machine.transition(
                 ImportEvent::Recover(RecoveryObservation {
@@ -759,6 +900,14 @@ impl ImportRunner {
                 ImportJournalState::Failed => RecoveryAction::MarkedFailed,
                 _ => RecoveryAction::ResumedCommit,
             };
+            let mut jellyfin_sync_warning = None;
+
+            if matches!(action, RecoveryAction::FinalizedCleanup)
+                && let Some((mut committed_mf, _)) = committed_record
+                && committed_mf.jellyfin_item_id.is_none()
+            {
+                jellyfin_sync_warning = self.sync_media_server(&mut committed_mf).await;
+            }
 
             for effect in effects {
                 match effect {
@@ -793,14 +942,15 @@ impl ImportRunner {
                         };
                         let (mut saved_file, _) = self
                             .store
-                            .import_media_file_atomic(
+                            .import_media_file_atomic_with_job(
                                 &machine.target,
                                 machine.download_id.as_deref(),
                                 &media_file,
                                 &machine.required_subtitle_languages,
+                                Some(&machine.job_id),
                             )
                             .await?;
-                        let _ = self.sync_media_server(&mut saved_file).await;
+                        jellyfin_sync_warning = self.sync_media_server(&mut saved_file).await;
                         if machine.mode.removes_source() && source_path.exists() {
                             self.cleanup_source_if_move(&source_path)?;
                         }
@@ -826,6 +976,7 @@ impl ImportRunner {
                 media_file_id: machine.media_file_id,
                 final_state: machine.state.journal_state(),
                 action,
+                jellyfin_sync_warning,
             });
         }
 

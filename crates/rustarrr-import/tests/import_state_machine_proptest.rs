@@ -9,6 +9,7 @@ use rustarrr_store::MediaTarget;
 enum DestState {
     Absent,
     OlderOtherFile,
+    OlderIdenticalBytes,
     VerifiedThisJob,
 }
 
@@ -28,10 +29,16 @@ struct PhysicalWorld {
 
 impl PhysicalWorld {
     fn observation(&self) -> RecoveryObservation {
+        let dest_exists = self.dest != DestState::Absent;
+        let dest_verified_this_job = match self.dest {
+            DestState::VerifiedThisJob => true,
+            DestState::OlderIdenticalBytes => !self.stage_exists && !self.db_has_older_record,
+            DestState::Absent | DestState::OlderOtherFile => false,
+        };
         RecoveryObservation {
             stage_exists: self.stage_exists,
-            dest_exists: self.dest != DestState::Absent,
-            dest_verified_this_job: self.dest == DestState::VerifiedThisJob,
+            dest_exists,
+            dest_verified_this_job,
             db_committed_this_job: self.db_committed_this_job,
         }
     }
@@ -56,15 +63,6 @@ impl PhysicalWorld {
                         return Err(
                             "CommitAtomic emitted without verified matching stage file".to_owned()
                         );
-                    }
-                    if self.dest == DestState::OlderOtherFile && !self.replace_existing {
-                        continue;
-                    }
-                    self.stage_exists = false;
-                    self.dest = DestState::VerifiedThisJob;
-                    self.db_committed_this_job = true;
-                    if !self.is_hardlink_mode {
-                        self.source_exists = false;
                     }
                 }
                 ImportEffect::ResumeDbCommitAndCleanup => {
@@ -104,6 +102,12 @@ impl PhysicalWorld {
             }
         }
         Ok(())
+    }
+
+    fn can_publish(&self) -> bool {
+        self.stage_exists
+            && self.stage_matches_source
+            && (self.dest == DestState::Absent || self.replace_existing)
     }
 
     fn check_invariants(&self) -> Result<(), String> {
@@ -181,6 +185,14 @@ fn arb_mode() -> impl Strategy<Value = (ImportMode, bool)> {
     ]
 }
 
+fn arb_initial_dest() -> impl Strategy<Value = DestState> {
+    prop_oneof![
+        Just(DestState::Absent),
+        Just(DestState::OlderOtherFile),
+        Just(DestState::OlderIdenticalBytes),
+    ]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -189,7 +201,7 @@ proptest! {
         (mode, is_hardlink_mode) in arb_mode(),
         source_size in 1u64..1_000_000,
         source_crc in any::<u32>(),
-        preexisting_dest in any::<bool>(),
+        initial_dest in arb_initial_dest(),
         db_has_older_record in any::<bool>(),
         replace_existing in any::<bool>(),
         steps in prop::collection::vec(arb_step(), 1..30),
@@ -212,11 +224,7 @@ proptest! {
             source_exists: true,
             stage_exists: false,
             stage_matches_source: false,
-            dest: if preexisting_dest {
-                DestState::OlderOtherFile
-            } else {
-                DestState::Absent
-            },
+            dest: initial_dest,
             db_has_older_record,
             db_committed_this_job: false,
             replace_existing,
@@ -232,20 +240,28 @@ proptest! {
 
             match step {
                 ScenarioStep::BeginStaging => {
-                    let event = ImportEvent::BeginStaging {
-                        source_size_bytes: world.source_size,
-                        source_crc32: world.source_crc,
-                    };
-                    if let Ok(effects) = machine.transition(event, now) {
+                    let expect_ok = matches!(machine.state, ImportState::Planned);
+                    let res = machine.transition(
+                        ImportEvent::BeginStaging {
+                            source_size_bytes: world.source_size,
+                            source_crc32: world.source_crc,
+                        },
+                        now,
+                    );
+                    prop_assert_eq!(res.is_ok(), expect_ok);
+                    if let Ok(effects) = res {
                         world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
                     }
                 }
                 ScenarioStep::FinishStaging { corrupt_stage } => {
-                    if matches!(machine.state, ImportState::Staging { .. }) {
+                    let expect_ok = matches!(machine.state, ImportState::Staging { .. });
+                    if expect_ok {
                         world.stage_exists = true;
                         world.stage_matches_source = !corrupt_stage;
                     }
-                    if let Ok(effects) = machine.transition(ImportEvent::Staged, now) {
+                    let res = machine.transition(ImportEvent::Staged, now);
+                    prop_assert_eq!(res.is_ok(), expect_ok);
+                    if let Ok(effects) = res {
                         world.apply_effects(&effects, corrupt_stage).map_err(TestCaseError::fail)?;
                     }
                 }
@@ -253,6 +269,7 @@ proptest! {
                     bit_flip_size,
                     bit_flip_crc,
                 } => {
+                    let expect_ok = matches!(machine.state, ImportState::Verifying { .. });
                     let corrupted = !world.stage_matches_source || bit_flip_size || bit_flip_crc;
                     let staged_size = if corrupted && bit_flip_size {
                         world.source_size.wrapping_add(1)
@@ -264,22 +281,38 @@ proptest! {
                     } else {
                         world.source_crc
                     };
-                    if let Ok(effects) = machine.transition(
+                    let res = machine.transition(
                         ImportEvent::Verified {
                             staged_size_bytes: staged_size,
                             staged_crc32: staged_crc,
                         },
                         now,
-                    ) {
+                    );
+                    prop_assert_eq!(res.is_ok(), expect_ok);
+                    if let Ok(effects) = res {
                         if corrupted {
                             prop_assert!(!effects.contains(&ImportEffect::CommitAtomic));
                             let is_failed = matches!(machine.state, ImportState::Failed { .. });
                             prop_assert!(is_failed);
                         }
-                        if effects.contains(&ImportEffect::CommitAtomic)
-                            && world.dest == DestState::OlderOtherFile
-                            && !world.replace_existing
-                        {
+                        world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
+                    }
+                }
+                ScenarioStep::CompleteCommit => {
+                    let expect_ok = matches!(machine.state, ImportState::Committing { .. });
+                    if expect_ok {
+                        if world.can_publish() {
+                            world.stage_exists = false;
+                            world.dest = DestState::VerifiedThisJob;
+                            world.db_committed_this_job = true;
+                            if !world.is_hardlink_mode {
+                                world.source_exists = false;
+                            }
+                            let effects = machine
+                                .transition(ImportEvent::Committed, now)
+                                .expect("Committed from Committing");
+                            world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
+                        } else {
                             let fail_effects = machine
                                 .transition(
                                     ImportEvent::StepFailed {
@@ -291,85 +324,92 @@ proptest! {
                             world
                                 .apply_effects(&fail_effects, false)
                                 .map_err(TestCaseError::fail)?;
-                        } else {
-                            world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
                         }
-                    }
-                }
-                ScenarioStep::CompleteCommit => {
-                    if let Ok(effects) = machine.transition(ImportEvent::Committed, now) {
-                        world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
+                    } else {
+                        prop_assert!(machine.transition(ImportEvent::Committed, now).is_err());
                     }
                 }
                 ScenarioStep::CrashBeforeRename => {
                     let obs = world.observation();
-                    if let Ok(effects) = machine.transition(ImportEvent::Recover(obs), now) {
-                        world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
-                        if matches!(machine.state, ImportState::Committing { .. })
-                            && effects.contains(&ImportEffect::ResumeDbCommitAndCleanup)
-                        {
-                            let fin = machine
-                                .transition(ImportEvent::Committed, now)
-                                .expect("commit after resume");
-                            world.apply_effects(&fin, false).map_err(TestCaseError::fail)?;
-                        }
+                    let effects = machine
+                        .transition(ImportEvent::Recover(obs), now)
+                        .expect("Recover is valid in all states");
+                    if matches!(prev_state, ImportState::Committing { .. })
+                        && prev_dest != DestState::Absent
+                    {
+                        prop_assert!(!effects.contains(&ImportEffect::CleanupSourceIfMove));
+                        prop_assert!(!effects.contains(&ImportEffect::ResumeDbCommitAndCleanup));
                     }
+                    world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
                 }
                 ScenarioStep::CrashAfterRenameBeforeDbCommit => {
-                    if matches!(machine.state, ImportState::Committing { .. })
-                        && world.stage_exists
-                        && world.stage_matches_source
-                        && (world.dest == DestState::Absent || world.replace_existing)
-                    {
+                    let in_commit_window = matches!(machine.state, ImportState::Committing { .. })
+                        && world.can_publish();
+                    if in_commit_window {
                         world.stage_exists = false;
                         world.dest = DestState::VerifiedThisJob;
                     }
                     let obs = world.observation();
-                    if let Ok(effects) = machine.transition(ImportEvent::Recover(obs), now) {
-                        world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
-                        if effects.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
-                            let fin = machine
-                                .transition(ImportEvent::Committed, now)
-                                .expect("commit after resume");
-                            world.apply_effects(&fin, false).map_err(TestCaseError::fail)?;
-                        }
+                    let effects = machine
+                        .transition(ImportEvent::Recover(obs), now)
+                        .expect("Recover is valid in all states");
+                    if in_commit_window {
+                        prop_assert!(effects.contains(&ImportEffect::ResumeDbCommitAndCleanup));
+                    }
+                    world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
+                    if effects.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
+                        let fin = machine
+                            .transition(ImportEvent::Committed, now)
+                            .expect("commit after resume");
+                        world.apply_effects(&fin, false).map_err(TestCaseError::fail)?;
                     }
                 }
                 ScenarioStep::CrashAfterDbCommitBeforeSourceCleanup => {
-                    if matches!(machine.state, ImportState::Committing { .. })
-                        && world.stage_exists
-                        && world.stage_matches_source
-                        && (world.dest == DestState::Absent || world.replace_existing)
-                    {
+                    let in_commit_window = matches!(machine.state, ImportState::Committing { .. })
+                        && world.can_publish();
+                    if in_commit_window {
                         world.stage_exists = false;
                         world.dest = DestState::VerifiedThisJob;
                         world.db_committed_this_job = true;
                     }
                     let obs = world.observation();
-                    if let Ok(effects) = machine.transition(ImportEvent::Recover(obs), now) {
-                        world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
+                    let effects = machine
+                        .transition(ImportEvent::Recover(obs), now)
+                        .expect("Recover is valid in all states");
+                    if in_commit_window {
+                        prop_assert_eq!(
+                            effects.contains(&ImportEffect::CleanupSourceIfMove),
+                            !world.is_hardlink_mode
+                        );
+                        let is_committed = matches!(machine.state, ImportState::Committed { .. });
+                        prop_assert!(is_committed);
                     }
+                    world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
                 }
                 ScenarioStep::StepFailed => {
-                    if let Ok(effects) = machine.transition(
+                    let expect_ok = !was_terminal;
+                    let res = machine.transition(
                         ImportEvent::StepFailed {
                             reason: "simulated step failure".to_owned(),
                         },
                         now,
-                    ) {
+                    );
+                    prop_assert_eq!(res.is_ok(), expect_ok);
+                    if let Ok(effects) = res {
                         world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
                     }
                 }
                 ScenarioStep::RecoverDirect => {
                     let obs = world.observation();
-                    if let Ok(effects) = machine.transition(ImportEvent::Recover(obs), now) {
-                        world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
-                        if effects.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
-                            let fin = machine
-                                .transition(ImportEvent::Committed, now)
-                                .expect("commit after resume");
-                            world.apply_effects(&fin, false).map_err(TestCaseError::fail)?;
-                        }
+                    let effects = machine
+                        .transition(ImportEvent::Recover(obs), now)
+                        .expect("Recover is valid in all states");
+                    world.apply_effects(&effects, false).map_err(TestCaseError::fail)?;
+                    if effects.contains(&ImportEffect::ResumeDbCommitAndCleanup) {
+                        let fin = machine
+                            .transition(ImportEvent::Committed, now)
+                            .expect("commit after resume");
+                        world.apply_effects(&fin, false).map_err(TestCaseError::fail)?;
                     }
                 }
             }
@@ -377,8 +417,12 @@ proptest! {
             if was_terminal {
                 prop_assert_eq!(&machine.state, &prev_state);
             }
-            if prev_dest == DestState::OlderOtherFile && !world.replace_existing {
-                prop_assert_eq!(world.dest, DestState::OlderOtherFile);
+            if matches!(
+                prev_dest,
+                DestState::OlderOtherFile | DestState::OlderIdenticalBytes
+            ) && !world.replace_existing
+            {
+                prop_assert_eq!(world.dest, prev_dest);
             }
             if world.db_has_older_record && !world.db_committed_this_job {
                 prop_assert!(world.source_exists);

@@ -13,8 +13,9 @@ use rustarrr_domain::{
     ExtensionError, ExternalIds, MediaFile, MediaKind, MediaProbeSummary, MediaServer, Title,
 };
 use rustarrr_import::{
-    ImportMode, ImportRequest, ImportRoots, ImportRunner, JellyfinClient, JellyfinConfig,
-    JellyfinUpdateType, MediaNaming, jellyfin_destination_path,
+    FaultAction, FaultHook, FaultPoint, ImportError, ImportMode, ImportRequest, ImportRoots,
+    ImportRunner, JellyfinClient, JellyfinConfig, JellyfinUpdateType, MediaNaming, RecoveryAction,
+    jellyfin_destination_path,
 };
 use rustarrr_store::{MediaTarget, Store};
 use serde_json::{Value, json};
@@ -370,10 +371,127 @@ async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() 
         Some("jf-auto-synced-77")
     );
 
-    let guard = state.lock().unwrap();
-    assert_eq!(guard.full_scan_hits, 0);
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.full_scan_hits, 0);
+        assert_eq!(
+            guard.media_updates,
+            vec![(expected_dest_str.clone(), "Created".to_owned())]
+        );
+    }
+
+    let unindexed_source = dir.path().join("downloads").join("Arrival.Missing.mkv");
+    std::fs::write(&unindexed_source, &mkv_bytes).expect("write second source");
+    let missing_naming = MediaNaming::Movie {
+        title: "Unindexed".to_owned(),
+        year: Some(2024),
+    };
+    let missing_outcome = runner
+        .import_file(ImportRequest {
+            job_id: "job-jf-unindexed".to_owned(),
+            target: MediaTarget::Title {
+                id: "title-arrival".to_owned(),
+            },
+            download_id: None,
+            media_file_id: "mf-unindexed".to_owned(),
+            source_path: unindexed_source,
+            library_root: dir.path().join("library"),
+            naming: missing_naming,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect("import succeeds with warning when item not indexed yet");
+    assert!(
+        missing_outcome
+            .jellyfin_sync_warning
+            .as_deref()
+            .is_some_and(|w| w.contains("did not index")),
+        "missing Jellyfin item must surface warning, got {:?}",
+        missing_outcome.jellyfin_sync_warning
+    );
+
+    struct CrashAfterDbCommit;
+    impl FaultHook for CrashAfterDbCommit {
+        fn check(&self, point: FaultPoint) -> FaultAction {
+            if point == FaultPoint::AfterDbCommitBeforeSourceCleanup {
+                FaultAction::Crash
+            } else {
+                FaultAction::Continue
+            }
+        }
+    }
+
+    let recover_naming = MediaNaming::Movie {
+        title: "Recovered Film".to_owned(),
+        year: Some(2025),
+    };
+    let recover_dest =
+        jellyfin_destination_path(&dir.path().join("library"), &recover_naming, "mkv")
+            .expect("recover dest");
+    let recover_dest_str = recover_dest.to_string_lossy().into_owned();
+    state
+        .lock()
+        .unwrap()
+        .items_by_path
+        .insert(recover_dest_str, "jf-recovered-99".to_owned());
+
+    let recover_src = dir.path().join("downloads").join("Recovered.2025.mkv");
+    std::fs::write(&recover_src, &mkv_bytes).expect("write recover src");
+
+    let crashing_runner = ImportRunner::new(
+        store.clone(),
+        ImportRoots::new(
+            vec![dir.path().join("library")],
+            vec![dir.path().join("downloads")],
+        ),
+    )
+    .with_fault_hook(Arc::new(CrashAfterDbCommit));
+
+    let crash_err = crashing_runner
+        .import_file(ImportRequest {
+            job_id: "job-jf-recover".to_owned(),
+            target: MediaTarget::Title {
+                id: "title-arrival".to_owned(),
+            },
+            download_id: None,
+            media_file_id: "mf-jf-recover".to_owned(),
+            source_path: recover_src,
+            library_root: dir.path().join("library"),
+            naming: recover_naming,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect_err("crash after db commit");
+    assert!(matches!(crash_err, ImportError::FaultInjected { .. }));
     assert_eq!(
-        guard.media_updates,
-        vec![(expected_dest_str, "Created".to_owned())]
+        store
+            .get_media_file("mf-jf-recover")
+            .await
+            .unwrap()
+            .unwrap()
+            .jellyfin_item_id,
+        None
+    );
+
+    let recovered = runner
+        .recover_pending_imports()
+        .await
+        .expect("recover syncs jellyfin");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].action, RecoveryAction::FinalizedCleanup);
+    assert_eq!(recovered[0].jellyfin_sync_warning, None);
+    assert_eq!(
+        store
+            .get_media_file("mf-jf-recover")
+            .await
+            .unwrap()
+            .unwrap()
+            .jellyfin_item_id
+            .as_deref(),
+        Some("jf-recovered-99")
     );
 }

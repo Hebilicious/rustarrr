@@ -18,3 +18,5 @@ DEFINE FIELD IF NOT EXISTS created_at ON TABLE import_journal TYPE datetime DEFA
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE import_journal TYPE datetime DEFAULT time::now();
 DEFINE INDEX IF NOT EXISTS idx_import_journal_state ON TABLE import_journal FIELDS state;
 DEFINE INDEX IF NOT EXISTS idx_import_journal_target ON TABLE import_journal FIELDS target_table, target_id;
+
+DEFINE FIELD IF NOT EXISTS import_job_id ON TABLE media_file TYPE option<string>;

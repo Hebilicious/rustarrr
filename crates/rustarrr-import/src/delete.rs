@@ -90,6 +90,13 @@ impl MediaServerHandle {
     }
 }
 
+enum OrphanDestStatus {
+    MatchesThisJob,
+    AbsentOrOtherFile,
+    EscapesRoots,
+    VerificationFailed(String),
+}
+
 fn is_stage_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -135,25 +142,37 @@ impl LibraryDeleter {
         None
     }
 
-    fn journal_dest_belongs_to_job(
+    fn check_journal_dest_orphan(
         &self,
         dest_path: &str,
         expected_size: Option<u64>,
         expected_crc: Option<u32>,
-    ) -> bool {
+    ) -> OrphanDestStatus {
         let Some((_, resolved)) =
             Self::find_containing_root(&self.roots.library_roots, Path::new(dest_path))
         else {
-            return true;
+            return OrphanDestStatus::EscapesRoots;
         };
-        if !resolved.exists() {
-            return false;
+        match std::fs::symlink_metadata(&resolved) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return OrphanDestStatus::AbsentOrOtherFile;
+            }
+            Err(err) => {
+                return OrphanDestStatus::VerificationFailed(format!(
+                    "failed inspecting orphaned destination: {err}"
+                ));
+            }
         }
         match (expected_size, expected_crc) {
-            (Some(exp_sz), Some(exp_crc)) => crc32_file(&resolved)
-                .map(|(sz, crc)| sz == exp_sz && crc == exp_crc)
-                .unwrap_or(false),
-            _ => false,
+            (Some(exp_sz), Some(exp_crc)) => match crc32_file(&resolved) {
+                Ok((sz, crc)) if sz == exp_sz && crc == exp_crc => OrphanDestStatus::MatchesThisJob,
+                Ok(_) => OrphanDestStatus::AbsentOrOtherFile,
+                Err(err) => OrphanDestStatus::VerificationFailed(format!(
+                    "failed verifying orphaned destination crc32: {err}"
+                )),
+            },
+            _ => OrphanDestStatus::AbsentOrOtherFile,
         }
     }
 
@@ -191,6 +210,8 @@ impl LibraryDeleter {
             )
             .await?;
 
+        let mut report = DeleteReport::default();
+
         let mut all_db_records: BTreeSet<RecordRef> = targets.db_records.into_iter().collect();
         let mut all_file_paths: BTreeSet<String> = targets.file_paths.into_iter().collect();
         for journal in &journals {
@@ -199,21 +220,32 @@ impl LibraryDeleter {
                 id: journal.id.clone(),
             });
             all_file_paths.insert(journal.stage_path.clone());
-            if matches!(
-                journal.state,
-                ImportJournalState::Committing | ImportJournalState::Committed
-            ) && !all_file_paths.contains(&journal.dest_path)
-                && self.journal_dest_belongs_to_job(
+            if delete_files
+                && matches!(
+                    journal.state,
+                    ImportJournalState::Committing | ImportJournalState::Committed
+                )
+                && !all_file_paths.contains(&journal.dest_path)
+            {
+                match self.check_journal_dest_orphan(
                     &journal.dest_path,
                     journal.source_size_bytes,
                     journal.source_crc32,
-                )
-            {
-                all_file_paths.insert(journal.dest_path.clone());
+                ) {
+                    OrphanDestStatus::MatchesThisJob | OrphanDestStatus::EscapesRoots => {
+                        all_file_paths.insert(journal.dest_path.clone());
+                    }
+                    OrphanDestStatus::AbsentOrOtherFile => {}
+                    OrphanDestStatus::VerificationFailed(message) => {
+                        report.failures.push(DeleteFailure {
+                            place: DeletePlace::Filesystem,
+                            target: journal.dest_path.clone(),
+                            message,
+                        });
+                    }
+                }
             }
         }
-
-        let mut report = DeleteReport::default();
 
         if delete_files {
             for dl_id in &targets.active_download_ids {
