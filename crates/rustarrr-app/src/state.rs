@@ -459,6 +459,10 @@ impl AppContext {
         &self.store
     }
 
+    pub fn download_orchestrator(&self) -> Option<&Arc<DownloadOrchestrator>> {
+        self.download_orchestrator.as_ref()
+    }
+
     pub fn store_bus(&self) -> &Arc<StoreEventBus> {
         &self.bus
     }

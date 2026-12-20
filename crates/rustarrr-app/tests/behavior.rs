@@ -850,8 +850,24 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
         ),
         "cancelling an already-cancelled download must fail with InvalidState, got {second_cancel:?}"
     );
+}
 
-    backend.qb_completed.store(false, Ordering::Release);
+#[tokio::test]
+async fn concurrent_cancel_during_completing_poll_rejects_under_job_lock() {
+    let tmp = TempDir::new().expect("tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    seed_fixture_store(&store, &lib_root, &dl_root).await;
+
+    let base_ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx")
+        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]));
+    let (ctx, backend) = attach_mock_downloads(base_ctx, dl_root, true).await;
+
     let racing = ctx
         .download_magnet(DownloadMagnetInput {
             magnet_uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
@@ -877,6 +893,10 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
         .await
         .expect("poll must reach backend response barrier");
 
+    let mut cancel_wait_rx = ctx
+        .download_orchestrator()
+        .expect("orchestrator")
+        .subscribe_cancel_lock_wait();
     let cancel_task = tokio::spawn({
         let ctx = ctx.clone();
         let id = racing.download_id.clone();
@@ -888,7 +908,10 @@ async fn orchestrated_download_lifecycle_progresses_completes_and_forbids_termin
             .await
         }
     });
-    tokio::task::yield_now().await;
+    tokio::time::timeout(HANG_GUARD, cancel_wait_rx.changed())
+        .await
+        .expect("cancel must reach job_lock wait before releasing poll")
+        .expect("cancel wait watch open");
     release_poll.notify_one();
 
     tokio::time::timeout(HANG_GUARD, poll_task)

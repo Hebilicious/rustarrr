@@ -11,7 +11,7 @@ use rustarrr_domain::{
 use rustarrr_store::{DownloadCheckpoint, MediaTarget, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::bittorrent::BitTorrentClient;
 use crate::error::{DownloadError, DownloadFailureCause, DownloadResult};
@@ -273,10 +273,12 @@ pub struct DownloadOrchestrator {
     default_output_dir: PathBuf,
     jobs: RwLock<HashMap<String, ManagedJob>>,
     job_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
+    cancel_lock_wait: watch::Sender<u64>,
 }
 
 impl DownloadOrchestrator {
     pub fn new(store: Store, default_output_dir: impl Into<PathBuf>) -> Self {
+        let (cancel_lock_wait, _) = watch::channel(0);
         Self {
             store,
             real_debrid: None,
@@ -287,7 +289,12 @@ impl DownloadOrchestrator {
             default_output_dir: default_output_dir.into(),
             jobs: RwLock::new(HashMap::new()),
             job_locks: RwLock::new(HashMap::new()),
+            cancel_lock_wait,
         }
+    }
+
+    pub fn subscribe_cancel_lock_wait(&self) -> watch::Receiver<u64> {
+        self.cancel_lock_wait.subscribe()
     }
 
     pub fn with_real_debrid(mut self, client: Arc<RealDebridClient>) -> Self {
@@ -1473,6 +1480,7 @@ impl DownloadOrchestrator {
         forbid_completed: bool,
     ) -> DownloadResult<DownloadSnapshot> {
         let lock = self.job_lock(download_id).await;
+        self.cancel_lock_wait.send_modify(|n| *n += 1);
         let _job_guard = lock.lock().await;
 
         let mut job = self
