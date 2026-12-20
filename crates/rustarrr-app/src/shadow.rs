@@ -781,7 +781,7 @@ pub async fn build_shadow_diff_report(
                     matching_runs.push(run);
                 }
             }
-            Some(_) => {}
+            _ => {}
         }
     }
 
