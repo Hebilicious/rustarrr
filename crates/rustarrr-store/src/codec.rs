@@ -8,7 +8,8 @@ use surrealdb::types::{Datetime, RecordId, RecordIdKey, SurrealValue};
 
 use crate::error::{StoreError, StoreResult};
 use crate::types::{
-    DownloadCheckpoint, EventRecord, IndexerRecord, ProfileRecord, RecordRef, RulePackRecord,
+    DownloadCheckpoint, EventRecord, IndexerRecord, MetadataCacheEntry, ProfileRecord, RecordRef,
+    RulePackRecord,
 };
 
 pub(crate) fn record_id_key_string(id: &RecordId) -> String {
@@ -520,5 +521,27 @@ impl RuleScoreRow {
                 StoreError::Serialization(format!("invalid rule score: {}", self.score))
             })?,
         })
+    }
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+pub(crate) struct MetadataCacheRow {
+    pub namespace: String,
+    pub cache_key: String,
+    pub payload: String,
+    pub cached_at: Datetime,
+    pub expires_at: Datetime,
+}
+
+impl MetadataCacheRow {
+    pub(crate) fn into_entry(self) -> MetadataCacheEntry {
+        MetadataCacheEntry {
+            namespace: self.namespace,
+            cache_key: self.cache_key,
+            payload: self.payload,
+            cached_at: self.cached_at.into_inner(),
+            expires_at: self.expires_at.into_inner(),
+        }
     }
 }

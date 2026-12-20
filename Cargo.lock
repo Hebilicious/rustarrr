@@ -5617,7 +5617,21 @@ dependencies = [
 name = "rustarrr-meta"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "proptest",
+ "quick-xml",
+ "reqwest",
  "rustarrr-domain",
+ "rustarrr-parse",
+ "rustarrr-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]
