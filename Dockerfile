@@ -14,9 +14,6 @@ RUN apt-get update \
 
 WORKDIR /src
 
-ENV CARGO_PROFILE_RELEASE_LTO=thin \
-    CARGO_PROFILE_RELEASE_STRIP=symbols
-
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY skills ./skills

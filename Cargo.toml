@@ -41,3 +41,18 @@ rustarrr-meta = { path = "crates/rustarrr-meta" }
 rustarrr-download = { path = "crates/rustarrr-download" }
 rustarrr-import = { path = "crates/rustarrr-import" }
 rustarrr-subtitles = { path = "crates/rustarrr-subtitles" }
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[patch.crates-io]
+surrealdb = { git = "https://github.com/Hebilicious/surrealdb", rev = "72f06a61dd0f70c81775317c68a4c2d75db68d8c" }
+surrealdb-engine-local = { git = "https://github.com/Hebilicious/surrealdb", rev = "72f06a61dd0f70c81775317c68a4c2d75db68d8c" }
+surrealdb-kvs-surrealkv = { git = "https://github.com/Hebilicious/surrealdb", rev = "72f06a61dd0f70c81775317c68a4c2d75db68d8c" }

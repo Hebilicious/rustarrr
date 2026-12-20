@@ -2,9 +2,19 @@ use std::fmt;
 use std::path::PathBuf;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use rustarrr_domain::{DownloadItem, DownloadProtocol, DownloadState, MediaKind, RuleScore, Title};
+use rustarrr_domain::{
+    DownloadItem, DownloadProtocol, DownloadState, IndexerRelease, MediaKind, ParsedRelease,
+    PolicyDecision, RuleScore, Title,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+
+const DEFAULT_SURREALKV_PARAMS: &[(&str, &str)] = &[
+    ("block_cache_capacity", "16777216"),
+    ("max_memtable_size", "8388608"),
+    ("vlog_max_file_size", "16777216"),
+    ("wal_preallocation", "false"),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreEndpoint {
@@ -17,7 +27,30 @@ impl StoreEndpoint {
     pub(crate) fn to_connect_uri(&self) -> String {
         match self {
             Self::Memory => "mem://".to_owned(),
-            Self::SurrealKv(path) => format!("surrealkv://{}", path.display()),
+            Self::SurrealKv(path) => {
+                let raw = path.display().to_string();
+                let (base, existing_query) = match raw.split_once('?') {
+                    Some((base, query)) => (base, Some(query)),
+                    None => (raw.as_str(), None),
+                };
+                let mut params: Vec<String> = existing_query
+                    .into_iter()
+                    .flat_map(|q| q.split('&'))
+                    .filter(|pair| !pair.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                for &(key, value) in DEFAULT_SURREALKV_PARAMS {
+                    let has_key = params.iter().any(|pair| {
+                        pair.split_once('=')
+                            .map_or(pair.as_str(), |(k, _)| k)
+                            .eq_ignore_ascii_case(key)
+                    });
+                    if !has_key {
+                        params.push(format!("{key}={value}"));
+                    }
+                }
+                format!("surrealkv://{base}?{}", params.join("&"))
+            }
             Self::WebSocket(url) => url.clone(),
         }
     }
@@ -191,6 +224,15 @@ pub struct GrabAttempt {
     pub imported: bool,
     pub media_file_id: Option<String>,
     pub media_file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseEvaluationInput {
+    pub release_id: String,
+    pub release: IndexerRelease,
+    pub parsed: Option<ParsedRelease>,
+    pub target: MediaTarget,
+    pub decision: PolicyDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,4 +449,28 @@ pub struct ShadowDivergenceLinks {
     pub run_ids: Vec<String>,
     pub target_refs: Vec<RecordRef>,
     pub release_ids: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surrealkv_connect_uri_applies_bounded_defaults_and_preserves_overrides() {
+        let default_uri =
+            StoreEndpoint::SurrealKv(PathBuf::from("/data/rustarrr")).to_connect_uri();
+        assert_eq!(
+            default_uri,
+            "surrealkv:///data/rustarrr?block_cache_capacity=16777216&max_memtable_size=8388608&vlog_max_file_size=16777216&wal_preallocation=false"
+        );
+
+        let override_uri = StoreEndpoint::SurrealKv(PathBuf::from(
+            "/data/rustarrr?WAL_PREALLOCATION=true&sync=every&block_cache_capacity=33554432",
+        ))
+        .to_connect_uri();
+        assert_eq!(
+            override_uri,
+            "surrealkv:///data/rustarrr?WAL_PREALLOCATION=true&sync=every&block_cache_capacity=33554432&max_memtable_size=8388608&vlog_max_file_size=16777216"
+        );
+    }
 }

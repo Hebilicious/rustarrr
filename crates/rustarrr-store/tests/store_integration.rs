@@ -9,7 +9,8 @@ use rustarrr_domain::{
 };
 use rustarrr_store::{
     DeleteScope, DownloadStateUpdate, EventRecord, EventSubscription, IndexerRecord, MediaTarget,
-    ProfileRecord, RecordRef, RulePackRecord, Store, StoreConfig, StoreCredentials, StoreError,
+    ProfileRecord, RecordRef, ReleaseEvaluationInput, RulePackRecord, Store, StoreConfig,
+    StoreCredentials, StoreError,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -1671,4 +1672,122 @@ async fn cross_target_import_rejected_and_regrab_replaces_stale_release_edge() {
     assert_eq!(r2.attempts[0].download_id, "dl_guard");
 
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn record_release_evaluations_batch_writes_atomically_and_updates_edges() {
+    let store = Store::connect_memory().await.unwrap();
+    let title = sample_title("t_batch_m", MediaKind::Movie, "Batch Film", &[], None);
+    store.upsert_title(&title).await.unwrap();
+    let target = MediaTarget::Title {
+        id: "t_batch_m".to_owned(),
+    };
+
+    store.record_release_evaluations_batch(&[]).await.unwrap();
+
+    let batch = vec![
+        ReleaseEvaluationInput {
+            release_id: "rel_batch_1".to_owned(),
+            release: IndexerRelease {
+                guid: "batch-guid-1".to_owned(),
+                indexer_id: "idx_knaben".to_owned(),
+                title: "Batch.Film.2026.1080p".to_owned(),
+                download_url: None,
+                magnet_uri: Some("magnet:?xt=urn:btih:batch1".to_owned()),
+                info_hash: Some("batch1".to_owned()),
+                size_bytes: Some(4_000_000_000),
+                seeders: Some(25),
+                leechers: Some(2),
+                published_at: None,
+                categories: vec![2000],
+            },
+            parsed: None,
+            target: target.clone(),
+            decision: PolicyDecision {
+                accepted: true,
+                total_score: 500,
+                matched_rules: vec![RuleScore {
+                    rule_name: "1080p".to_owned(),
+                    score: 500,
+                }],
+                rejections: vec![],
+            },
+        },
+        ReleaseEvaluationInput {
+            release_id: "rel_batch_2".to_owned(),
+            release: IndexerRelease {
+                guid: "batch-guid-2".to_owned(),
+                indexer_id: "idx_knaben".to_owned(),
+                title: "Batch.Film.2026.CAM".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: Some("batch2".to_owned()),
+                size_bytes: Some(900_000_000),
+                seeders: Some(5),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![2000],
+            },
+            parsed: None,
+            target: target.clone(),
+            decision: PolicyDecision {
+                accepted: false,
+                total_score: -10_000,
+                matched_rules: vec![],
+                rejections: vec!["CAM blocked".to_owned()],
+            },
+        },
+    ];
+
+    store
+        .record_release_evaluations_batch(&batch)
+        .await
+        .unwrap();
+
+    let prov = store.grab_provenance(&target).await.unwrap();
+    assert_eq!(prov.candidates.len(), 2);
+    let c1 = prov
+        .candidates
+        .iter()
+        .find(|c| c.release_id == "rel_batch_1")
+        .expect("rel_batch_1");
+    assert!(c1.accepted);
+    assert_eq!(c1.score, 500);
+    let c2 = prov
+        .candidates
+        .iter()
+        .find(|c| c.release_id == "rel_batch_2")
+        .expect("rel_batch_2");
+    assert!(!c2.accepted);
+    assert_eq!(c2.rejections, vec!["CAM blocked"]);
+
+    let mut reeval = batch[0].clone();
+    reeval.decision.total_score = 750;
+    store
+        .record_release_evaluations_batch(&[reeval])
+        .await
+        .unwrap();
+    let updated = store.grab_provenance(&target).await.unwrap();
+    assert_eq!(updated.candidates.len(), 2);
+    let c1_after = updated
+        .candidates
+        .iter()
+        .find(|c| c.release_id == "rel_batch_1")
+        .expect("rel_batch_1 after reeval");
+    assert_eq!(c1_after.score, 750);
+
+    store.shutdown().await.unwrap();
+}
+
+#[cfg(not(feature = "protocol-ws"))]
+#[tokio::test]
+async fn websocket_endpoint_rejected_without_protocol_ws_feature() {
+    let err = Store::open(&StoreConfig::websocket("ws://127.0.0.1:8000"))
+        .await
+        .err()
+        .expect("websocket endpoint must error without protocol-ws feature");
+    assert!(
+        matches!(err, StoreError::InvalidInput(ref msg) if msg.contains("protocol-ws")),
+        "unexpected error: {err:?}"
+    );
 }

@@ -37,9 +37,9 @@ pub use crate::types::{
     BlocklistEntryRecord, DeleteScope, DeleteTargets, DownloadCheckpoint, DownloadStateUpdate,
     EventRecord, GrabAttempt, GrabProvenance, HistoryEntryRecord, ImportJournalMode,
     ImportJournalRecord, ImportJournalState, IndexerRecord, MediaTarget, MetadataCacheEntry,
-    MissingSubtitleTarget, ProfileRecord, RecordRef, ReleaseEvaluationSummary, RulePackRecord,
-    ShadowDivergenceLinks, ShadowDivergenceRecord, ShadowRunRecord, StoreConfig, StoreCredentials,
-    StoreEndpoint, TitleSearchHit,
+    MissingSubtitleTarget, ProfileRecord, RecordRef, ReleaseEvaluationInput,
+    ReleaseEvaluationSummary, RulePackRecord, ShadowDivergenceLinks, ShadowDivergenceRecord,
+    ShadowRunRecord, StoreConfig, StoreCredentials, StoreEndpoint, TitleSearchHit,
 };
 pub use rustarrr_domain;
 
@@ -68,6 +68,76 @@ struct DownloadLifecycleRow {
     imported: bool,
 }
 
+#[derive(Debug, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+struct ReleaseEvaluationBindRow {
+    release_id: String,
+    guid: String,
+    indexer_id: String,
+    title: String,
+    download_url: Option<String>,
+    magnet_uri: Option<String>,
+    info_hash: Option<String>,
+    size_bytes: Option<i64>,
+    seeders: Option<i64>,
+    leechers: Option<i64>,
+    published_at: Option<Datetime>,
+    categories: Vec<i64>,
+    parsed: Option<JsonValue>,
+    target: RecordId,
+    accepted: bool,
+    score: i64,
+    matched_rules: Vec<RuleScoreRow>,
+    rejections: Vec<String>,
+}
+
+impl ReleaseEvaluationBindRow {
+    fn from_parts(
+        release_id: &str,
+        release: &IndexerRelease,
+        parsed: Option<&ParsedRelease>,
+        target: &MediaTarget,
+        decision: &PolicyDecision,
+    ) -> StoreResult<Self> {
+        let parsed = parsed.map(serde_json::to_value).transpose()?;
+        let size_bytes = release
+            .size_bytes
+            .map(|n| {
+                i64::try_from(n)
+                    .map_err(|_| StoreError::InvalidInput(format!("size_bytes overflow: {n}")))
+            })
+            .transpose()?;
+        let categories: Vec<i64> = release.categories.iter().copied().map(i64::from).collect();
+        let matched_rules: Vec<RuleScoreRow> = decision
+            .matched_rules
+            .iter()
+            .map(RuleScoreRow::from_domain)
+            .collect();
+        let target = RecordId::new(target.table(), target.id().to_owned());
+
+        Ok(Self {
+            release_id: release_id.to_owned(),
+            guid: release.guid.clone(),
+            indexer_id: release.indexer_id.clone(),
+            title: release.title.clone(),
+            download_url: release.download_url.clone(),
+            magnet_uri: release.magnet_uri.clone(),
+            info_hash: release.info_hash.clone(),
+            size_bytes,
+            seeders: release.seeders.map(i64::from),
+            leechers: release.leechers.map(i64::from),
+            published_at: release.published_at.map(Datetime::from),
+            categories,
+            parsed,
+            target,
+            accepted: decision.accepted,
+            score: i64::from(decision.total_score),
+            matched_rules,
+            rejections: decision.rejections.clone(),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     db: Surreal<Any>,
@@ -76,6 +146,12 @@ pub struct Store {
 
 impl Store {
     pub async fn open(config: &StoreConfig) -> StoreResult<Self> {
+        #[cfg(not(feature = "protocol-ws"))]
+        if matches!(config.endpoint, StoreEndpoint::WebSocket(_)) {
+            return Err(StoreError::InvalidInput(
+                "websocket endpoint requires the `protocol-ws` feature".to_owned(),
+            ));
+        }
         let db = any::connect(config.endpoint.to_connect_uri()).await?;
         if let Some(credentials) = &config.credentials {
             match credentials {
@@ -434,66 +510,67 @@ impl Store {
         target: &MediaTarget,
         decision: &PolicyDecision,
     ) -> StoreResult<()> {
-        let parsed_json = parsed.map(serde_json::to_value).transpose()?;
-        let size_bytes = release
-            .size_bytes
-            .map(|n| {
-                i64::try_from(n)
-                    .map_err(|_| StoreError::InvalidInput(format!("size_bytes overflow: {n}")))
-            })
-            .transpose()?;
-        let categories: Vec<i64> = release.categories.iter().copied().map(i64::from).collect();
-        let matched_rules: Vec<RuleScoreRow> = decision
-            .matched_rules
-            .iter()
-            .map(RuleScoreRow::from_domain)
-            .collect();
-        let target_rec = RecordId::new(target.table(), target.id().to_owned());
+        let row =
+            ReleaseEvaluationBindRow::from_parts(release_id, release, parsed, target, decision)?;
+        self.record_release_evaluation_rows(vec![row]).await
+    }
 
+    pub async fn record_release_evaluations_batch(
+        &self,
+        items: &[ReleaseEvaluationInput],
+    ) -> StoreResult<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let rows = items
+            .iter()
+            .map(|item| {
+                ReleaseEvaluationBindRow::from_parts(
+                    &item.release_id,
+                    &item.release,
+                    item.parsed.as_ref(),
+                    &item.target,
+                    &item.decision,
+                )
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        self.record_release_evaluation_rows(rows).await
+    }
+
+    async fn record_release_evaluation_rows(
+        &self,
+        rows: Vec<ReleaseEvaluationBindRow>,
+    ) -> StoreResult<()> {
         self.db
             .query(
                 "BEGIN TRANSACTION; \
-                 LET $rel = type::record('release', $release_id); \
-                 UPSERT $rel SET \
-                    guid = $guid, \
-                    indexer_id = $indexer_id, \
-                    title = $title, \
-                    download_url = $download_url, \
-                    magnet_uri = $magnet_uri, \
-                    info_hash = $info_hash, \
-                    size_bytes = $size_bytes, \
-                    seeders = $seeders, \
-                    leechers = $leechers, \
-                    published_at = $published_at, \
-                    categories = $categories, \
-                    parsed = $parsed; \
-                 DELETE evaluated_for WHERE in = $rel AND out = $target; \
-                 RELATE $rel->evaluated_for->$target SET \
-                    accepted = $accepted, \
-                    score = $score, \
-                    matched_rules = $matched_rules, \
-                    rejections = $rejections, \
-                    evaluated_at = time::now(); \
+                 FOR $item IN $items { \
+                    LET $rel = type::record('release', $item.release_id); \
+                    LET $target = $item.target; \
+                    UPSERT $rel SET \
+                        guid = $item.guid, \
+                        indexer_id = $item.indexer_id, \
+                        title = $item.title, \
+                        download_url = $item.download_url, \
+                        magnet_uri = $item.magnet_uri, \
+                        info_hash = $item.info_hash, \
+                        size_bytes = $item.size_bytes, \
+                        seeders = $item.seeders, \
+                        leechers = $item.leechers, \
+                        published_at = $item.published_at, \
+                        categories = $item.categories, \
+                        parsed = $item.parsed; \
+                    DELETE evaluated_for WHERE in = $rel AND out = $target; \
+                    RELATE $rel->evaluated_for->$target SET \
+                        accepted = $item.accepted, \
+                        score = $item.score, \
+                        matched_rules = $item.matched_rules, \
+                        rejections = $item.rejections, \
+                        evaluated_at = time::now(); \
+                 }; \
                  COMMIT TRANSACTION;",
             )
-            .bind(("release_id", release_id.to_owned()))
-            .bind(("guid", release.guid.clone()))
-            .bind(("indexer_id", release.indexer_id.clone()))
-            .bind(("title", release.title.clone()))
-            .bind(("download_url", release.download_url.clone()))
-            .bind(("magnet_uri", release.magnet_uri.clone()))
-            .bind(("info_hash", release.info_hash.clone()))
-            .bind(("size_bytes", size_bytes))
-            .bind(("seeders", release.seeders.map(i64::from)))
-            .bind(("leechers", release.leechers.map(i64::from)))
-            .bind(("published_at", release.published_at.map(Datetime::from)))
-            .bind(("categories", categories))
-            .bind(("parsed", parsed_json))
-            .bind(("target", target_rec))
-            .bind(("accepted", decision.accepted))
-            .bind(("score", i64::from(decision.total_score)))
-            .bind(("matched_rules", matched_rules))
-            .bind(("rejections", decision.rejections.clone()))
+            .bind(("items", rows))
             .await?
             .check()?;
         Ok(())
