@@ -1239,10 +1239,14 @@ async fn concurrent_pipelines_preserve_successful_publication_during_rollback() 
             wanted_languages: vec!["en".to_owned()],
         };
 
-        let (res_a, res_b) = tokio::join!(
-            pipeline_a.ensure_subtitles(req_a),
-            pipeline_b.ensure_subtitles(req_b),
-        );
+        let (res_a, res_b) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(
+                pipeline_a.ensure_subtitles(req_a),
+                pipeline_b.ensure_subtitles(req_b),
+            )
+        })
+        .await
+        .expect("concurrent pipelines must not hang on barrier");
         assert!(matches!(res_a, Err(SubtitleError::Store(_))));
         let report_b = res_b.expect("winning pipeline must succeed");
         assert!(matches!(
