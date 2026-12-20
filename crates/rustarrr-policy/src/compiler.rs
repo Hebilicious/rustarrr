@@ -85,6 +85,30 @@ size_matches(min_b, max_b) if {
     input.release.size_bytes <= max_b
 }
 
+year_matches(0, 0) if {
+    is_number(input.release.year)
+}
+
+year_matches(min_y, 0) if {
+    min_y > 0
+    is_number(input.release.year)
+    input.release.year >= min_y
+}
+
+year_matches(0, max_y) if {
+    max_y > 0
+    is_number(input.release.year)
+    input.release.year <= max_y
+}
+
+year_matches(min_y, max_y) if {
+    min_y > 0
+    max_y > 0
+    is_number(input.release.year)
+    input.release.year >= min_y
+    input.release.year <= max_y
+}
+
 indexer_flag_matches(flag) if {
     some present in input.indexer_flags
     present == flag
@@ -327,7 +351,7 @@ fn compile_spec_lines(
                 .get("exceptLanguage")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
-            let (mode, lang) = resolve_language_value(cf_name, spec, raw)?;
+            let (mode, lang) = resolve_language_value(dialect, cf_name, spec, raw)?;
             let mode_lit = rego_string(mode)?;
             let lang_lit = rego_string(&lang)?;
             Ok(vec![format!(
@@ -336,7 +360,7 @@ fn compile_spec_lines(
         }
         "IndexerFlagSpecification" => {
             let raw = require_field(cf_name, spec, "value")?;
-            let flags = resolve_indexer_flags(cf_name, spec, raw)?;
+            let flags = resolve_indexer_flags(dialect, cf_name, spec, raw)?;
             flags
                 .into_iter()
                 .map(|flag| {
@@ -359,6 +383,11 @@ fn compile_spec_lines(
             let min_bytes = (min_gib * GIB_BYTES).round() as u64;
             let max_bytes = (max_gib * GIB_BYTES).round() as u64;
             Ok(vec![format!("h.size_matches({min_bytes}, {max_bytes})")])
+        }
+        "YearSpecification" => {
+            let min_year = optional_u64_field(cf_name, spec, "min")?;
+            let max_year = optional_u64_field(cf_name, spec, "max")?;
+            Ok(vec![format!("h.year_matches({min_year}, {max_year})")])
         }
         other => Err(PolicyError::UnsupportedSpecification {
             cf_name: cf_name.to_owned(),
@@ -390,6 +419,18 @@ fn optional_f64_field(cf_name: &str, spec: &CfSpecification, field: &str) -> Pol
             spec_name: spec.name.clone(),
             field: field.to_owned(),
             message: format!("expected number, got {v}"),
+        }),
+    }
+}
+
+fn optional_u64_field(cf_name: &str, spec: &CfSpecification, field: &str) -> PolicyResult<u64> {
+    match spec.fields.get(field) {
+        None | Some(JsonValue::Null) => Ok(0),
+        Some(v) => v.as_u64().ok_or_else(|| PolicyError::InvalidSpecField {
+            cf_name: cf_name.to_owned(),
+            spec_name: spec.name.clone(),
+            field: field.to_owned(),
+            message: format!("expected non-negative integer, got {v}"),
         }),
     }
 }
@@ -486,7 +527,9 @@ fn resolve_resolution_value(
         let normalized = normalize_token(s);
         return match normalized.as_str() {
             "0" | "unknown" => Ok(0),
+            "360" | "360p" | "r360p" => Ok(360),
             "480" | "480p" | "sd480" | "r480p" => Ok(480),
+            "540" | "540p" | "r540p" => Ok(540),
             "576" | "576p" | "sd576" | "r576p" => Ok(576),
             "720" | "720p" | "hd720" | "r720p" => Ok(720),
             "1080" | "1080p" | "fhd1080" | "r1080p" => Ok(1080),
@@ -571,6 +614,7 @@ fn resolve_release_type(raw: &JsonValue) -> PolicyResult<&'static str> {
 }
 
 fn resolve_language_value(
+    dialect: AppDialect,
     cf_name: &str,
     spec: &CfSpecification,
     raw: &JsonValue,
@@ -581,13 +625,13 @@ fn resolve_language_value(
             -1 => Ok(("any", String::new())),
             0 => Ok(("unknown", String::new())),
             -3 => Ok(("multi", String::new())),
-            id => servarr_language_by_id(id)
+            id => servarr_language_by_id(dialect, id)
                 .map(|name| ("named", name.to_ascii_lowercase()))
                 .ok_or_else(|| PolicyError::InvalidSpecField {
                     cf_name: cf_name.to_owned(),
                     spec_name: spec.name.clone(),
                     field: "value".to_owned(),
-                    message: format!("unknown language id `{id}`"),
+                    message: format!("unknown {} language id `{id}`", dialect.as_str()),
                 }),
         };
     }
@@ -618,7 +662,7 @@ fn resolve_language_value(
     })
 }
 
-fn servarr_language_by_id(id: i64) -> Option<&'static str> {
+fn servarr_language_by_id(dialect: AppDialect, id: i64) -> Option<&'static str> {
     match id {
         1 => Some("English"),
         2 => Some("French"),
@@ -645,6 +689,54 @@ fn servarr_language_by_id(id: i64) -> Option<&'static str> {
         23 => Some("Hebrew"),
         24 => Some("Lithuanian"),
         25 => Some("Czech"),
+        _ => match dialect {
+            AppDialect::Radarr => radarr_language_by_id(id),
+            AppDialect::Sonarr => sonarr_language_by_id(id),
+        },
+    }
+}
+
+fn radarr_language_by_id(id: i64) -> Option<&'static str> {
+    match id {
+        26 => Some("Hindi"),
+        27 => Some("Romanian"),
+        28 => Some("Thai"),
+        29 => Some("Bulgarian"),
+        30 => Some("Portuguese (Brazil)"),
+        31 => Some("Arabic"),
+        32 => Some("Ukrainian"),
+        33 => Some("Persian"),
+        34 => Some("Bengali"),
+        35 => Some("Slovak"),
+        36 => Some("Latvian"),
+        37 => Some("Spanish (Latino)"),
+        38 => Some("Catalan"),
+        39 => Some("Croatian"),
+        40 => Some("Serbian"),
+        41 => Some("Bosnian"),
+        42 => Some("Estonian"),
+        43 => Some("Tamil"),
+        44 => Some("Indonesian"),
+        45 => Some("Telugu"),
+        46 => Some("Macedonian"),
+        47 => Some("Slovenian"),
+        48 => Some("Malayalam"),
+        49 => Some("Kannada"),
+        50 => Some("Albanian"),
+        51 => Some("Afrikaans"),
+        52 => Some("Marathi"),
+        53 => Some("Tagalog"),
+        54 => Some("Urdu"),
+        55 => Some("Romansh"),
+        56 => Some("Mongolian"),
+        57 => Some("Georgian"),
+        58 => Some("Irish"),
+        _ => None,
+    }
+}
+
+fn sonarr_language_by_id(id: i64) -> Option<&'static str> {
+    match id {
         26 => Some("Arabic"),
         27 => Some("Hindi"),
         28 => Some("Bulgarian"),
@@ -671,6 +763,7 @@ fn servarr_language_by_id(id: i64) -> Option<&'static str> {
 }
 
 fn resolve_indexer_flags(
+    dialect: AppDialect,
     cf_name: &str,
     spec: &CfSpecification,
     raw: &JsonValue,
@@ -684,21 +777,35 @@ fn resolve_indexer_flags(
                 message: "indexer flag bitmask must be non-zero".to_owned(),
             });
         }
-        const FLAG_BITS: &[(u64, &str)] = &[
+        const RADARR_FLAG_BITS: &[(u64, &str)] = &[
             (1, "freeleech"),
             (2, "halfleech"),
             (4, "double_upload"),
             (8, "ptp_golden"),
             (16, "ptp_approved"),
             (32, "internal"),
-            (64, "scene"),
-            (128, "freeleech75"),
-            (256, "freeleech25"),
-            (512, "nuked"),
+            (128, "scene"),
+            (256, "freeleech75"),
+            (512, "freeleech25"),
+            (2048, "nuked"),
         ];
+        const SONARR_FLAG_BITS: &[(u64, &str)] = &[
+            (1, "freeleech"),
+            (2, "halfleech"),
+            (4, "double_upload"),
+            (8, "internal"),
+            (16, "scene"),
+            (32, "freeleech75"),
+            (64, "freeleech25"),
+            (128, "nuked"),
+        ];
+        let table = match dialect {
+            AppDialect::Radarr => RADARR_FLAG_BITS,
+            AppDialect::Sonarr => SONARR_FLAG_BITS,
+        };
         let mut out = Vec::new();
         let mut remaining = bits;
-        for &(mask, name) in FLAG_BITS {
+        for &(mask, name) in table {
             if remaining & mask != 0 {
                 out.push(name.to_owned());
                 remaining &= !mask;
@@ -733,16 +840,22 @@ fn resolve_indexer_flags(
 
 pub(crate) fn normalize_flag_name(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
-    match trimmed.as_str() {
-        "g_freeleech" | "freeleech" => "freeleech".to_owned(),
-        "g_halfleech" | "halfleech" => "halfleech".to_owned(),
-        "g_double_upload" | "double_upload" | "doubleupload" => "double_upload".to_owned(),
-        "g_internal" | "internal" => "internal".to_owned(),
-        "g_scene" | "scene" => "scene".to_owned(),
-        "g_freeleech75" | "freeleech75" => "freeleech75".to_owned(),
-        "g_freeleech25" | "freeleech25" => "freeleech25".to_owned(),
-        "g_nuked" | "nuked" => "nuked".to_owned(),
-        other => other.to_owned(),
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match compact.as_str() {
+        "gfreeleech" | "freeleech" => "freeleech".to_owned(),
+        "ghalfleech" | "halfleech" => "halfleech".to_owned(),
+        "gdoubleupload" | "doubleupload" => "double_upload".to_owned(),
+        "ptpgolden" => "ptp_golden".to_owned(),
+        "ptpapproved" => "ptp_approved".to_owned(),
+        "ginternal" | "internal" => "internal".to_owned(),
+        "gscene" | "scene" => "scene".to_owned(),
+        "gfreeleech75" | "freeleech75" => "freeleech75".to_owned(),
+        "gfreeleech25" | "freeleech25" => "freeleech25".to_owned(),
+        "gnuked" | "nuked" => "nuked".to_owned(),
+        _ => trimmed,
     }
 }
 

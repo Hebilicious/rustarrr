@@ -42,6 +42,9 @@ pub enum PolicyError {
     #[error("duplicate custom format `{name}`")]
     DuplicateCustomFormat { name: String },
 
+    #[error("invalid policy input: {0}")]
+    InvalidInput(String),
+
     #[error("rego compilation failed: {0}")]
     RegoCompile(String),
 

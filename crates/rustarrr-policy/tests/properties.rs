@@ -26,8 +26,8 @@ fn reference_quality_decision(
     profile: &QualityProfile,
     cand_q: &str,
     cand_score: i32,
-    cand_rev: u32,
-    existing: Option<(&str, i32, u32)>,
+    cand_rev: (u8, bool),
+    existing: Option<(&str, i32, (u8, bool))>,
 ) -> (bool, Vec<String>) {
     let find_rank = |q: &str| -> Option<(usize, bool)> {
         profile.items.iter().enumerate().find_map(|(idx, item)| {
@@ -193,11 +193,13 @@ proptest! {
         cand_has_bonus in any::<bool>(),
         bonus_score in -1000i32..=1000,
         cand_proper in any::<bool>(),
+        cand_repack in any::<bool>(),
         cand_real in 0u8..=2,
         has_existing in any::<bool>(),
         ex_q_idx in 0usize..10,
         ex_score in -1000i32..=1000,
         ex_proper in any::<bool>(),
+        ex_repack in any::<bool>(),
         ex_real in 0u8..=2,
     ) {
         let items = vec![
@@ -248,7 +250,7 @@ proptest! {
                 source: QualitySource::Bluray,
                 resolution: Resolution::Fhd1080,
                 proper: cand_proper,
-                repack: false,
+                repack: cand_repack,
                 real: cand_real,
             },
             ..ParsedRelease::default()
@@ -262,17 +264,17 @@ proptest! {
                 quality_name: ex_q.to_owned(),
                 cf_score: ex_score,
                 proper: ex_proper,
-                repack: false,
+                repack: ex_repack,
                 real: ex_real,
             });
-            Some((ex_q, ex_score, u32::from(ex_real) * 2 + u32::from(ex_proper)))
+            Some((ex_q, ex_score, (ex_real, ex_proper || ex_repack)))
         } else {
             None
         };
 
         let decision = engine.evaluate(&profile, &input).expect("eval");
         let expected_score = if cand_has_bonus { bonus_score } else { 0 };
-        let cand_rev = u32::from(cand_real) * 2 + u32::from(cand_proper);
+        let cand_rev = (cand_real, cand_proper || cand_repack);
         let (expected_accepted, expected_rejections) =
             reference_quality_decision(&profile, cand_q, expected_score, cand_rev, existing_model);
 

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use regorus::{CompiledPolicy, PolicyModule, Value as RegoValue};
 
 use crate::error::{PolicyError, PolicyResult};
@@ -83,6 +85,15 @@ impl PlaysCachePolicy {
     }
 
     pub fn plan_evictions(&self, input: &PlaysCacheInput) -> PolicyResult<EvictionPlan> {
+        let mut seen_ids = BTreeSet::new();
+        for entry in &input.entries {
+            if !seen_ids.insert(entry.id.as_str()) {
+                return Err(PolicyError::InvalidInput(format!(
+                    "duplicate play cache entry id `{}`",
+                    entry.id
+                )));
+            }
+        }
         let input_json = serde_json::to_string(input)?;
         let rego_input = RegoValue::from_json_str(&input_json)
             .map_err(|err| PolicyError::RegoEval(err.to_string()))?;

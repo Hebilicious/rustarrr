@@ -262,10 +262,16 @@ async fn compiled_rule_pack_and_policy_score_breakdowns_persist_across_surrealkv
         .await
         .expect("grab winner");
 
+    store.shutdown().await.expect("shutdown store after grab");
+
+    let store = Store::connect_surrealkv(&db_path)
+        .await
+        .expect("reopen surrealkv after grab");
+
     let provenance = store
         .grab_provenance(&target)
         .await
-        .expect("query grab provenance");
+        .expect("query grab provenance after restart");
     assert_eq!(provenance.candidates.len(), 4);
 
     let winner = provenance.winner.expect("winner present");

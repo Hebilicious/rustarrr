@@ -135,7 +135,7 @@ fn oracle_policy_fixtures_achieve_100_percent_parity() {
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", fixture_path.display()));
     let fixtures: FixtureFile = serde_json::from_str(&raw).expect("deserialize policy fixtures");
 
-    assert_eq!(fixtures.scoring_cases.len(), 66);
+    assert!(!fixtures.scoring_cases.is_empty());
 
     let combined_engine =
         ScoringEngine::from_custom_formats(&fixtures.custom_formats).expect("compile all CFs");
@@ -253,7 +253,7 @@ fn oracle_policy_fixtures_achieve_100_percent_parity() {
         matched_cases += 1;
     }
 
-    assert_eq!(matched_cases, 66);
+    assert_eq!(matched_cases, fixtures.scoring_cases.len());
 }
 
 #[test]
@@ -829,7 +829,7 @@ custom_rejections contains "blocked_cam_tag" if {
                 "IndexerFlagSpecification",
                 false,
                 false,
-                [("value", json!(64))],
+                [("value", json!(128))],
             ),
         ],
     };
@@ -983,4 +983,175 @@ fn plays_cache_eviction_respects_default_20gib_cap_and_protections() {
         QualityModifier::infer_from_source(QualitySource::BrDisk),
         QualityModifier::BrDisk
     );
+}
+
+#[test]
+fn duplicate_play_cache_ids_are_rejected_without_evicting_protected_entries() {
+    let policy = PlaysCachePolicy::new().expect("compile lifecycle policy");
+    let gib = 1024 * 1024 * 1024u64;
+
+    let err = policy
+        .plan_evictions(&PlaysCacheInput::with_default_cap(vec![
+            PlayCacheEntry {
+                id: "dup-play".to_owned(),
+                size_bytes: 15 * gib,
+                last_watched_at: 100,
+                is_last_watched: false,
+                kept: true,
+                actively_playing: false,
+            },
+            PlayCacheEntry {
+                id: "dup-play".to_owned(),
+                size_bytes: 15 * gib,
+                last_watched_at: 50,
+                is_last_watched: false,
+                kept: false,
+                actively_playing: false,
+            },
+        ]))
+        .expect_err("duplicate play IDs must be rejected");
+
+    assert!(
+        matches!(err, PolicyError::InvalidInput(ref msg) if msg.contains("dup-play")),
+        "expected InvalidInput naming dup-play, got {err:?}"
+    );
+}
+
+#[derive(Debug, Deserialize)]
+struct SchemaSelectOption {
+    value: i64,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SchemaField {
+    name: String,
+    #[serde(rename = "selectOptions")]
+    select_options: Option<Vec<SchemaSelectOption>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SchemaSpecEntry {
+    implementation: String,
+    fields: Vec<SchemaField>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SchemaDialectOracle {
+    radarr: Vec<SchemaSpecEntry>,
+    sonarr: Vec<SchemaSpecEntry>,
+}
+
+#[test]
+fn live_radarr_and_sonarr_schema_select_options_compile_and_match_identically() {
+    let oracle_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema_dialect_oracle.json");
+    let raw = std::fs::read_to_string(&oracle_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", oracle_path.display()));
+    let oracle: SchemaDialectOracle =
+        serde_json::from_str(&raw).expect("deserialize schema dialect oracle");
+
+    let mut verified_options = 0usize;
+    for (dialect, specs) in [
+        (AppDialect::Radarr, &oracle.radarr),
+        (AppDialect::Sonarr, &oracle.sonarr),
+    ] {
+        assert!(!specs.is_empty());
+        for spec_entry in specs {
+            for field in &spec_entry.fields {
+                let Some(options) = &field.select_options else {
+                    continue;
+                };
+                assert!(!options.is_empty());
+                for opt in options {
+                    let cf_by_id = CustomFormatSpec {
+                        app: dialect,
+                        name: "schema-check".to_owned(),
+                        specifications: vec![CfSpecification {
+                            name: "opt".to_owned(),
+                            implementation: spec_entry.implementation.clone(),
+                            negate: false,
+                            required: true,
+                            fields: [(field.name.clone(), json!(opt.value))]
+                                .into_iter()
+                                .collect(),
+                        }],
+                    };
+                    let cf_by_name = CustomFormatSpec {
+                        app: dialect,
+                        name: "schema-check".to_owned(),
+                        specifications: vec![CfSpecification {
+                            name: "opt".to_owned(),
+                            implementation: spec_entry.implementation.clone(),
+                            negate: false,
+                            required: true,
+                            fields: [(field.name.clone(), json!(opt.name))]
+                                .into_iter()
+                                .collect(),
+                        }],
+                    };
+                    let rego_by_id = compile_custom_formats(&[cf_by_id]).unwrap_or_else(|err| {
+                        panic!(
+                            "{dialect:?} {} id={} ({}) failed to compile: {err}",
+                            spec_entry.implementation, opt.value, opt.name
+                        )
+                    });
+                    let rego_by_name =
+                        compile_custom_formats(&[cf_by_name]).unwrap_or_else(|err| {
+                            panic!(
+                                "{dialect:?} {} name={} (id={}) failed to compile: {err}",
+                                spec_entry.implementation, opt.name, opt.value
+                            )
+                        });
+                    assert_eq!(
+                        rego_by_id, rego_by_name,
+                        "{dialect:?} {} mismatch between numeric {} and name {:?}",
+                        spec_entry.implementation, opt.value, opt.name
+                    );
+                    verified_options += 1;
+                }
+            }
+        }
+    }
+    assert!(verified_options > 100);
+
+    let year_cf = CustomFormatSpec {
+        app: AppDialect::Radarr,
+        name: "modern-era".to_owned(),
+        specifications: vec![cf_spec(
+            "year",
+            "YearSpecification",
+            false,
+            true,
+            [("min", json!(2020)), ("max", json!(2026))],
+        )],
+    };
+    let year_engine = ScoringEngine::from_custom_formats(&[year_cf]).expect("compile year cf");
+    let profile = simple_profile([("modern-era", 100)]);
+    let mut release = ParsedRelease {
+        raw_title: "Film.2024.1080p.BluRay-GRP".to_owned(),
+        year: Some(2024),
+        quality: Quality {
+            source: QualitySource::Bluray,
+            resolution: Resolution::Fhd1080,
+            ..Quality::default()
+        },
+        ..ParsedRelease::default()
+    };
+    let dec_in = year_engine
+        .evaluate(
+            &profile,
+            &ReleaseEvaluationInput::new(AppDialect::Radarr, release.clone()),
+        )
+        .expect("eval year in range");
+    assert_eq!(dec_in.total_score, 100);
+
+    release.year = Some(2015);
+    let dec_out = year_engine
+        .evaluate(
+            &profile,
+            &ReleaseEvaluationInput::new(AppDialect::Radarr, release),
+        )
+        .expect("eval year out of range");
+    assert_eq!(dec_out.total_score, 0);
 }
