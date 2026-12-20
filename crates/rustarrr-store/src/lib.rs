@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rustarrr_domain::{
-    DownloadItem, Episode, IndexerRelease, MediaFile, ParsedRelease, PolicyDecision, Season,
-    SubtitleFile, Title,
+    DownloadItem, Episode, IndexerRelease, MediaFile, MediaKind, ParsedRelease, PolicyDecision,
+    Season, SubtitleFile, Title,
 };
 use serde_json::{Value as JsonValue, json};
 use surrealdb::engine::any::{self, Any};
@@ -21,11 +21,12 @@ use surrealdb::{IndexedResults, Surreal};
 use tokio::sync::Mutex;
 
 use crate::codec::{
-    DownloadCheckpointRow, DownloadRow, EpisodeRow, EventLogRow, ImportJournalRow, IndexerRow,
-    MediaFileRow, MetadataCacheRow, ProfileRow, RulePackRow, RuleScoreRow, SeasonRow,
+    BlocklistEntryRow, CountRow, DownloadCheckpointRow, DownloadRow, EpisodeRow, EventLogRow,
+    HistoryEntryRow, ImportJournalRow, IndexerRow, MediaFileRow, MetadataCacheRow, ProfileRow,
+    ReleaseRow, RulePackRow, RuleScoreRow, SeasonRow, ShadowDivergenceRow, ShadowRunRow,
     SubtitleFileRow, TitleRow, canon_status_to_str, download_protocol_to_str,
     download_state_from_str, download_state_to_str, import_journal_mode_to_str,
-    import_journal_state_to_str, media_kind_to_str,
+    import_journal_state_to_str, media_kind_to_str, record_id_key_string, record_ref,
 };
 use crate::download_lifecycle::{
     DownloadLifecycle, transition_grab, transition_import, transition_progress,
@@ -33,11 +34,12 @@ use crate::download_lifecycle::{
 pub use crate::error::{StoreError, StoreResult};
 pub use crate::events::EventSubscription;
 pub use crate::types::{
-    DeleteScope, DeleteTargets, DownloadCheckpoint, DownloadStateUpdate, EventRecord, GrabAttempt,
-    GrabProvenance, ImportJournalMode, ImportJournalRecord, ImportJournalState, IndexerRecord,
-    MediaTarget, MetadataCacheEntry, MissingSubtitleTarget, ProfileRecord, RecordRef,
-    ReleaseEvaluationSummary, RulePackRecord, StoreConfig, StoreCredentials, StoreEndpoint,
-    TitleSearchHit,
+    BlocklistEntryRecord, DeleteScope, DeleteTargets, DownloadCheckpoint, DownloadStateUpdate,
+    EventRecord, GrabAttempt, GrabProvenance, HistoryEntryRecord, ImportJournalMode,
+    ImportJournalRecord, ImportJournalState, IndexerRecord, MediaTarget, MetadataCacheEntry,
+    MissingSubtitleTarget, ProfileRecord, RecordRef, ReleaseEvaluationSummary, RulePackRecord,
+    ShadowDivergenceLinks, ShadowDivergenceRecord, ShadowRunRecord, StoreConfig, StoreCredentials,
+    StoreEndpoint, TitleSearchHit,
 };
 pub use rustarrr_domain;
 
@@ -45,6 +47,8 @@ const SCHEMA_0001_INIT: &str = include_str!("../schema/0001_init.surql");
 const SCHEMA_0002_METADATA_CACHE: &str = include_str!("../schema/0002_metadata_cache.surql");
 const SCHEMA_0003_DOWNLOAD_CHECKPOINTS: &str =
     include_str!("../schema/0003_download_checkpoints.surql");
+const SCHEMA_0004_IMPORTER_AND_SHADOW: &str =
+    include_str!("../schema/0004_importer_and_shadow.surql");
 const SCHEMA_0005_IMPORT_JOURNAL: &str = include_str!("../schema/0005_import_journal.surql");
 
 fn metadata_cache_record_id(namespace: &str, cache_key: &str) -> String {
@@ -119,6 +123,7 @@ impl Store {
         db.query(SCHEMA_0001_INIT).await?.check()?;
         db.query(SCHEMA_0002_METADATA_CACHE).await?.check()?;
         db.query(SCHEMA_0003_DOWNLOAD_CHECKPOINTS).await?.check()?;
+        db.query(SCHEMA_0004_IMPORTER_AND_SHADOW).await?.check()?;
         db.query(SCHEMA_0005_IMPORT_JOURNAL).await?.check()?;
         Ok(Self {
             db,
@@ -1318,6 +1323,67 @@ impl Store {
         .into_domain()
     }
 
+    pub async fn upsert_media_file(
+        &self,
+        target: &MediaTarget,
+        media_file: &MediaFile,
+        required_subtitle_languages: &[String],
+        ready_emitted: bool,
+    ) -> StoreResult<MediaFile> {
+        let size_bytes = i64::try_from(media_file.size_bytes).map_err(|_| {
+            StoreError::InvalidInput(format!("size_bytes overflow: {}", media_file.size_bytes))
+        })?;
+        let probe_json = serde_json::to_value(&media_file.probe)?;
+        let target_rec = RecordId::new(target.table(), target.id().to_owned());
+
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'media file target not found'; \
+                 }; \
+                 LET $mf = type::record('media_file', $id); \
+                 LET $row = (UPSERT ONLY $mf SET \
+                    path = $path, \
+                    size_bytes = $size_bytes, \
+                    crc32 = $crc32, \
+                    jellyfin_item_id = $jellyfin_item_id, \
+                    probe = $probe, \
+                    required_subtitle_languages = $required_subtitle_languages, \
+                    ready_emitted = $ready_emitted, \
+                    imported_at = $imported_at \
+                 RETURN AFTER); \
+                 IF array::len(SELECT VALUE id FROM backed_by WHERE in = $target AND out = $mf) = 0 { \
+                    RELATE $target->backed_by->$mf; \
+                 }; \
+                 RETURN $row; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("target", target_rec))
+            .bind(("id", media_file.id.clone()))
+            .bind(("path", media_file.path.clone()))
+            .bind(("size_bytes", size_bytes))
+            .bind(("crc32", media_file.crc32.map(i64::from)))
+            .bind(("jellyfin_item_id", media_file.jellyfin_item_id.clone()))
+            .bind(("probe", probe_json))
+            .bind((
+                "required_subtitle_languages",
+                required_subtitle_languages.to_vec(),
+            ))
+            .bind(("ready_emitted", ready_emitted))
+            .bind(("imported_at", Datetime::from(media_file.imported_at)))
+            .await?
+            .check()?;
+
+        let row: Option<MediaFileRow> = response.take(txn_return_index(&response))?;
+        row.ok_or_else(|| StoreError::NotFound {
+            table: "media_file",
+            id: media_file.id.clone(),
+        })?
+        .into_domain()
+    }
+
     pub async fn upsert_import_journal(
         &self,
         record: &ImportJournalRecord,
@@ -1382,6 +1448,88 @@ impl Store {
         row.ok_or_else(|| StoreError::NotFound {
             table: "import_journal",
             id: record.id.clone(),
+        })?
+        .into_record()
+    }
+
+    pub async fn link_media_file(
+        &self,
+        target: &MediaTarget,
+        media_file_id: &str,
+    ) -> StoreResult<()> {
+        let target_rec = RecordId::new(target.table(), target.id().to_owned());
+        self.db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $mf = type::record('media_file', $media_file_id); \
+                 IF (SELECT VALUE id FROM ONLY $target) = NONE { \
+                    THROW 'media file target not found'; \
+                 }; \
+                 IF (SELECT VALUE id FROM ONLY $mf) = NONE { \
+                    THROW 'media_file not found'; \
+                 }; \
+                 IF array::len(SELECT VALUE id FROM backed_by WHERE in = $target AND out = $mf) = 0 { \
+                    RELATE $target->backed_by->$mf; \
+                 }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("target", target_rec))
+            .bind(("media_file_id", media_file_id.to_owned()))
+            .await?
+            .check()?;
+        Ok(())
+    }
+
+    pub async fn upsert_history_entry(
+        &self,
+        entry: &HistoryEntryRecord,
+    ) -> StoreResult<HistoryEntryRecord> {
+        let id = if entry.id.is_empty() {
+            format!("{}:{}", entry.source_app, entry.source_id)
+        } else {
+            entry.id.clone()
+        };
+        let mut response = self
+            .db
+            .query(
+                "UPSERT type::record('history_entry', $id) SET \
+                    source_app = $source_app, \
+                    source_id = $source_id, \
+                    event_type = $event_type, \
+                    title_id = $title_id, \
+                    episode_id = $episode_id, \
+                    source_title = $source_title, \
+                    quality = $quality, \
+                    languages = $languages, \
+                    custom_format_score = $custom_format_score, \
+                    download_id = $download_id, \
+                    occurred_at = $occurred_at, \
+                    payload = $payload \
+                 RETURN AFTER",
+            )
+            .bind(("id", id.clone()))
+            .bind(("source_app", entry.source_app.clone()))
+            .bind(("source_id", entry.source_id.clone()))
+            .bind(("event_type", entry.event_type.clone()))
+            .bind(("title_id", entry.title_id.clone()))
+            .bind(("episode_id", entry.episode_id.clone()))
+            .bind(("source_title", entry.source_title.clone()))
+            .bind(("quality", entry.quality.clone()))
+            .bind(("languages", entry.languages.clone()))
+            .bind((
+                "custom_format_score",
+                entry.custom_format_score.map(i64::from),
+            ))
+            .bind(("download_id", entry.download_id.clone()))
+            .bind(("occurred_at", Datetime::from(entry.occurred_at)))
+            .bind(("payload", entry.payload.clone()))
+            .await?
+            .check()?;
+
+        let row: Option<HistoryEntryRow> = response.take(0)?;
+        row.ok_or(StoreError::NotFound {
+            table: "history_entry",
+            id,
         })?
         .into_record()
     }
@@ -1528,5 +1676,666 @@ impl Store {
             .ok_or_else(|| StoreError::Database("missing committed event_log row".to_owned()))?
             .into_record()?;
         Ok(Some(ev))
+    }
+
+    pub async fn count_history_entries(&self, source_app: Option<&str>) -> StoreResult<u64> {
+        let mut response = match source_app {
+            Some(app) => self
+                .db
+                .query(
+                    "SELECT count() AS total FROM history_entry \
+                         WHERE source_app = $source_app GROUP ALL",
+                )
+                .bind(("source_app", app.to_owned()))
+                .await?
+                .check()?,
+            None => self
+                .db
+                .query("SELECT count() AS total FROM history_entry GROUP ALL")
+                .await?
+                .check()?,
+        };
+        let rows: Vec<CountRow> = response.take(0)?;
+        Ok(rows
+            .first()
+            .and_then(|r| u64::try_from(r.total).ok())
+            .unwrap_or(0))
+    }
+
+    pub async fn list_history_entries(
+        &self,
+        source_app: Option<&str>,
+        limit: Option<usize>,
+    ) -> StoreResult<Vec<HistoryEntryRecord>> {
+        let limit_i64 = limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        let mut response = match (source_app, limit_i64) {
+            (Some(app), Some(lim)) => self
+                .db
+                .query(
+                    "SELECT * FROM history_entry \
+                         WHERE source_app = $source_app \
+                         ORDER BY occurred_at DESC \
+                         LIMIT $limit",
+                )
+                .bind(("source_app", app.to_owned()))
+                .bind(("limit", lim))
+                .await?
+                .check()?,
+            (Some(app), None) => self
+                .db
+                .query(
+                    "SELECT * FROM history_entry \
+                         WHERE source_app = $source_app \
+                         ORDER BY occurred_at DESC",
+                )
+                .bind(("source_app", app.to_owned()))
+                .await?
+                .check()?,
+            (None, Some(lim)) => self
+                .db
+                .query(
+                    "SELECT * FROM history_entry \
+                         ORDER BY occurred_at DESC \
+                         LIMIT $limit",
+                )
+                .bind(("limit", lim))
+                .await?
+                .check()?,
+            (None, None) => self
+                .db
+                .query("SELECT * FROM history_entry ORDER BY occurred_at DESC")
+                .await?
+                .check()?,
+        };
+        let rows: Vec<HistoryEntryRow> = response.take(0)?;
+        rows.into_iter().map(HistoryEntryRow::into_record).collect()
+    }
+
+    pub async fn upsert_blocklist_entry(
+        &self,
+        entry: &BlocklistEntryRecord,
+    ) -> StoreResult<BlocklistEntryRecord> {
+        let id = if entry.id.is_empty() {
+            format!("{}:{}", entry.source_app, entry.source_id)
+        } else {
+            entry.id.clone()
+        };
+        let mut response = self
+            .db
+            .query(
+                "UPSERT type::record('blocklist_entry', $id) SET \
+                    source_app = $source_app, \
+                    source_id = $source_id, \
+                    title_id = $title_id, \
+                    episode_ids = $episode_ids, \
+                    source_title = $source_title, \
+                    indexer = $indexer, \
+                    protocol = $protocol, \
+                    quality = $quality, \
+                    message = $message, \
+                    recorded_at = $recorded_at, \
+                    payload = $payload \
+                 RETURN AFTER",
+            )
+            .bind(("id", id.clone()))
+            .bind(("source_app", entry.source_app.clone()))
+            .bind(("source_id", entry.source_id.clone()))
+            .bind(("title_id", entry.title_id.clone()))
+            .bind(("episode_ids", entry.episode_ids.clone()))
+            .bind(("source_title", entry.source_title.clone()))
+            .bind(("indexer", entry.indexer.clone()))
+            .bind(("protocol", entry.protocol.clone()))
+            .bind(("quality", entry.quality.clone()))
+            .bind(("message", entry.message.clone()))
+            .bind(("recorded_at", Datetime::from(entry.recorded_at)))
+            .bind(("payload", entry.payload.clone()))
+            .await?
+            .check()?;
+
+        let row: Option<BlocklistEntryRow> = response.take(0)?;
+        Ok(row
+            .ok_or(StoreError::NotFound {
+                table: "blocklist_entry",
+                id,
+            })?
+            .into_record())
+    }
+
+    pub async fn count_blocklist_entries(&self, source_app: Option<&str>) -> StoreResult<u64> {
+        let mut response = match source_app {
+            Some(app) => self
+                .db
+                .query(
+                    "SELECT count() AS total FROM blocklist_entry \
+                         WHERE source_app = $source_app GROUP ALL",
+                )
+                .bind(("source_app", app.to_owned()))
+                .await?
+                .check()?,
+            None => self
+                .db
+                .query("SELECT count() AS total FROM blocklist_entry GROUP ALL")
+                .await?
+                .check()?,
+        };
+        let rows: Vec<CountRow> = response.take(0)?;
+        Ok(rows
+            .first()
+            .and_then(|r| u64::try_from(r.total).ok())
+            .unwrap_or(0))
+    }
+
+    async fn count_table(&self, table: &'static str) -> StoreResult<u64> {
+        let query = format!("SELECT count() AS total FROM {table} GROUP ALL");
+        let mut response = self.db.query(query).await?.check()?;
+        let rows: Vec<CountRow> = response.take(0)?;
+        Ok(rows
+            .first()
+            .and_then(|r| u64::try_from(r.total).ok())
+            .unwrap_or(0))
+    }
+
+    pub async fn count_titles(&self, kind: Option<MediaKind>) -> StoreResult<u64> {
+        match kind {
+            Some(k) => {
+                let mut response = self
+                    .db
+                    .query("SELECT count() AS total FROM title WHERE kind = $kind GROUP ALL")
+                    .bind(("kind", media_kind_to_str(k).to_owned()))
+                    .await?
+                    .check()?;
+                let rows: Vec<CountRow> = response.take(0)?;
+                Ok(rows
+                    .first()
+                    .and_then(|r| u64::try_from(r.total).ok())
+                    .unwrap_or(0))
+            }
+            None => self.count_table("title").await,
+        }
+    }
+
+    pub async fn count_episodes(&self) -> StoreResult<u64> {
+        self.count_table("episode").await
+    }
+
+    pub async fn count_media_files(&self) -> StoreResult<u64> {
+        self.count_table("media_file").await
+    }
+
+    pub async fn count_subtitles(&self) -> StoreResult<u64> {
+        self.count_table("subtitle_file").await
+    }
+
+    pub async fn count_indexers(&self) -> StoreResult<u64> {
+        self.count_table("indexer").await
+    }
+
+    pub async fn count_profiles(&self, kind: Option<MediaKind>) -> StoreResult<u64> {
+        match kind {
+            Some(k) => {
+                let mut response = self
+                    .db
+                    .query("SELECT count() AS total FROM profile WHERE kind = $kind GROUP ALL")
+                    .bind(("kind", media_kind_to_str(k).to_owned()))
+                    .await?
+                    .check()?;
+                let rows: Vec<CountRow> = response.take(0)?;
+                Ok(rows
+                    .first()
+                    .and_then(|r| u64::try_from(r.total).ok())
+                    .unwrap_or(0))
+            }
+            None => self.count_table("profile").await,
+        }
+    }
+
+    pub async fn count_rule_packs(&self) -> StoreResult<u64> {
+        self.count_table("rule_pack").await
+    }
+
+    pub async fn list_titles(&self) -> StoreResult<Vec<Title>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM title ORDER BY sort_name ASC")
+            .await?
+            .check()?;
+        let rows: Vec<TitleRow> = response.take(0)?;
+        rows.into_iter().map(TitleRow::into_domain).collect()
+    }
+
+    pub async fn list_episodes_for_title(&self, title_id: &str) -> StoreResult<Vec<Episode>> {
+        let mut response = self
+            .db
+            .query(
+                "SELECT * FROM episode \
+                 WHERE title_id = $title_id \
+                 ORDER BY season_number ASC, episode_number ASC",
+            )
+            .bind(("title_id", title_id.to_owned()))
+            .await?
+            .check()?;
+        let rows: Vec<EpisodeRow> = response.take(0)?;
+        rows.into_iter().map(EpisodeRow::into_domain).collect()
+    }
+
+    pub async fn list_profiles(&self) -> StoreResult<Vec<ProfileRecord>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM profile ORDER BY name ASC")
+            .await?
+            .check()?;
+        let rows: Vec<ProfileRow> = response.take(0)?;
+        rows.into_iter().map(ProfileRow::into_record).collect()
+    }
+
+    pub async fn list_rule_packs(&self) -> StoreResult<Vec<RulePackRecord>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM rule_pack ORDER BY name ASC")
+            .await?
+            .check()?;
+        let rows: Vec<RulePackRow> = response.take(0)?;
+        Ok(rows.into_iter().map(RulePackRow::into_record).collect())
+    }
+
+    pub async fn list_indexers(&self) -> StoreResult<Vec<IndexerRecord>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM indexer ORDER BY priority ASC, name ASC")
+            .await?
+            .check()?;
+        let rows: Vec<IndexerRow> = response.take(0)?;
+        rows.into_iter().map(IndexerRow::into_record).collect()
+    }
+
+    pub async fn record_shadow_run_atomic(
+        &self,
+        run: &ShadowRunRecord,
+        divergences: &[ShadowDivergenceRecord],
+    ) -> StoreResult<(ShadowRunRecord, Vec<ShadowDivergenceRecord>)> {
+        #[derive(Debug, SurrealValue)]
+        #[surreal(crate = "surrealdb::types")]
+        struct DivergenceParam {
+            id: String,
+            run_id: String,
+            app: String,
+            target_kind: String,
+            target_id: Option<String>,
+            release_id: Option<String>,
+            release_title: String,
+            rustarrr_decision: String,
+            legacy_action: String,
+            divergence_kind: String,
+            score: i64,
+            matched_rules: Vec<RuleScoreRow>,
+            rejections: Vec<String>,
+            recorded_at: Datetime,
+            target_rec: Option<RecordId>,
+            release_rec: Option<RecordId>,
+        }
+
+        let _guard = self.write_lock.lock().await;
+        let candidates_evaluated = i64::try_from(run.candidates_evaluated).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "candidates_evaluated overflow: {}",
+                run.candidates_evaluated
+            ))
+        })?;
+        let matches = i64::try_from(run.matches)
+            .map_err(|_| StoreError::InvalidInput(format!("matches overflow: {}", run.matches)))?;
+        let div_count = i64::try_from(run.divergences).map_err(|_| {
+            StoreError::InvalidInput(format!("divergences overflow: {}", run.divergences))
+        })?;
+        let feed_indexers_ok = i64::try_from(run.feed_indexers_ok).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "feed_indexers_ok overflow: {}",
+                run.feed_indexers_ok
+            ))
+        })?;
+        let feed_indexers_failed = i64::try_from(run.feed_indexers_failed).map_err(|_| {
+            StoreError::InvalidInput(format!(
+                "feed_indexers_failed overflow: {}",
+                run.feed_indexers_failed
+            ))
+        })?;
+        let feed_candidates_evaluated =
+            i64::try_from(run.feed_candidates_evaluated).map_err(|_| {
+                StoreError::InvalidInput(format!(
+                    "feed_candidates_evaluated overflow: {}",
+                    run.feed_candidates_evaluated
+                ))
+            })?;
+        let history_replay_candidates_evaluated =
+            i64::try_from(run.history_replay_candidates_evaluated).map_err(|_| {
+                StoreError::InvalidInput(format!(
+                    "history_replay_candidates_evaluated overflow: {}",
+                    run.history_replay_candidates_evaluated
+                ))
+            })?;
+
+        let div_params: Vec<DivergenceParam> = divergences
+            .iter()
+            .map(|d| {
+                let target_rec = match (d.target_kind.as_str(), d.target_id.as_deref()) {
+                    ("title", Some(id)) => Some(RecordId::new("title", id.to_owned())),
+                    ("episode", Some(id)) => Some(RecordId::new("episode", id.to_owned())),
+                    _ => None,
+                };
+                let release_rec = d
+                    .release_id
+                    .as_deref()
+                    .map(|id| RecordId::new("release", id.to_owned()));
+                DivergenceParam {
+                    id: d.id.clone(),
+                    run_id: d.run_id.clone(),
+                    app: d.app.clone(),
+                    target_kind: d.target_kind.clone(),
+                    target_id: d.target_id.clone(),
+                    release_id: d.release_id.clone(),
+                    release_title: d.release_title.clone(),
+                    rustarrr_decision: d.rustarrr_decision.clone(),
+                    legacy_action: d.legacy_action.clone(),
+                    divergence_kind: d.divergence_kind.clone(),
+                    score: i64::from(d.score),
+                    matched_rules: d
+                        .matched_rules
+                        .iter()
+                        .map(RuleScoreRow::from_domain)
+                        .collect(),
+                    rejections: d.rejections.clone(),
+                    recorded_at: Datetime::from(d.recorded_at),
+                    target_rec,
+                    release_rec,
+                }
+            })
+            .collect();
+
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $run = type::record('shadow_run', $run_id); \
+                 LET $old_divs = (SELECT VALUE id FROM shadow_divergence WHERE run_id = $run_id); \
+                 DELETE shadow_has_divergence WHERE in = $run OR out IN $old_divs; \
+                 DELETE shadow_targets WHERE in IN $old_divs; \
+                 DELETE shadow_evaluated_release WHERE in IN $old_divs; \
+                 DELETE shadow_divergence WHERE run_id = $run_id; \
+                 LET $run_row = (UPSERT ONLY $run SET \
+                    app = $app, \
+                    started_at = $started_at, \
+                    completed_at = $completed_at, \
+                    candidates_evaluated = $candidates_evaluated, \
+                    matches = $matches, \
+                    divergences = $divergences_count, \
+                    feed_indexers_ok = $feed_indexers_ok, \
+                    feed_indexers_failed = $feed_indexers_failed, \
+                    feed_errors = $feed_errors, \
+                    feed_candidates_evaluated = $feed_candidates_evaluated, \
+                    history_replay_candidates_evaluated = $history_replay_candidates_evaluated, \
+                    summary = $summary \
+                 RETURN AFTER); \
+                 FOR $d IN $divs { \
+                    LET $div_id = $d.id; \
+                    IF string::len(string::trim($div_id)) = 0 OR $d.run_id != $run_id { \
+                        THROW 'invalid shadow divergence in atomic transaction'; \
+                    }; \
+                    LET $div = type::record('shadow_divergence', $div_id); \
+                    UPSERT ONLY $div SET \
+                        run_id = $d.run_id, \
+                        app = $d.app, \
+                        target_kind = $d.target_kind, \
+                        target_id = $d.target_id, \
+                        release_id = $d.release_id, \
+                        release_title = $d.release_title, \
+                        rustarrr_decision = $d.rustarrr_decision, \
+                        legacy_action = $d.legacy_action, \
+                        divergence_kind = $d.divergence_kind, \
+                        score = $d.score, \
+                        matched_rules = $d.matched_rules, \
+                        rejections = $d.rejections, \
+                        recorded_at = $d.recorded_at; \
+                    IF array::len(SELECT VALUE id FROM shadow_has_divergence WHERE in = $run AND out = $div) = 0 { \
+                        RELATE $run->shadow_has_divergence->$div; \
+                    }; \
+                    LET $t = $d.target_rec; \
+                    IF $t IS NOT NONE AND (SELECT VALUE id FROM ONLY $t) != NONE { \
+                        IF array::len(SELECT VALUE id FROM shadow_targets WHERE in = $div AND out = $t) = 0 { \
+                            RELATE $div->shadow_targets->$t; \
+                        }; \
+                    }; \
+                    LET $r = $d.release_rec; \
+                    IF $r IS NOT NONE AND (SELECT VALUE id FROM ONLY $r) != NONE { \
+                        IF array::len(SELECT VALUE id FROM shadow_evaluated_release WHERE in = $div AND out = $r) = 0 { \
+                            RELATE $div->shadow_evaluated_release->$r; \
+                        }; \
+                    }; \
+                 }; \
+                 LET $div_rows = (SELECT * FROM shadow_divergence WHERE run_id = $run_id ORDER BY recorded_at DESC); \
+                 RETURN { run: $run_row, divergences: $div_rows }; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("run_id", run.id.clone()))
+            .bind(("app", run.app.clone()))
+            .bind(("started_at", Datetime::from(run.started_at)))
+            .bind(("completed_at", Datetime::from(run.completed_at)))
+            .bind(("candidates_evaluated", candidates_evaluated))
+            .bind(("matches", matches))
+            .bind(("divergences_count", div_count))
+            .bind(("feed_indexers_ok", feed_indexers_ok))
+            .bind(("feed_indexers_failed", feed_indexers_failed))
+            .bind(("feed_errors", run.feed_errors.clone()))
+            .bind(("feed_candidates_evaluated", feed_candidates_evaluated))
+            .bind((
+                "history_replay_candidates_evaluated",
+                history_replay_candidates_evaluated,
+            ))
+            .bind(("summary", run.summary.clone()))
+            .bind(("divs", div_params))
+            .await?
+            .check()?;
+
+        #[derive(Debug, SurrealValue)]
+        #[surreal(crate = "surrealdb::types")]
+        struct AtomicShadowRunResult {
+            run: Option<ShadowRunRow>,
+            divergences: Vec<ShadowDivergenceRow>,
+        }
+
+        let ret = txn_return_index(&response);
+        let result: Option<AtomicShadowRunResult> = response.take(ret)?;
+        let result = result.ok_or_else(|| StoreError::NotFound {
+            table: "shadow_run",
+            id: run.id.clone(),
+        })?;
+        let persisted_run = result
+            .run
+            .ok_or_else(|| StoreError::NotFound {
+                table: "shadow_run",
+                id: run.id.clone(),
+            })?
+            .into_record()?;
+        let persisted_divs = result
+            .divergences
+            .into_iter()
+            .map(ShadowDivergenceRow::into_record)
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok((persisted_run, persisted_divs))
+    }
+
+    pub async fn list_shadow_runs(
+        &self,
+        limit: Option<usize>,
+    ) -> StoreResult<Vec<ShadowRunRecord>> {
+        let mut response = match limit {
+            Some(lim) => self
+                .db
+                .query("SELECT * FROM shadow_run ORDER BY started_at DESC LIMIT $limit")
+                .bind(("limit", i64::try_from(lim).unwrap_or(i64::MAX)))
+                .await?
+                .check()?,
+            None => self
+                .db
+                .query("SELECT * FROM shadow_run ORDER BY started_at DESC")
+                .await?
+                .check()?,
+        };
+        let rows: Vec<ShadowRunRow> = response.take(0)?;
+        rows.into_iter().map(ShadowRunRow::into_record).collect()
+    }
+
+    pub async fn list_shadow_divergences(
+        &self,
+        run_id: Option<&str>,
+        app: Option<&str>,
+        limit: Option<usize>,
+    ) -> StoreResult<Vec<ShadowDivergenceRecord>> {
+        let mut conditions = Vec::new();
+        if run_id.is_some() {
+            conditions.push("run_id = $run_id");
+        }
+        if app.is_some() {
+            conditions.push("app = $app");
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
+        let limit_clause = if limit.is_some() { " LIMIT $limit" } else { "" };
+        let sql = format!(
+            "SELECT * FROM shadow_divergence{where_clause} ORDER BY recorded_at DESC{limit_clause}"
+        );
+        let mut query = self.db.query(sql);
+        if let Some(id) = run_id {
+            query = query.bind(("run_id", id.to_owned()));
+        }
+        if let Some(a) = app {
+            query = query.bind(("app", a.to_owned()));
+        }
+        if let Some(lim) = limit {
+            query = query.bind(("limit", i64::try_from(lim).unwrap_or(i64::MAX)));
+        }
+        let mut response = query.await?.check()?;
+        let rows: Vec<ShadowDivergenceRow> = response.take(0)?;
+        rows.into_iter()
+            .map(ShadowDivergenceRow::into_record)
+            .collect()
+    }
+
+    pub async fn shadow_divergence_graph_links(
+        &self,
+        divergence_id: &str,
+    ) -> StoreResult<ShadowDivergenceLinks> {
+        #[derive(Debug, SurrealValue)]
+        #[surreal(crate = "surrealdb::types")]
+        struct LinksRow {
+            run_ids: Vec<RecordId>,
+            target_refs: Vec<RecordId>,
+            release_ids: Vec<RecordId>,
+        }
+
+        let mut response = self
+            .db
+            .query(
+                "SELECT \
+                    <-shadow_has_divergence<-shadow_run.id AS run_ids, \
+                    ->shadow_targets->(title, episode).id AS target_refs, \
+                    ->shadow_evaluated_release->release.id AS release_ids \
+                 FROM ONLY type::record('shadow_divergence', $id)",
+            )
+            .bind(("id", divergence_id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<LinksRow> = response.take(0)?;
+        let Some(row) = row else {
+            return Err(StoreError::NotFound {
+                table: "shadow_divergence",
+                id: divergence_id.to_owned(),
+            });
+        };
+        Ok(ShadowDivergenceLinks {
+            run_ids: row.run_ids.iter().map(record_id_key_string).collect(),
+            target_refs: row.target_refs.iter().map(record_ref).collect(),
+            release_ids: row.release_ids.iter().map(record_id_key_string).collect(),
+        })
+    }
+
+    pub async fn upsert_title_original_language(
+        &self,
+        title_id: &str,
+        language: &str,
+    ) -> StoreResult<()> {
+        self.db
+            .query(
+                "UPSERT type::record('title_original_language', $title_id) SET \
+                    title_id = $title_id, \
+                    language = $language",
+            )
+            .bind(("title_id", title_id.to_owned()))
+            .bind(("language", language.to_owned()))
+            .await?
+            .check()?;
+        Ok(())
+    }
+
+    pub async fn list_title_original_languages(
+        &self,
+    ) -> StoreResult<std::collections::BTreeMap<String, String>> {
+        #[derive(Debug, SurrealValue)]
+        #[surreal(crate = "surrealdb::types")]
+        struct LangRow {
+            title_id: String,
+            language: String,
+        }
+
+        let mut response = self
+            .db
+            .query("SELECT title_id, language FROM title_original_language")
+            .await?
+            .check()?;
+        let rows: Vec<LangRow> = response.take(0)?;
+        Ok(rows.into_iter().map(|r| (r.title_id, r.language)).collect())
+    }
+
+    pub async fn count_existing_ids(&self, table: &str, ids: &[String]) -> StoreResult<u64> {
+        let allowed = match table {
+            "title" | "season" | "episode" | "media_file" | "subtitle_file" | "indexer"
+            | "profile" | "rule_pack" | "history_entry" | "blocklist_entry" => table,
+            other => {
+                return Err(StoreError::InvalidInput(format!(
+                    "unsupported count_existing_ids table: {other}"
+                )));
+            }
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let records: Vec<RecordId> = ids
+            .iter()
+            .map(|id| RecordId::new(allowed, id.clone()))
+            .collect();
+        let sql = format!("SELECT count() AS total FROM {allowed} WHERE id IN $records GROUP ALL");
+        let mut response = self
+            .db
+            .query(sql)
+            .bind(("records", records))
+            .await?
+            .check()?;
+        let rows: Vec<CountRow> = response.take(0)?;
+        Ok(rows
+            .first()
+            .and_then(|r| u64::try_from(r.total).ok())
+            .unwrap_or(0))
+    }
+
+    pub async fn get_release(&self, id: &str) -> StoreResult<Option<IndexerRelease>> {
+        let mut response = self
+            .db
+            .query("SELECT * FROM ONLY type::record('release', $id)")
+            .bind(("id", id.to_owned()))
+            .await?
+            .check()?;
+        let row: Option<ReleaseRow> = response.take(0)?;
+        row.map(ReleaseRow::into_domain).transpose()
     }
 }

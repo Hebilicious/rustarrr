@@ -1,0 +1,12 @@
+.git
+.github
+.moon
+.tmp
+.worktrees
+.agents
+.claude
+deploy
+node_modules
+target
+*.md
+!skills/rustarrr/SKILL.md
