@@ -249,7 +249,7 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
                 customFormats: ($r.customFormats? | default [] | each {|c| $c.name? | default "" }),
                 customFormatScore: ($r.customFormatScore? | default 0),
                 rejections: ($r.rejections? | default []),
-                approved: ($r.approved? | default false),
+                approved: $r.approved,
             }})
         })
     }
@@ -286,7 +286,7 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
                 customFormats: ($r.customFormats? | default [] | each {|c| $c.name? | default "" }),
                 customFormatScore: ($r.customFormatScore? | default 0),
                 rejections: ($r.rejections? | default []),
-                approved: ($r.approved? | default false),
+                approved: $r.approved,
             }})
         })
     }

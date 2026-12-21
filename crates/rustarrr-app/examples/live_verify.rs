@@ -98,7 +98,6 @@ struct LiveReleaseItem {
     custom_formats: Vec<String>,
     custom_format_score: i32,
     rejections: Vec<String>,
-    #[serde(default)]
     approved: bool,
 }
 
