@@ -1605,4 +1605,42 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert_eq!(recovered.title.aired_episode_count, Some(10));
     assert_eq!(recovered.title.episodes.len(), 10);
     assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 2);
+
+    let anilist_only = Arc::new(
+        AniListProvider::new(AniListConfig::with_endpoint(format!("{base}/anilist"))).unwrap(),
+    );
+    let no_xem_router = MetadataRouter::new(
+        MetadataRouterConfig::empty()
+            .with_sources_for(MediaKind::Anime, vec![anilist_only])
+            .with_fribb(
+                FribbClient::new(
+                    format!("{base}/fribb/anime-list-full.json"),
+                    Duration::from_secs(5),
+                )
+                .unwrap(),
+            ),
+        Arc::new(InMemoryMetadataCache::new()),
+    );
+    let abs_only_filler = CanonFillerMap::new().with_absolute(1, CanonStatus::Filler);
+    let no_xem_part2 = no_xem_router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            Some(&abs_only_filler),
+        )
+        .await
+        .unwrap();
+    let no_xem_ep1 = no_xem_part2
+        .episode_map
+        .cour_to_tvdb(CourId::AniList { id: 104578 }, 1)
+        .unwrap();
+    assert_eq!((no_xem_ep1.tvdb_season, no_xem_ep1.tvdb_episode), (3, 13));
+    assert_eq!(no_xem_ep1.tvdb_absolute, None);
+    assert_eq!(no_xem_ep1.canon_status, CanonStatus::Unknown);
+    assert_eq!(
+        no_xem_part2.title.episodes[0].canon_status,
+        CanonStatus::Unknown
+    );
 }

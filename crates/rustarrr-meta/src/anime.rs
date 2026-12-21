@@ -621,8 +621,11 @@ impl AnimeEpisodeMap {
                 xem_row
                     .and_then(|r| r.tvdb)
                     .and_then(|c| c.absolute)
-                    .or(ep.absolute_number)
-                    .or(cour_episode)
+                    .or_else(|| {
+                        (target_season == 1 && offset == 0)
+                            .then(|| ep.absolute_number.or(cour_episode))
+                            .flatten()
+                    })
             } else {
                 None
             };
