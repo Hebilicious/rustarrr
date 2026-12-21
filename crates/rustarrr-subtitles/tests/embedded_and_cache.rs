@@ -189,4 +189,76 @@ fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
         oversized_err,
         SubtitleError::EmbeddedExtraction(_)
     ));
+
+    let udta_kind_forced_path = dir.path().join("movie_udta_kind_forced.mp4");
+    let udta_kind_forced = support::build_synthetic_tx3g_mp4_with_udta(
+        b"fra",
+        0,
+        &[(2_000, "SIGN ONLY")],
+        None,
+        Some("SubtitleHandler"),
+        Some("Track 2"),
+        Some("forced-subtitle"),
+    );
+    std::fs::write(&udta_kind_forced_path, &udta_kind_forced).expect("write udta kind forced mp4");
+    assert!(
+        extract_embedded_subtitle(&udta_kind_forced_path, "fr")
+            .expect("probe udta kind forced mp4")
+            .is_none(),
+        "MP4 track marked forced via udta/kind alone must be excluded"
+    );
+
+    let udta_name_forced_path = dir.path().join("movie_udta_name_forced.mp4");
+    let udta_name_forced = support::build_synthetic_tx3g_mp4_with_udta(
+        b"fra",
+        0,
+        &[(2_000, "SIGN ONLY")],
+        None,
+        Some("SubtitleHandler"),
+        Some("French Forced"),
+        None,
+    );
+    std::fs::write(&udta_name_forced_path, &udta_name_forced).expect("write udta name forced mp4");
+    assert!(
+        extract_embedded_subtitle(&udta_name_forced_path, "fr")
+            .expect("probe udta name forced mp4")
+            .is_none(),
+        "MP4 track marked forced via udta/name alone must be excluded"
+    );
+
+    let udta_commentary_path = dir.path().join("movie_udta_commentary.mp4");
+    let udta_commentary = support::build_synthetic_tx3g_mp4_with_udta(
+        b"deu",
+        0,
+        &[(2_000, "Director talks about lens choice.")],
+        None,
+        Some("SubtitleHandler"),
+        Some("Track 4"),
+        Some("commentary"),
+    );
+    std::fs::write(&udta_commentary_path, &udta_commentary).expect("write udta commentary mp4");
+    assert!(
+        extract_embedded_subtitle(&udta_commentary_path, "de")
+            .expect("probe udta commentary mp4")
+            .is_none(),
+        "MP4 track marked commentary via udta/kind must be excluded"
+    );
+
+    let hdlr_disallowed_path = dir.path().join("movie_hdlr_disallowed.mp4");
+    let hdlr_disallowed = support::build_synthetic_tx3g_mp4_with_udta(
+        b"eng",
+        0,
+        &[(2_000, "Director talks about lighting.")],
+        None,
+        Some("Director Commentary"),
+        Some("Track 2"),
+        None,
+    );
+    std::fs::write(&hdlr_disallowed_path, &hdlr_disallowed).expect("write hdlr disallowed mp4");
+    assert!(
+        extract_embedded_subtitle(&hdlr_disallowed_path, "en")
+            .expect("probe hdlr disallowed mp4")
+            .is_none(),
+        "disallowed hdlr name must remain excluded even when udta/name is neutral"
+    );
 }

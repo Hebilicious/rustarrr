@@ -514,18 +514,36 @@ impl Store {
         let episode_payload: Vec<JsonValue> = episodes
             .iter()
             .map(|(season_id, ep)| {
-                json!({
-                    "season_id": season_id,
-                    "id": ep.id,
-                    "title_id": ep.title_id,
-                    "season_number": i64::from(ep.season_number),
-                    "episode_number": i64::from(ep.episode_number),
-                    "absolute_number": ep.absolute_number.map(i64::from),
-                    "name": ep.name,
-                    "air_date": ep.air_date.map(|d| d.format("%Y-%m-%d").to_string()),
-                    "monitored": ep.monitored,
-                    "canon_status": canon_status_to_str(ep.canon_status),
-                })
+                let mut obj = serde_json::Map::new();
+                obj.insert("season_id".to_owned(), json!(season_id));
+                obj.insert("id".to_owned(), json!(ep.id));
+                obj.insert("title_id".to_owned(), json!(ep.title_id));
+                obj.insert(
+                    "season_number".to_owned(),
+                    json!(i64::from(ep.season_number)),
+                );
+                obj.insert(
+                    "episode_number".to_owned(),
+                    json!(i64::from(ep.episode_number)),
+                );
+                if let Some(abs) = ep.absolute_number {
+                    obj.insert("absolute_number".to_owned(), json!(i64::from(abs)));
+                }
+                if let Some(name) = &ep.name {
+                    obj.insert("name".to_owned(), json!(name));
+                }
+                if let Some(air_date) = ep.air_date {
+                    obj.insert(
+                        "air_date".to_owned(),
+                        json!(air_date.format("%Y-%m-%d").to_string()),
+                    );
+                }
+                obj.insert("monitored".to_owned(), json!(ep.monitored));
+                obj.insert(
+                    "canon_status".to_owned(),
+                    json!(canon_status_to_str(ep.canon_status)),
+                );
+                JsonValue::Object(obj)
             })
             .collect();
 

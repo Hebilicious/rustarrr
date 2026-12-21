@@ -6,6 +6,7 @@ fileGroups:
     - "Cargo.toml"
   tests:
     - "tests/**/*"
+    - "examples/**/*"
 
 tasks:
   check:

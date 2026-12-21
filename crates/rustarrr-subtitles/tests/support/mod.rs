@@ -161,6 +161,26 @@ pub fn build_synthetic_tx3g_mp4_with_flags(
     cues: &[(u32, &str)],
     stsz_count_override: Option<u32>,
 ) -> Vec<u8> {
+    build_synthetic_tx3g_mp4_with_udta(
+        lang,
+        display_flags,
+        cues,
+        stsz_count_override,
+        None,
+        None,
+        None,
+    )
+}
+
+pub fn build_synthetic_tx3g_mp4_with_udta(
+    lang: &[u8; 3],
+    display_flags: u32,
+    cues: &[(u32, &str)],
+    stsz_count_override: Option<u32>,
+    hdlr_name: Option<&str>,
+    udta_name: Option<&str>,
+    udta_kind_value: Option<&str>,
+) -> Vec<u8> {
     let mut ftyp_payload = Vec::new();
     ftyp_payload.extend_from_slice(b"isom");
     ftyp_payload.extend_from_slice(&0x200u32.to_be_bytes());
@@ -195,7 +215,8 @@ pub fn build_synthetic_tx3g_mp4_with_flags(
 
     let mut hdlr_body = vec![0u8; 24];
     hdlr_body[8..12].copy_from_slice(b"sbtl");
-    hdlr_body.extend_from_slice(b"Full Dialogue\0");
+    hdlr_body.extend_from_slice(hdlr_name.unwrap_or("Full Dialogue").as_bytes());
+    hdlr_body.push(0);
     let hdlr = mp4_box(b"hdlr", &hdlr_body);
 
     let mut stsd_body = Vec::new();
@@ -262,6 +283,21 @@ pub fn build_synthetic_tx3g_mp4_with_flags(
     let mut trak_body = Vec::new();
     trak_body.extend_from_slice(&tkhd);
     trak_body.extend_from_slice(&mdia);
+    if udta_name.is_some() || udta_kind_value.is_some() {
+        let mut udta_body = Vec::new();
+        if let Some(name) = udta_name {
+            udta_body.extend_from_slice(&mp4_box(b"name", name.as_bytes()));
+        }
+        if let Some(kind_val) = udta_kind_value {
+            let mut kind_body = Vec::new();
+            kind_body.extend_from_slice(&0u32.to_be_bytes());
+            kind_body.extend_from_slice(b"urn:mpeg:dash:role:2011\0");
+            kind_body.extend_from_slice(kind_val.as_bytes());
+            kind_body.push(0);
+            udta_body.extend_from_slice(&mp4_box(b"kind", &kind_body));
+        }
+        trak_body.extend_from_slice(&mp4_box(b"udta", &udta_body));
+    }
     let trak = mp4_box(b"trak", &trak_body);
     let moov = mp4_box(b"moov", &trak);
 

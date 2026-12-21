@@ -223,10 +223,21 @@ pub fn validate_policy_source(
     }
 }
 
-pub fn build_scoring_engine(packs: &[RulePackRecord]) -> Result<ScoringEngine, String> {
+pub fn build_scoring_engine(
+    dialect: AppDialect,
+    packs: &[RulePackRecord],
+) -> Result<ScoringEngine, String> {
+    let excluded_prefix = match dialect {
+        AppDialect::Radarr => "imported_sonarr_",
+        AppDialect::Sonarr => "imported_radarr_",
+    };
     let modules: Vec<RegoModuleSource> = packs
         .iter()
-        .filter(|pack| pack.enabled && policy_kind_from_record(pack) == PolicyKind::Scoring)
+        .filter(|pack| {
+            pack.enabled
+                && policy_kind_from_record(pack) == PolicyKind::Scoring
+                && !pack.id.starts_with(excluded_prefix)
+        })
         .map(|pack| RegoModuleSource {
             id: format!("pack_{}.rego", pack.id),
             content: pack.rego_source.clone(),
@@ -292,6 +303,12 @@ pub fn profile_record_to_policy_profile(
     record: &ProfileRecord,
     kind: DomainMediaKind,
 ) -> PolicyQualityProfile {
+    if let Some(raw_profile) = record.config.get("policy_profile")
+        && let Ok(parsed) = serde_json::from_value::<PolicyQualityProfile>(raw_profile.clone())
+    {
+        return parsed;
+    }
+
     let dialect = match kind {
         DomainMediaKind::Movie => AppDialect::Radarr,
         DomainMediaKind::Series | DomainMediaKind::Anime => AppDialect::Sonarr,
@@ -358,6 +375,7 @@ pub fn evaluate_release_for_title(
     episodes: &[Episode],
     release_title: &str,
     size_bytes: Option<u64>,
+    original_language: Option<&str>,
 ) -> Result<(rustarrr_domain::ParsedRelease, PolicyDecision), String> {
     let dialect = match title.kind {
         DomainMediaKind::Movie => AppDialect::Radarr,
@@ -366,6 +384,8 @@ pub fn evaluate_release_for_title(
     let parsed = parse_release(release_title, title.kind);
     let mut eval_input = ReleaseEvaluationInput::new(dialect, parsed.clone());
     eval_input.size_bytes = size_bytes;
+    eval_input.original_language = original_language.map(str::to_owned);
+    eval_input.assume_original_language_if_unknown = true;
     let mut decision = engine
         .evaluate(profile, &eval_input)
         .map_err(|err| err.to_string())?;
@@ -422,10 +442,12 @@ pub fn default_profile_record() -> ProfileRecord {
 }
 
 pub fn profile_record_to_schema(record: &ProfileRecord) -> QualityProfile {
+    let embedded = record.config.get("policy_profile");
     let cutoff = record
         .config
         .get("cutoff")
         .or_else(|| record.config.get("cutoff_name"))
+        .or_else(|| embedded.and_then(|p| p.get("cutoff_name")))
         .and_then(Value::as_str)
         .unwrap_or("web_dl_1080p")
         .to_owned();
@@ -433,6 +455,7 @@ pub fn profile_record_to_schema(record: &ProfileRecord) -> QualityProfile {
         .config
         .get("min_format_score")
         .or_else(|| record.config.get("min_custom_format_score"))
+        .or_else(|| embedded.and_then(|p| p.get("min_format_score")))
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok())
         .unwrap_or(0);
@@ -653,7 +676,17 @@ pub fn parse_external_ids_from_title_id(title_id: &str) -> Option<DomainExternal
     }
 }
 
-pub fn external_match_title_id(name: &str, year: Option<u16>, ids: &DomainExternalIds) -> String {
+pub fn external_match_title_id(
+    kind: DomainMediaKind,
+    name: &str,
+    year: Option<u16>,
+    ids: &DomainExternalIds,
+) -> String {
+    if matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime)
+        && let Some(tvdb) = ids.tvdb
+    {
+        return format!("tvdb:{tvdb}");
+    }
     if let Some(tmdb) = ids.tmdb {
         format!("tmdb:{tmdb}")
     } else if let Some(tvdb) = ids.tvdb {

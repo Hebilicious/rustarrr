@@ -400,6 +400,10 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
         }
         let mut track_id = (idx + 1) as u64;
         let mut mdia_slice = None;
+        let mut udta_name: Option<String> = None;
+        let mut udta_forced = false;
+        let mut udta_commentary = false;
+        let mut udta_hearing_impaired = false;
         for (tb, tdata) in iter_mp4_boxes(trak) {
             if &tb == b"tkhd" && tdata.len() >= 20 {
                 let version = tdata[0];
@@ -414,6 +418,32 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
                 }
             } else if &tb == b"mdia" {
                 mdia_slice = Some(tdata);
+            } else if &tb == b"udta" {
+                for (ub, udata) in iter_mp4_boxes(tdata) {
+                    if &ub == b"name" {
+                        let raw = udata.split(|b| *b == 0).next().unwrap_or(udata);
+                        let label = String::from_utf8_lossy(raw).trim().to_owned();
+                        if !label.is_empty() {
+                            udta_name = Some(label);
+                        }
+                    } else if &ub == b"kind" && udata.len() > 4 {
+                        let mut parts = udata[4..].split(|b| *b == 0);
+                        let _scheme = parts.next();
+                        if let Some(val_bytes) = parts.next() {
+                            let val = String::from_utf8_lossy(val_bytes)
+                                .trim()
+                                .to_ascii_lowercase();
+                            if val == "forced-subtitle" || val.contains("forced") {
+                                udta_forced = true;
+                            } else if val == "commentary" {
+                                udta_commentary = true;
+                            } else if matches!(val.as_str(), "caption" | "captions" | "description")
+                            {
+                                udta_hearing_impaired = true;
+                            }
+                        }
+                    }
+                }
             }
         }
         let Some(mdia) = mdia_slice else { continue };
@@ -555,16 +585,25 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
         if codec.is_empty() {
             continue;
         }
+        let effective_name = match (udta_name, name) {
+            (Some(u), Some(h))
+                if !is_disallowed_track_name(Some(&u)) && is_disallowed_track_name(Some(&h)) =>
+            {
+                Some(h)
+            }
+            (Some(u), _) => Some(u),
+            (None, h) => h,
+        };
         tracks.push(Mp4TrackSampleTable {
             info: EmbeddedTrackInfo {
                 track_number: track_id,
                 codec,
                 language,
-                name,
-                forced,
+                name: effective_name,
+                forced: forced || udta_forced,
                 default: false,
-                commentary: false,
-                hearing_impaired: false,
+                commentary: udta_commentary,
+                hearing_impaired: udta_hearing_impaired,
             },
             timescale,
             sample_durations,

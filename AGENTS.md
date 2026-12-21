@@ -33,6 +33,6 @@ Engineering and workflow rules for `rustarrr`. Product requirements and architec
 
 ## Skills
 
-Skills live in [`.agents/skills`](.agents/skills) (symlinked from `.claude/skills`). Key skills: `$quadratique`, `$implement`, `$code-review`, `$doc-review`, `$pr`, `$gh-stack`, `$integrate`, `$hillclimb`, `$acid-cat`, `$surrealql`, `$model-with-state-machines`, `$testing`, `$tdd`, `$no-comments`, `$razor`, `$unslop`.
+Skills live in [`.agents/skills`](.agents/skills) (symlinked from `.claude/skills`). Key skills: `$quadratique`, `$implement`, `$code-review`, `$doc-review`, `$pr`, `$gh-stack`, `$integrate`, `$hillclimb`, `$acid-cat`, `$surrealql`, `$model-with-state-machines`, `$testing`, `$tdd`, `$verify-live`, `$no-comments`, `$razor`, `$unslop`.
 
 We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.
