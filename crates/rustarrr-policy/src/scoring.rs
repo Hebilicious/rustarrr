@@ -17,6 +17,15 @@ pub const SCORING_POLICY_REGO: &str = r#"package rustarrr.scoring
 
 import rego.v1
 
+_normalize_quality_name("bluray-1080p remux") := "remux-1080p"
+
+_normalize_quality_name("bluray-2160p remux") := "remux-2160p"
+
+_normalize_quality_name(name) := name if {
+    name != "bluray-1080p remux"
+    name != "bluray-2160p remux"
+}
+
 effective_source := data.rustarrr.rules.effective_source
 
 _resolution_label(480) := "480p"
@@ -67,26 +76,26 @@ effective_quality_name := _derived_quality_name(effective_source, input.release.
     not input.release.quality_name_explicit
     input.release.source == "unknown"
     effective_source != "unknown"
-} else := input.release.quality_name
+} else := _normalize_quality_name(input.release.quality_name)
 
 _item_matches_quality(item, q_name) if {
     count(item.members) == 0
-    item.name == q_name
+    _normalize_quality_name(item.name) == q_name
 }
 
 _item_matches_quality(item, q_name) if {
     count(item.members) > 0
     some member in item.members
-    member == q_name
+    _normalize_quality_name(member) == q_name
 }
 
 _item_matches_cutoff(item, c_name) if {
-    item.name == c_name
+    _normalize_quality_name(item.name) == c_name
 }
 
 _item_matches_cutoff(item, c_name) if {
     some member in item.members
-    member == c_name
+    _normalize_quality_name(member) == c_name
 }
 
 _candidate_ranks := [idx |
@@ -108,8 +117,9 @@ quality_allowed if {
 _cutoff_ranks := [idx |
     is_string(input.profile.cutoff_name)
     input.profile.cutoff_name != ""
+    target := _normalize_quality_name(input.profile.cutoff_name)
     some idx, item in input.profile.quality_items
-    _item_matches_cutoff(item, input.profile.cutoff_name)
+    _item_matches_cutoff(item, target)
 ]
 
 cutoff_rank := max(_cutoff_ranks) if {
@@ -118,8 +128,9 @@ cutoff_rank := max(_cutoff_ranks) if {
 
 _existing_ranks := [idx |
     input.existing != null
+    ex_name := _normalize_quality_name(input.existing.quality_name)
     some idx, item in input.profile.quality_items
-    _item_matches_quality(item, input.existing.quality_name)
+    _item_matches_quality(item, ex_name)
 ]
 
 existing_quality_rank := max(_existing_ranks) if {
@@ -585,9 +596,9 @@ fn build_wire_input(
 ) -> WireEvalInput {
     let modifier = input.effective_modifier();
     let quality_name = if use_canonical_quality_name {
-        normalize_quality_name(&input.effective_native_quality_name())
+        input.effective_native_quality_name().to_ascii_lowercase()
     } else {
-        normalize_quality_name(&input.effective_quality_name())
+        input.effective_quality_name().to_ascii_lowercase()
     };
     let q = &input.release.quality;
     let revision_rank = compute_revision_rank(q.proper, q.repack, q.real);
@@ -616,12 +627,12 @@ fn build_wire_input(
         .items
         .iter()
         .map(|item| WireQualityItem {
-            name: normalize_quality_name(&item.name),
+            name: item.name.to_ascii_lowercase(),
             allowed: item.allowed,
             members: item
                 .items
                 .iter()
-                .map(|m| normalize_quality_name(&m.name))
+                .map(|m| m.name.to_ascii_lowercase())
                 .collect(),
         })
         .collect();
@@ -632,7 +643,7 @@ fn build_wire_input(
         .collect();
 
     let existing = input.existing.as_ref().map(|ex| WireExisting {
-        quality_name: normalize_quality_name(&ex.quality_name),
+        quality_name: ex.quality_name.to_ascii_lowercase(),
         cf_score: ex.cf_score,
         revision_rank: compute_revision_rank(ex.proper, ex.repack, ex.real),
         release_group: input
@@ -701,7 +712,7 @@ fn build_wire_input(
             proper_upgrade_policy: proper_upgrade_policy.as_str(),
             multi_season_policy: multi_season_policy.as_str(),
             upgrade_allowed: profile.upgrade_allowed,
-            cutoff_name: profile.cutoff_name.as_deref().map(normalize_quality_name),
+            cutoff_name: profile.cutoff_name.as_deref().map(str::to_ascii_lowercase),
             min_format_score: profile.min_format_score,
             cutoff_format_score: profile.cutoff_format_score,
             min_upgrade_format_score: profile.min_upgrade_format_score,

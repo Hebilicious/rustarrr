@@ -218,6 +218,10 @@ cf_matched contains "Persisted Sonarr WebDl" if {
 cf_matched contains "Persisted Sonarr Tv" if {
     h.source_matches("sonarr", "tv")
 }
+
+cf_matched contains "Persisted Sonarr Remux Name" if {
+    input.release.quality_name == "bluray-1080p remux"
+}
 "#
     .to_owned();
 
@@ -244,6 +248,7 @@ cf_matched contains "Persisted Sonarr Tv" if {
             ("Persisted Sonarr BlurayRaw".to_owned(), 200),
             ("Persisted Sonarr WebDl".to_owned(), 50),
             ("Persisted Sonarr Tv".to_owned(), 25),
+            ("Persisted Sonarr Remux Name".to_owned(), 15),
         ]),
     };
 
@@ -258,11 +263,20 @@ cf_matched contains "Persisted Sonarr Tv" if {
     let remux_dec = engine
         .evaluate(
             &legacy_profile,
-            &ReleaseEvaluationInput::new(AppDialect::Radarr, remux),
+            &ReleaseEvaluationInput::new(AppDialect::Radarr, remux.clone()),
         )
         .expect("eval remux");
     assert!(remux_dec.accepted);
     assert_eq!(remux_dec.total_score, 300);
+
+    let sonarr_remux_dec = engine
+        .evaluate(
+            &legacy_profile,
+            &ReleaseEvaluationInput::new(AppDialect::Sonarr, remux),
+        )
+        .expect("eval sonarr remux");
+    assert!(sonarr_remux_dec.accepted);
+    assert_eq!(sonarr_remux_dec.total_score, 315);
 
     let webdl = make_release(
         "Show.S01E01.1080p.WEB-DL-GRP",
