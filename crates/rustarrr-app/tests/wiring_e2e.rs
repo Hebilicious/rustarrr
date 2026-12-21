@@ -2498,5 +2498,138 @@ custom_rejections contains "existing_already_has_thai_sub" if {
         cand_dec.rejections
     );
 
+    let base_time = Utc::now();
+    for i in 0..250u32 {
+        store
+            .upsert_history_entry(&rustarrr_store::HistoryEntryRecord {
+                id: format!("noise:event:{i}"),
+                source_app: "rustarrr".to_owned(),
+                source_id: format!("noise:{i}"),
+                event_type: "subtitle.verified".to_owned(),
+                title_id: Some("tmdb:77001".to_owned()),
+                episode_id: None,
+                source_title: None,
+                quality: None,
+                languages: Vec::new(),
+                custom_format_score: None,
+                download_id: None,
+                occurred_at: base_time + chrono::Duration::seconds(i64::from(i) + 10),
+                payload: serde_json::json!({}),
+            })
+            .await
+            .expect("insert noise history");
+    }
+    let provenance_history = store
+        .list_provenance_history_for_title("tmdb:77001")
+        .await
+        .expect("list provenance history");
+    assert_eq!(
+        recorded_release_title_for_media_file(&mfs[0], &provenance_history),
+        Some("Origin.Film.2025.1080p.BluRay.x264-KeepGrp.mkv"),
+        "provenance must survive beyond 200 later title history events"
+    );
+
+    let anime_profile_rec = store
+        .get_profile("native-anime")
+        .await
+        .expect("get native-anime")
+        .expect("native-anime exists");
+    let anime_eff = profile_record_to_effective_profile(&anime_profile_rec, DomainMediaKind::Anime);
+    let anime_engine = build_scoring_engine_for_profile(&anime_eff, DomainMediaKind::Anime, &packs)
+        .expect("build anime engine");
+    let subsplease_existing_mf = MediaFile {
+        id: "mf-subsplease-ep1".to_owned(),
+        path: "/library/Anime Hero/Season 01/Anime Hero - S01E01.mkv".to_owned(),
+        size_bytes: 1_200_000_000,
+        crc32: None,
+        jellyfin_item_id: None,
+        probe: MediaProbeSummary {
+            container: Some("matroska".to_owned()),
+            video_codec: Some("h264".to_owned()),
+            width: Some(1920),
+            height: Some(1080),
+            hdr_format: None,
+            duration_secs: Some(1440),
+            audio_streams: vec![AudioStreamInfo {
+                index: 1,
+                codec: "aac".to_owned(),
+                language: Some("jpn".to_owned()),
+                channels: Some(2),
+            }],
+            subtitle_streams: Vec::new(),
+        },
+        imported_at: base_time,
+    };
+    let derived_subsplease = derive_existing_release(
+        &anime_engine,
+        &anime_eff,
+        DomainMediaKind::Anime,
+        &subsplease_existing_mf,
+        Some("Japanese"),
+        Some("[SubsPlease] Anime Hero - 01 (1080p).mkv"),
+    )
+    .expect("derive subsplease existing");
+    assert_eq!(
+        derived_subsplease.existing.quality_name, "webdl-1080p",
+        "Rego source_overrides must be reflected in derived ExistingRelease quality_name"
+    );
+    assert_eq!(
+        derived_subsplease.release_group.as_deref(),
+        Some("SubsPlease")
+    );
+
+    let anime_title = rustarrr_domain::Title {
+        id: "anilist:88001".to_owned(),
+        kind: DomainMediaKind::Anime,
+        name: "Anime Hero".to_owned(),
+        sort_name: "anime hero".to_owned(),
+        year: Some(2025),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        monitored: true,
+        profile_id: Some("native-anime".to_owned()),
+        root_path: None,
+        aired_episode_count: None,
+        added_at: base_time,
+    };
+    let (_, same_group_v2) = evaluate_release_for_title_with_context(
+        &anime_engine,
+        &anime_eff,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Anime Hero - 01v2 (1080p).mkv",
+            size_bytes: Some(1_200_000_000),
+            original_language: Some("Japanese"),
+            existing: Some(&derived_subsplease),
+            wanted_seasons: &[],
+        },
+    )
+    .expect("eval same group v2");
+    assert!(
+        same_group_v2.accepted,
+        "same-group v2 PROPER must be accepted at equal rank: {:?}",
+        same_group_v2.rejections
+    );
+
+    let (_, other_group_proper) = evaluate_release_for_title_with_context(
+        &anime_engine,
+        &anime_eff,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[Erai-raws] Anime Hero - 01v2 (1080p).mkv",
+            size_bytes: Some(1_200_000_000),
+            original_language: Some("Japanese"),
+            existing: Some(&derived_subsplease),
+            wanted_seasons: &[],
+        },
+    )
+    .expect("eval other group v2");
+    assert!(
+        !other_group_proper.accepted,
+        "different-group equal-score PROPER must be rejected under SameGroupOrHigherScore"
+    );
+
     ctx.shutdown().await;
 }

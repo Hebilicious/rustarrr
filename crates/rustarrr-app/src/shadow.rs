@@ -366,7 +366,7 @@ pub async fn run_shadow_cycle(
         let files = store.list_media_files_for_title(&title.id).await?;
         if !files.is_empty() {
             media_files_by_title.insert(title.id.clone(), files);
-            let title_history = store.list_history_for_title(&title.id, 200).await?;
+            let title_history = store.list_provenance_history_for_title(&title.id).await?;
             if !title_history.is_empty() {
                 history_by_title.insert(title.id.clone(), title_history);
             }
@@ -375,7 +375,7 @@ pub async fn run_shadow_cycle(
 
     let mut invalid_payload_by_guid: HashMap<String, String> = HashMap::new();
     let mut invalid_payload_by_hash: HashMap<String, String> = HashMap::new();
-    let mut invalid_payload_by_title: HashMap<String, String> = HashMap::new();
+    let mut invalid_payload_title_only: HashMap<String, String> = HashMap::new();
     for checkpoint in store.list_download_checkpoints().await? {
         let Some(cause) = checkpoint.failure_cause.as_ref() else {
             continue;
@@ -388,25 +388,32 @@ pub async fn run_shadow_cycle(
             .and_then(Value::as_str)
             .unwrap_or("invalid torrent payload")
             .to_owned();
-        if let Some(req) = checkpoint.request.as_ref() {
-            if let Some(guid) = req
-                .get("release_guid")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                invalid_payload_by_guid.insert(guid.to_owned(), reason.clone());
-            }
-            if let Some(hash) = req
-                .get("info_hash")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                invalid_payload_by_hash.insert(hash.to_ascii_lowercase(), reason.clone());
-            }
+        let req = checkpoint
+            .request
+            .as_ref()
+            .and_then(|envelope| envelope.get("request").or(Some(envelope)));
+        let cp_guid = req
+            .and_then(|r| r.get("release_guid"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let cp_hash = req
+            .and_then(|r| r.get("info_hash"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        if let Some(guid) = cp_guid {
+            invalid_payload_by_guid.insert(guid.to_owned(), reason.clone());
         }
-        let key = normalize_release_key(&checkpoint.item.name);
-        if !key.is_empty() {
-            invalid_payload_by_title.insert(key, reason);
+        if let Some(ref hash) = cp_hash {
+            invalid_payload_by_hash.insert(hash.clone(), reason.clone());
+        }
+        if cp_guid.is_none() && cp_hash.is_none() {
+            let key = normalize_release_key(&checkpoint.item.name);
+            if !key.is_empty() {
+                invalid_payload_title_only.insert(key, reason);
+            }
         }
     }
 
@@ -824,7 +831,7 @@ pub async fn run_shadow_cycle(
                     .as_deref()
                     .and_then(|h| invalid_payload_by_hash.get(&h.to_ascii_lowercase()))
             })
-            .or_else(|| invalid_payload_by_title.get(&normalize_release_key(&release.title)))
+            .or_else(|| invalid_payload_title_only.get(&normalize_release_key(&release.title)))
         {
             payload_rejections.push(format!("payload_rejected: {reason}"));
         }

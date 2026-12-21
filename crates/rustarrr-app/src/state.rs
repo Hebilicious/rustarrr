@@ -1825,7 +1825,7 @@ impl AppContext {
         let mut evaluated_by_guid: BTreeMap<String, EvaluatedRelease> = BTreeMap::new();
         let title_history = self
             .store
-            .list_history_for_title(&title.id, 200)
+            .list_provenance_history_for_title(&title.id)
             .await
             .unwrap_or_default();
         let mut derived_existing_cache: HashMap<String, DerivedExistingRelease> = HashMap::new();
@@ -2018,7 +2018,7 @@ impl AppContext {
 
         let title_history = self
             .store
-            .list_history_for_title(&title.id, 200)
+            .list_provenance_history_for_title(&title.id)
             .await
             .unwrap_or_default();
         let mut derived_existing_cache: HashMap<String, DerivedExistingRelease> = HashMap::new();

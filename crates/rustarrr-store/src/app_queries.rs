@@ -451,6 +451,26 @@ impl Store {
         rows.into_iter().map(HistoryEntryRow::into_record).collect()
     }
 
+    pub async fn list_provenance_history_for_title(
+        &self,
+        title_id: &str,
+    ) -> StoreResult<Vec<HistoryEntryRecord>> {
+        let mut response = self
+            .db
+            .query(
+                "SELECT * FROM history_entry \
+                 WHERE title_id = $title_id \
+                   AND source_title != NONE \
+                   AND string::lowercase(event_type) INSIDE ['library.imported', 'downloadfolderimported', 'grabbed', 'download.grabbed'] \
+                 ORDER BY occurred_at DESC",
+            )
+            .bind(("title_id", title_id.to_owned()))
+            .await?
+            .check()?;
+        let rows: Vec<HistoryEntryRow> = response.take(0)?;
+        rows.into_iter().map(HistoryEntryRow::into_record).collect()
+    }
+
     pub async fn event_log_bounds(&self) -> StoreResult<EventLogBounds> {
         let mut response = self
             .db

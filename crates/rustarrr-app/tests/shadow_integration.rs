@@ -1321,5 +1321,125 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
         .expect("list batched anime pack evaluations");
     assert_eq!(persisted_pack_evals.len(), 1);
 
+    let checkpoint_ts = fixed_now;
+    let mut invalid_cp = rustarrr_store::DownloadCheckpoint {
+        item: rustarrr_domain::DownloadItem {
+            id: "dl-invalid-cp".to_owned(),
+            protocol: rustarrr_domain::DownloadProtocol::RealDebrid,
+            name: "[SubsPlease] Skyline Knights - S01E04 (1080p).mkv".to_owned(),
+            state: rustarrr_domain::DownloadState::Queued,
+            progress_bps: 0,
+            total_bytes: 1_100_000_000,
+            downloaded_bytes: 0,
+            output_path: None,
+            error: None,
+        },
+        imported: false,
+        external_id: None,
+        orchestrator_state: Some("queued".to_owned()),
+        failure_cause: None,
+        request: Some(json!({
+            "request": {
+                "release_guid": "rel-cp-bad",
+                "title": "[SubsPlease] Skyline Knights - S01E04 (1080p).mkv",
+                "magnet_uri": null,
+                "torrent_url": null,
+                "info_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "save_dir": null,
+                "sequential": false
+            },
+            "torrent_bytes_b64": null,
+            "seeding_policy": { "min_ratio_bps": 0, "min_seed_time_secs": 0 },
+            "payload_expectation": { "_tag": "single_media" },
+            "magnet_conversion_polls": 0
+        })),
+        rerouted_from: None,
+    };
+    store
+        .upsert_download_checkpoint_atomic(&invalid_cp, None, None)
+        .await
+        .expect("persist queued checkpoint");
+    invalid_cp.item.state = rustarrr_domain::DownloadState::Failed;
+    invalid_cp.item.error = Some("invalid torrent payload: malware trap".to_owned());
+    invalid_cp.orchestrator_state = Some("failed".to_owned());
+    invalid_cp.failure_cause = Some(json!({
+        "_tag": "invalid_payload",
+        "reason": "torrent contains executable/malware trap files: setup.exe"
+    }));
+    store
+        .upsert_download_checkpoint_atomic(&invalid_cp, None, None)
+        .await
+        .expect("persist invalid payload checkpoint");
+
+    let cp_cycle = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-cp-run".to_owned()),
+            use_stored_history: false,
+            feed_releases: vec![
+                IndexerRelease {
+                    guid: "rel-cp-bad".to_owned(),
+                    indexer_id: "idx-1".to_owned(),
+                    title: "[SubsPlease] Skyline Knights - S01E04 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(checkpoint_ts),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "rel-cp-good".to_owned(),
+                    indexer_id: "idx-2".to_owned(),
+                    title: "[SubsPlease] Skyline Knights - S01E04 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()),
+                    size_bytes: Some(1_200_000_000),
+                    seeders: Some(25),
+                    leechers: Some(1),
+                    published_at: Some(checkpoint_ts),
+                    categories: vec![5070],
+                },
+            ],
+            legacy_decisions: vec![LegacyDecision {
+                app: "sonarr".to_owned(),
+                release_title: "[SubsPlease] Skyline Knights - S01E04 (1080p).mkv".to_owned(),
+                action: LegacyAction::Grabbed,
+                title_id: Some("anime-outcome".to_owned()),
+                episode_id: Some("anime-outcome-s01e04".to_owned()),
+                custom_format_score: None,
+                occurred_at: Some(checkpoint_ts),
+                event_id: Some("ev-cp-1".to_owned()),
+                size_bytes: Some(1_100_000_000),
+                indexer_id: Some("idx-1".to_owned()),
+            }],
+            now: Some(checkpoint_ts),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("run checkpoint shadow cycle");
+
+    assert_eq!(cp_cycle.evaluations.len(), 2);
+    let bad_eval = cp_cycle
+        .evaluations
+        .iter()
+        .find(|e| !e.rustarrr_accepted)
+        .expect("matching guid/hash candidate must be rejected");
+    assert_eq!(
+        bad_eval.improvement_reason,
+        Some(rustarrr_app::ImprovementReason::PayloadRejected)
+    );
+    let good_eval = cp_cycle
+        .evaluations
+        .iter()
+        .find(|e| e.rustarrr_accepted)
+        .expect("different guid/hash sharing the same title must not be falsely rejected");
+    assert!(good_eval.rejections.is_empty());
+
     ctx.shutdown().await;
 }

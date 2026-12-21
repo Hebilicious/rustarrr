@@ -590,6 +590,21 @@ impl EffectiveQualityProfile {
         }
     }
 
+    pub fn evaluate_with_quality(
+        &self,
+        engine: &ScoringEngine,
+        input: &ReleaseEvaluationInput,
+    ) -> Result<(PolicyDecision, String), String> {
+        match self {
+            Self::Legacy(profile) => engine
+                .evaluate_with_quality(profile, input)
+                .map_err(|e| e.to_string()),
+            Self::Native(profile) => engine
+                .evaluate_native_with_quality(profile, input)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     pub fn effective_quality_name(&self, input: &ReleaseEvaluationInput) -> String {
         match self {
             Self::Legacy(_) => input.effective_quality_name(),
@@ -1076,8 +1091,7 @@ fn derive_existing_release_inner(
     eval_input.assume_original_language_if_unknown = true;
     eval_input.embedded_subtitle_languages = embedded_subtitle_languages.clone();
 
-    let decision = profile.evaluate(engine, &eval_input)?;
-    let quality_name = profile.effective_quality_name(&eval_input);
+    let (decision, quality_name) = profile.evaluate_with_quality(engine, &eval_input)?;
     let existing = ExistingRelease {
         quality_name,
         cf_score: decision.total_score,
