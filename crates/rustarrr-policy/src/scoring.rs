@@ -17,14 +17,11 @@ pub const SCORING_POLICY_REGO: &str = r#"package rustarrr.scoring
 
 import rego.v1
 
-_normalize_quality_name("bluray-1080p remux") := "remux-1080p"
-
-_normalize_quality_name("bluray-2160p remux") := "remux-2160p"
-
-_normalize_quality_name(name) := name if {
-    name != "bluray-1080p remux"
-    name != "bluray-2160p remux"
-}
+_normalize_quality_name(name) := "remux-1080p" if {
+    trim_space(name) == "bluray-1080p remux"
+} else := "remux-2160p" if {
+    trim_space(name) == "bluray-2160p remux"
+} else := trim_space(name)
 
 effective_source := data.rustarrr.rules.effective_source
 
