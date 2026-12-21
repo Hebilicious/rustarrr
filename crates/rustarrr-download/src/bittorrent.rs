@@ -14,8 +14,9 @@ use bytes::Bytes;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerMode, ListenerOptions, ManagedTorrent,
-    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerMode,
+    ListenerOptions, ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig,
+    TorrentStatsState,
 };
 use rustarrr_domain::{
     DownloadClient, DownloadItem, DownloadProtocol, DownloadRequest, DownloadState, ExtensionError,
@@ -25,6 +26,10 @@ use tokio::sync::RwLock;
 
 use crate::error::{DownloadError, DownloadResult};
 use crate::http::{magnet_from_infohash, progress_bps};
+use crate::payload::{
+    DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, inspect_torrent_bytes,
+    inspect_validated_torrent_info,
+};
 use crate::seeding::SeedingPolicy;
 
 pub trait AsyncReadSeek: AsyncRead + AsyncSeek + Unpin + Send {}
@@ -325,22 +330,115 @@ impl BitTorrentClient {
         }
     }
 
+    pub async fn submit_torrent_bytes_verified(
+        &self,
+        bytes: Bytes,
+        save_dir: Option<&str>,
+        extra_peers: Option<Vec<SocketAddr>>,
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<DownloadItem> {
+        let selected_ids =
+            inspect_torrent_bytes(&bytes, expectation, DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES)?;
+        let mut opts = self.build_add_options(save_dir, extra_peers);
+        opts.only_files = Some(selected_ids.into_iter().map(|id| id as usize).collect());
+        let resp = self
+            .session
+            .add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
+            .await
+            .map_err(|e| {
+                DownloadError::Extension(ExtensionError::Unavailable {
+                    message: format!("failed adding torrent bytes to librqbit: {e:#}"),
+                })
+            })?;
+        let handle = resp.into_handle().ok_or_else(|| {
+            DownloadError::Extension(ExtensionError::Internal {
+                message: "librqbit returned list-only response unexpectedly".to_owned(),
+            })
+        })?;
+        Ok(self.handle_to_download_item(&handle))
+    }
+
     pub async fn submit_torrent_bytes(
         &self,
         bytes: Bytes,
         save_dir: Option<&str>,
         extra_peers: Option<Vec<SocketAddr>>,
     ) -> Result<DownloadItem, ExtensionError> {
-        let opts = self.build_add_options(save_dir, extra_peers);
-        let resp = self
+        self.submit_torrent_bytes_verified(
+            bytes,
+            save_dir,
+            extra_peers,
+            PayloadExpectation::AnyVideo,
+        )
+        .await
+        .map_err(download_err_to_extension)
+    }
+
+    pub async fn submit_magnet_verified(
+        &self,
+        magnet: &str,
+        save_dir: Option<&str>,
+        extra_peers: Option<Vec<SocketAddr>>,
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<DownloadItem> {
+        let mut list_opts = self.build_add_options(save_dir, extra_peers.clone());
+        list_opts.list_only = true;
+        let timeout = self.config.magnet_resolve_timeout;
+        let resp = tokio::time::timeout(
+            timeout,
+            self.session
+                .add_torrent(AddTorrent::from_url(magnet), Some(list_opts)),
+        )
+        .await
+        .map_err(|_| {
+            DownloadError::Extension(ExtensionError::Unavailable {
+                message: format!(
+                    "magnet metadata resolution timed out after {}ms",
+                    timeout.as_millis()
+                ),
+            })
+        })?
+        .map_err(|e| {
+            DownloadError::Extension(ExtensionError::Unavailable {
+                message: format!("failed adding magnet to librqbit: {e:#}"),
+            })
+        })?;
+
+        let listed = match resp {
+            AddTorrentResponse::ListOnly(listed) => listed,
+            AddTorrentResponse::Added(_, handle)
+            | AddTorrentResponse::AlreadyManaged(_, handle) => {
+                return Ok(self.handle_to_download_item(&handle));
+            }
+        };
+
+        let selected_ids = inspect_validated_torrent_info(
+            &listed.info,
+            expectation,
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+        )?;
+
+        let mut merged_peers = extra_peers.unwrap_or_default();
+        for peer in listed.seen_peers {
+            if !merged_peers.contains(&peer) {
+                merged_peers.push(peer);
+            }
+        }
+        let mut add_opts = self.build_add_options(save_dir, Some(merged_peers));
+        add_opts.only_files = Some(selected_ids.into_iter().map(|id| id as usize).collect());
+        let added = self
             .session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
+            .add_torrent(AddTorrent::from_bytes(listed.torrent_bytes), Some(add_opts))
             .await
-            .map_err(|e| ExtensionError::Unavailable {
-                message: format!("failed adding torrent bytes to librqbit: {e:#}"),
+            .map_err(|e| {
+                DownloadError::Extension(ExtensionError::Unavailable {
+                    message: format!("failed adding verified magnet torrent to librqbit: {e:#}"),
+                })
             })?;
-        let handle = resp.into_handle().ok_or_else(|| ExtensionError::Internal {
-            message: "librqbit returned list-only response unexpectedly".to_owned(),
+        let handle = added.into_handle().ok_or_else(|| {
+            DownloadError::Extension(ExtensionError::Internal {
+                message: "librqbit returned list-only response unexpectedly".to_owned(),
+            })
         })?;
         Ok(self.handle_to_download_item(&handle))
     }
@@ -351,27 +449,60 @@ impl BitTorrentClient {
         save_dir: Option<&str>,
         extra_peers: Option<Vec<SocketAddr>>,
     ) -> Result<DownloadItem, ExtensionError> {
-        let opts = self.build_add_options(save_dir, extra_peers);
-        let timeout = self.config.magnet_resolve_timeout;
-        let resp = tokio::time::timeout(
-            timeout,
-            self.session
-                .add_torrent(AddTorrent::from_url(magnet), Some(opts)),
-        )
-        .await
-        .map_err(|_| ExtensionError::Unavailable {
-            message: format!(
-                "magnet metadata resolution timed out after {}ms",
-                timeout.as_millis()
-            ),
-        })?
-        .map_err(|e| ExtensionError::Unavailable {
-            message: format!("failed adding magnet to librqbit: {e:#}"),
-        })?;
-        let handle = resp.into_handle().ok_or_else(|| ExtensionError::Internal {
-            message: "librqbit returned list-only response unexpectedly".to_owned(),
-        })?;
-        Ok(self.handle_to_download_item(&handle))
+        self.submit_magnet_verified(magnet, save_dir, extra_peers, PayloadExpectation::AnyVideo)
+            .await
+            .map_err(download_err_to_extension)
+    }
+
+    pub async fn submit_request_verified(
+        &self,
+        request: &DownloadRequest,
+        torrent_bytes: Option<Bytes>,
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<DownloadItem> {
+        let save_dir = request.save_dir.as_deref();
+        if let Some(bytes) = torrent_bytes {
+            return self
+                .submit_torrent_bytes_verified(bytes, save_dir, None, expectation)
+                .await;
+        }
+        if let Some(magnet) = &request.magnet_uri {
+            return self
+                .submit_magnet_verified(magnet, save_dir, None, expectation)
+                .await;
+        }
+        if let Some(torrent_url) = &request.torrent_url {
+            if let Some(local_path) = torrent_url.strip_prefix("file://") {
+                let bytes = tokio::fs::read(local_path).await.map_err(|e| {
+                    DownloadError::Io(format!("failed reading local torrent file: {e}"))
+                })?;
+                return self
+                    .submit_torrent_bytes_verified(Bytes::from(bytes), save_dir, None, expectation)
+                    .await;
+            }
+            if !torrent_url.starts_with("http://")
+                && !torrent_url.starts_with("https://")
+                && Path::new(torrent_url).exists()
+            {
+                let bytes = tokio::fs::read(torrent_url).await.map_err(|e| {
+                    DownloadError::Io(format!("failed reading local torrent path: {e}"))
+                })?;
+                return self
+                    .submit_torrent_bytes_verified(Bytes::from(bytes), save_dir, None, expectation)
+                    .await;
+            }
+            return self
+                .submit_magnet_verified(torrent_url, save_dir, None, expectation)
+                .await;
+        }
+        if let Some(hash) = &request.info_hash {
+            return self
+                .submit_magnet_verified(&magnet_from_infohash(hash), save_dir, None, expectation)
+                .await;
+        }
+        Err(DownloadError::Extension(ExtensionError::InvalidInput {
+            message: "download request requires magnet_uri, torrent_url, or info_hash".to_owned(),
+        }))
     }
 
     pub async fn inspect_torrent(&self, id: &str) -> Result<BitTorrentSnapshot, ExtensionError> {
@@ -601,6 +732,18 @@ impl BitTorrentClient {
     }
 }
 
+fn download_err_to_extension(err: DownloadError) -> ExtensionError {
+    match err {
+        DownloadError::Extension(ext) => ext,
+        DownloadError::InvalidPayload(rej) => ExtensionError::InvalidInput {
+            message: format!("invalid payload: {rej}"),
+        },
+        other => ExtensionError::Unavailable {
+            message: other.to_string(),
+        },
+    }
+}
+
 fn reported_download_progress(
     stats_state: TorrentStatsState,
     finished: bool,
@@ -623,53 +766,9 @@ impl DownloadClient for BitTorrentClient {
     }
 
     async fn submit(&self, request: &DownloadRequest) -> Result<DownloadItem, ExtensionError> {
-        if let Some(magnet) = &request.magnet_uri {
-            return self
-                .submit_magnet(magnet, request.save_dir.as_deref(), None)
-                .await;
-        }
-        if let Some(torrent_url) = &request.torrent_url {
-            if let Some(local_path) = torrent_url.strip_prefix("file://") {
-                let bytes =
-                    tokio::fs::read(local_path)
-                        .await
-                        .map_err(|e| ExtensionError::Internal {
-                            message: format!("failed reading local torrent file: {e}"),
-                        })?;
-                return self
-                    .submit_torrent_bytes(Bytes::from(bytes), request.save_dir.as_deref(), None)
-                    .await;
-            }
-            if !torrent_url.starts_with("http://")
-                && !torrent_url.starts_with("https://")
-                && Path::new(torrent_url).exists()
-            {
-                let bytes =
-                    tokio::fs::read(torrent_url)
-                        .await
-                        .map_err(|e| ExtensionError::Internal {
-                            message: format!("failed reading local torrent path: {e}"),
-                        })?;
-                return self
-                    .submit_torrent_bytes(Bytes::from(bytes), request.save_dir.as_deref(), None)
-                    .await;
-            }
-            return self
-                .submit_magnet(torrent_url, request.save_dir.as_deref(), None)
-                .await;
-        }
-        if let Some(hash) = &request.info_hash {
-            return self
-                .submit_magnet(
-                    &magnet_from_infohash(hash),
-                    request.save_dir.as_deref(),
-                    None,
-                )
-                .await;
-        }
-        Err(ExtensionError::InvalidInput {
-            message: "download request requires magnet_uri, torrent_url, or info_hash".to_owned(),
-        })
+        self.submit_request_verified(request, None, PayloadExpectation::AnyVideo)
+            .await
+            .map_err(download_err_to_extension)
     }
 
     async fn list(&self) -> Result<Vec<DownloadItem>, ExtensionError> {

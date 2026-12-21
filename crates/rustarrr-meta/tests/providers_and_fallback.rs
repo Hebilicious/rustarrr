@@ -1088,6 +1088,42 @@ async fn tvdb_single_flight_login_and_generation_guarded_refresh() {
     assert_eq!(state.login_calls.load(Ordering::SeqCst), 2);
 }
 
+fn aot_fribb_entries() -> Vec<FribbEntry> {
+    vec![
+        FribbEntry {
+            media_type: Some("TV".to_owned()),
+            tvdb_id: Some(267440),
+            themoviedb_id: Some(1429),
+            imdb_id: vec!["tt2560140".to_owned()],
+            anidb_id: Some(13546),
+            anilist_id: Some(99147),
+            mal_id: Some(35760),
+            season: Some(FribbSeasonRef {
+                tvdb: Some(3),
+                tmdb: Some(3),
+            }),
+            episode_offset: None,
+        },
+        FribbEntry {
+            media_type: Some("TV".to_owned()),
+            tvdb_id: Some(267440),
+            themoviedb_id: Some(1429),
+            imdb_id: vec!["tt2560140".to_owned()],
+            anidb_id: Some(14444),
+            anilist_id: Some(104578),
+            mal_id: Some(38524),
+            season: Some(FribbSeasonRef {
+                tvdb: Some(3),
+                tmdb: Some(3),
+            }),
+            episode_offset: Some(FribbEpisodeOffset {
+                tvdb: Some(12),
+                tmdb: Some(12),
+            }),
+        },
+    ]
+}
+
 #[tokio::test]
 async fn split_cour_anime_entries_do_not_collide_in_router_cache() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1096,42 +1132,7 @@ async fn split_cour_anime_entries_do_not_collide_in_router_cache() {
     let app = Router::new()
         .route(
             "/fribb/anime-list-full.json",
-            get(|| async {
-                let entries = vec![
-                    FribbEntry {
-                        media_type: Some("TV".to_owned()),
-                        tvdb_id: Some(267440),
-                        themoviedb_id: Some(1429),
-                        imdb_id: vec!["tt2560140".to_owned()],
-                        anidb_id: Some(13546),
-                        anilist_id: Some(99147),
-                        mal_id: Some(35760),
-                        season: Some(FribbSeasonRef {
-                            tvdb: Some(3),
-                            tmdb: Some(3),
-                        }),
-                        episode_offset: None,
-                    },
-                    FribbEntry {
-                        media_type: Some("TV".to_owned()),
-                        tvdb_id: Some(267440),
-                        themoviedb_id: Some(1429),
-                        imdb_id: vec!["tt2560140".to_owned()],
-                        anidb_id: Some(14444),
-                        anilist_id: Some(104578),
-                        mal_id: Some(38524),
-                        season: Some(FribbSeasonRef {
-                            tvdb: Some(3),
-                            tmdb: Some(3),
-                        }),
-                        episode_offset: Some(FribbEpisodeOffset {
-                            tvdb: Some(12),
-                            tmdb: Some(12),
-                        }),
-                    },
-                ];
-                (StatusCode::OK, Json(entries))
-            }),
+            get(|| async { (StatusCode::OK, Json(aot_fribb_entries())) }),
         )
         .route(
             "/anilist",
@@ -1214,4 +1215,360 @@ async fn split_cour_anime_entries_do_not_collide_in_router_cache() {
     assert_eq!(part2.title.aired_episode_count, Some(10));
     assert_eq!(part2.title.external_ids.tvdb, Some(267440));
     assert_eq!(part2.title.external_ids.anilist, Some(104578));
+}
+
+#[test]
+fn default_proxy_routes_anime_to_anilist_first_with_skyhook_fallback() {
+    let config = MetadataRouterConfig::default_proxy().unwrap();
+    let movie_ids: Vec<&str> = config
+        .sources_for(MediaKind::Movie)
+        .iter()
+        .map(|s| s.id())
+        .collect();
+    let series_ids: Vec<&str> = config
+        .sources_for(MediaKind::Series)
+        .iter()
+        .map(|s| s.id())
+        .collect();
+    let anime_ids: Vec<&str> = config
+        .sources_for(MediaKind::Anime)
+        .iter()
+        .map(|s| s.id())
+        .collect();
+
+    assert_eq!(movie_ids, vec!["radarr-proxy"]);
+    assert_eq!(series_ids, vec!["skyhook"]);
+    assert_eq!(anime_ids, vec!["anilist", "skyhook"]);
+    assert!(config.fribb_client.is_some());
+    assert!(config.xem_client.is_some());
+}
+
+#[tokio::test]
+async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and_falls_back() {
+    use chrono::{TimeZone, Utc};
+    use rustarrr_domain::{CanonStatus, ParsedRelease, ReleaseType};
+    use rustarrr_meta::{AnimeEpisodeMap, CanonFillerMap, CourId, evaluate_aired_guard};
+    use std::sync::atomic::AtomicBool;
+
+    struct AniListFirstState {
+        anilist_fail: AtomicBool,
+        anilist_empty_search: AtomicBool,
+        anilist_hits: AtomicUsize,
+        skyhook_hits: AtomicUsize,
+    }
+
+    let state = Arc::new(AniListFirstState {
+        anilist_fail: AtomicBool::new(false),
+        anilist_empty_search: AtomicBool::new(false),
+        anilist_hits: AtomicUsize::new(0),
+        skyhook_hits: AtomicUsize::new(0),
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = Router::new()
+        .route(
+            "/fribb/anime-list-full.json",
+            get(|| async { (StatusCode::OK, Json(aot_fribb_entries())) }),
+        )
+        .route(
+            "/xem/map/all",
+            get(|| async {
+                let mut rows = Vec::new();
+                for ep in 1..=10u32 {
+                    rows.push(json!({
+                        "tvdb": { "season": 3, "episode": 12 + ep, "absolute": 49 + ep },
+                        "scene": { "season": 3, "episode": 12 + ep, "absolute": 49 + ep }
+                    }));
+                }
+                (StatusCode::OK, Json(json!({ "result": "success", "data": rows })))
+            }),
+        )
+        .route(
+            "/anilist",
+            post(
+                |State(st): State<Arc<AniListFirstState>>, Json(body): Json<Value>| async move {
+                    st.anilist_hits.fetch_add(1, Ordering::SeqCst);
+                    if st.anilist_fail.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({ "errors": [{ "message": "anilist down", "status": 503 }] })),
+                        );
+                    }
+                    let query = body.get("query").and_then(Value::as_str).unwrap_or("");
+                    if query.contains("Page(") {
+                        if st.anilist_empty_search.load(Ordering::SeqCst) {
+                            return (StatusCode::OK, Json(json!({ "data": { "Page": { "media": [] } } })));
+                        }
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "data": {
+                                    "Page": {
+                                        "media": [{
+                                            "id": 104578,
+                                            "idMal": 38524,
+                                            "title": { "english": "Attack on Titan Season 3 Part 2" },
+                                            "synonyms": [],
+                                            "startDate": { "year": 2019 },
+                                            "description": "Cour 2"
+                                        }]
+                                    }
+                                }
+                            })),
+                        );
+                    }
+                    let id = body
+                        .get("variables")
+                        .and_then(|v| v.get("id"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let (title, mal_id, eps, start_ts) = if id == 99147 {
+                        ("Attack on Titan Season 3", 35760, 12u32, 1_532_304_000i64)
+                    } else {
+                        ("Attack on Titan Season 3 Part 2", 38524, 10u32, 1_556_496_000i64)
+                    };
+                    let nodes: Vec<Value> = (1..=eps)
+                        .map(|ep| json!({ "episode": ep, "airingAt": start_ts + i64::from(ep - 1) * 604_800 }))
+                        .collect();
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "data": {
+                                "Media": {
+                                    "id": id,
+                                    "idMal": mal_id,
+                                    "title": { "english": title },
+                                    "synonyms": [],
+                                    "startDate": { "year": if id == 99147 { 2018 } else { 2019 } },
+                                    "status": "FINISHED",
+                                    "episodes": eps,
+                                    "nextAiringEpisode": null,
+                                    "airingSchedule": {
+                                        "pageInfo": { "hasNextPage": false },
+                                        "nodes": nodes
+                                    }
+                                }
+                            }
+                        })),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/skyhook/v1/tvdb/search/en/",
+            get(|State(st): State<Arc<AniListFirstState>>| async move {
+                st.skyhook_hits.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::OK,
+                    Json(json!([{
+                        "title": "Attack on Titan",
+                        "tvdbId": 267440,
+                        "tmdbId": 1429,
+                        "imdbId": "tt2560140",
+                        "anidbIds": [14444],
+                        "aniListIds": [104578],
+                        "malIds": [38524],
+                        "firstAired": "2013-04-07",
+                        "genres": ["Anime"]
+                    }])),
+                )
+            }),
+        )
+        .route(
+            "/skyhook/v1/tvdb/shows/en/267440",
+            get(|State(st): State<Arc<AniListFirstState>>| async move {
+                st.skyhook_hits.fetch_add(1, Ordering::SeqCst);
+                let episodes: Vec<Value> = (1..=22u32)
+                    .map(|e| json!({
+                        "seasonNumber": 3,
+                        "episodeNumber": e,
+                        "absoluteEpisodeNumber": 37 + e,
+                        "title": format!("TVDB Merged S3E{e}"),
+                        "airDate": "2019-06-01"
+                    }))
+                    .collect();
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "title": "Attack on Titan",
+                        "tvdbId": 267440,
+                        "tmdbId": 1429,
+                        "imdbId": "tt2560140",
+                        "firstAired": "2013-04-07",
+                        "episodes": episodes
+                    })),
+                )
+            }),
+        )
+        .with_state(Arc::clone(&state));
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let base = format!("http://{addr}");
+    let make_router = || {
+        let anilist = Arc::new(
+            AniListProvider::new(AniListConfig::with_endpoint(format!("{base}/anilist"))).unwrap(),
+        );
+        let skyhook = Arc::new(
+            SkyHookProvider::new(SkyHookConfig::with_base_url(format!("{base}/skyhook"))).unwrap(),
+        );
+        let config = MetadataRouterConfig::empty()
+            .with_sources_for(MediaKind::Anime, vec![anilist, skyhook])
+            .with_fribb(
+                FribbClient::new(
+                    format!("{base}/fribb/anime-list-full.json"),
+                    Duration::from_secs(5),
+                )
+                .unwrap(),
+            )
+            .with_xem(XemClient::new(format!("{base}/xem"), Duration::from_secs(5)).unwrap());
+        MetadataRouter::new(config, Arc::new(InMemoryMetadataCache::new()))
+    };
+
+    let router = make_router();
+
+    let hits = router
+        .search(&MetadataQuery {
+            text: "Attack on Titan Season 3 Part 2".to_owned(),
+            kind: Some(MediaKind::Anime),
+            year: Some(2019),
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].external_ids.anilist, Some(104578));
+    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 0);
+
+    let canon_filler = CanonFillerMap::new()
+        .with_seasonal(1, 1, CanonStatus::Filler)
+        .with_seasonal(3, 13, CanonStatus::Canon);
+
+    let part2 = router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            Some(&canon_filler),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(part2.title.name, "Attack on Titan Season 3 Part 2");
+    assert_eq!(part2.title.aired_episode_count, Some(10));
+    assert_eq!(part2.title.episodes.len(), 10);
+    assert_eq!(part2.title.episodes[0].canon_status, CanonStatus::Canon);
+    assert_eq!(part2.title.external_ids.tvdb, Some(267440));
+    assert_eq!(part2.title.external_ids.tmdb, Some(1429));
+    assert_eq!(part2.title.external_ids.imdb.as_deref(), Some("tt2560140"));
+    assert_eq!(part2.title.external_ids.anidb, Some(14444));
+    assert_eq!(part2.title.external_ids.anilist, Some(104578));
+    assert_eq!(part2.title.external_ids.mal, Some(38524));
+
+    let ep1 = part2
+        .episode_map
+        .cour_to_tvdb(CourId::AniList { id: 104578 }, 1)
+        .unwrap();
+    assert_eq!(
+        (ep1.tvdb_season, ep1.tvdb_episode, ep1.tvdb_absolute),
+        (3, 13, Some(50))
+    );
+    assert_eq!(ep1.canon_status, CanonStatus::Canon);
+    assert!(part2.episode_map.scene_seasonal_to_tvdb(1, 1).is_none());
+    assert!(
+        part2
+            .episode_map
+            .scene_absolute_to_tvdb(Some(2), 1)
+            .is_none()
+    );
+    let inv = part2.episode_map.tvdb_to_cour(3, 22).unwrap();
+    assert_eq!(inv.anilist_id, Some(104578));
+    assert_eq!(inv.cour_episode, 10);
+
+    let now = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+    let cour_ep10 = ParsedRelease {
+        absolute_episodes: vec![10],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let cour_ep11 = ParsedRelease {
+        absolute_episodes: vec![11],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    let tvdb_s3e13 = ParsedRelease {
+        season: Some(3),
+        episodes: vec![13],
+        release_type: ReleaseType::SingleEpisode,
+        ..ParsedRelease::default()
+    };
+    assert!(evaluate_aired_guard(&cour_ep10, &part2.title, Some(&part2.episode_map), now).allowed);
+    assert!(!evaluate_aired_guard(&cour_ep11, &part2.title, Some(&part2.episode_map), now).allowed);
+    assert!(evaluate_aired_guard(&tvdb_s3e13, &part2.title, Some(&part2.episode_map), now).allowed);
+
+    state.anilist_empty_search.store(true, Ordering::SeqCst);
+    let fallback_search = make_router()
+        .search(&MetadataQuery {
+            text: "Rare Show".to_owned(),
+            kind: Some(MediaKind::Anime),
+            year: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fallback_search.len(), 1);
+    assert_eq!(fallback_search[0].external_ids.tvdb, Some(267440));
+    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 1);
+
+    state.anilist_empty_search.store(false, Ordering::SeqCst);
+    state.anilist_fail.store(true, Ordering::SeqCst);
+    let recovery_router = make_router();
+    let fallback_title = recovery_router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback_title.title.name, "Attack on Titan");
+    assert_eq!(fallback_title.title.external_ids.tvdb, Some(267440));
+    assert_eq!(fallback_title.title.external_ids.anilist, Some(104578));
+    assert_eq!(fallback_title.title.episodes.len(), 22);
+    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 2);
+
+    state.anilist_fail.store(false, Ordering::SeqCst);
+    let recovered = recovery_router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered.title.name, "Attack on Titan Season 3 Part 2");
+    assert_eq!(recovered.title.aired_episode_count, Some(10));
+    assert_eq!(recovered.title.episodes.len(), 10);
+    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 2);
+
+    let abs_only_filler = CanonFillerMap::new().with_absolute(1, CanonStatus::Filler);
+    let no_xem_map = AnimeEpisodeMap::build_for_cour(
+        &recovered.title.episodes,
+        &aot_fribb_entries()[1],
+        None,
+        Some(&abs_only_filler),
+    );
+    let no_xem_ep1 = no_xem_map
+        .cour_to_tvdb(CourId::AniList { id: 104578 }, 1)
+        .unwrap();
+    assert_eq!((no_xem_ep1.tvdb_season, no_xem_ep1.tvdb_episode), (3, 13));
+    assert_eq!(no_xem_ep1.tvdb_absolute, None);
+    assert_eq!(no_xem_ep1.canon_status, CanonStatus::Unknown);
 }

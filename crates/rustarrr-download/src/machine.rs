@@ -501,6 +501,15 @@ impl DownloadMachine {
                     self.state = OrchestratorState::Rerouted;
                     effects.push(MachineEffect::SubmitToClient { protocol: fallback });
                 } else {
+                    if self.protocol == DownloadProtocol::RealDebrid
+                        && matches!(cause, DownloadFailureCause::InvalidPayload { .. })
+                        && let Some(prev_id) = self.external_id.clone()
+                    {
+                        effects.push(MachineEffect::CleanupRemote {
+                            protocol: DownloadProtocol::RealDebrid,
+                            external_id: prev_id,
+                        });
+                    }
                     self.failure_cause = Some(cause.clone());
                     self.state = OrchestratorState::Failed;
                 }

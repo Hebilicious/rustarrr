@@ -9,8 +9,9 @@ use axum::routing::{delete, get, post, put};
 use axum::{Form, Json, Router};
 use rustarrr_domain::{DownloadClient, DownloadProtocol, DownloadRequest, ExtensionError};
 use rustarrr_download::{
-    DownloadFailureCause, DownloadOrchestrator, OrchestratorState, QBittorrentClient,
-    QBittorrentConfig, RdUnrestrictedLink, RealDebridClient, RealDebridConfig, StartDownloadSpec,
+    DownloadFailureCause, DownloadOrchestrator, OrchestratorState, PayloadExpectation,
+    QBittorrentClient, QBittorrentConfig, RdUnrestrictedLink, RealDebridClient, RealDebridConfig,
+    StartDownloadSpec,
 };
 use rustarrr_store::Store;
 use serde_json::{Value, json};
@@ -196,6 +197,60 @@ async fn rd_add_magnet(
                         format!("{base_url}/hoster/ep1"),
                         format!("{base_url}/hoster/ep2"),
                     ],
+                    error: None,
+                    error_code: None,
+                },
+            );
+            return (
+                StatusCode::CREATED,
+                Json(json!({ "id": id, "uri": format!("{base_url}/torrents/info/{id}") })),
+            );
+        }
+        "invalid_payloads" => {
+            let magnet = form.get("magnet").map(String::as_str).unwrap_or("");
+            let (id, files) = if magnet.contains("11111111") {
+                (
+                    "RD_MALWARE",
+                    vec![
+                        json!({ "id": 1, "path": "/Movie.2025.1080p.mkv", "bytes": 1_200_000_000u64, "selected": 0 }),
+                        json!({ "id": 2, "path": "/CodecInstaller.exe", "bytes": 450_000, "selected": 0 }),
+                    ],
+                )
+            } else if magnet.contains("22222222") {
+                (
+                    "RD_ARCHIVE",
+                    vec![
+                        json!({ "id": 1, "path": "/Sample/sample.mkv", "bytes": 15_000_000, "selected": 0 }),
+                        json!({ "id": 2, "path": "/Movie.2025.rar", "bytes": 1_400_000_000u64, "selected": 0 }),
+                    ],
+                )
+            } else if magnet.contains("33333333") {
+                (
+                    "RD_SAMPLE",
+                    vec![
+                        json!({ "id": 1, "path": "/release.nfo", "bytes": 800, "selected": 0 }),
+                        json!({ "id": 2, "path": "/Movie.2025.trailer.mp4", "bytes": 25_000_000, "selected": 0 }),
+                    ],
+                )
+            } else {
+                (
+                    "RD_FAKE_PACK",
+                    vec![
+                        json!({ "id": 1, "path": "/Show.S01E01.1080p.mkv", "bytes": 800_000_000, "selected": 0 }),
+                    ],
+                )
+            };
+            guard.torrents.insert(
+                id.to_owned(),
+                MockRdTorrent {
+                    id: id.to_owned(),
+                    filename: format!("{id}.release"),
+                    status: "waiting_files_selection".to_owned(),
+                    progress: 0.0,
+                    bytes: 1_000_000,
+                    files,
+                    selected_files: None,
+                    links: vec![],
                     error: None,
                     error_code: None,
                 },
@@ -952,4 +1007,119 @@ async fn real_debrid_redacts_secrets_and_enforces_https_by_default() {
     assert!(matches!(err, ExtensionError::Unauthorized { .. }));
     let err_str = format!("{err:?} {err}");
     assert!(!err_str.contains(secret));
+}
+
+#[tokio::test]
+async fn real_debrid_orchestrator_rejects_invalid_payloads_before_select_files_and_never_reroutes()
+{
+    let dir = TempDir::new().unwrap();
+    let (rd_url, rd_state) =
+        spawn_mock_rd("rd-token-invalid", "invalid_payloads", HashMap::new()).await;
+    let (qbit_url, qbit_state) = spawn_mock_qbit_fallback().await;
+
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("rd-token-invalid", dir.path())
+                .with_base_url(rd_url)
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .unwrap(),
+    );
+    let qbit = Arc::new(
+        QBittorrentClient::new(QBittorrentConfig::new(qbit_url, "admin", "pass")).unwrap(),
+    );
+    let store = Store::connect_memory().await.unwrap();
+    let orch = DownloadOrchestrator::new(store.clone(), dir.path())
+        .with_real_debrid(Arc::clone(&rd))
+        .with_qbittorrent(qbit)
+        .with_fallback_protocol(Some(DownloadProtocol::QBittorrent));
+
+    assert!(matches!(
+        rd.select_files("RD_MALWARE", &[]).await,
+        Err(DownloadFailureCause::InvalidPayload { .. })
+    ));
+
+    let cases = [
+        (
+            "dl_rd_malware",
+            "1111111111111111111111111111111111111111",
+            PayloadExpectation::AnyVideo,
+            "RD_MALWARE",
+        ),
+        (
+            "dl_rd_archive",
+            "2222222222222222222222222222222222222222",
+            PayloadExpectation::AnyVideo,
+            "RD_ARCHIVE",
+        ),
+        (
+            "dl_rd_sample",
+            "3333333333333333333333333333333333333333",
+            PayloadExpectation::AnyVideo,
+            "RD_SAMPLE",
+        ),
+        (
+            "dl_rd_fake_pack",
+            "4444444444444444444444444444444444444444",
+            PayloadExpectation::SeasonPack { min_episodes: 4 },
+            "RD_FAKE_PACK",
+        ),
+    ];
+
+    for (dl_id, hash, expectation, expected_rd_id) in cases {
+        let req = DownloadRequest {
+            release_guid: format!("guid-{dl_id}"),
+            title: dl_id.to_owned(),
+            magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash}")),
+            torrent_url: None,
+            info_hash: Some(hash.to_owned()),
+            save_dir: None,
+            sequential: false,
+        };
+        orch.start_download(
+            StartDownloadSpec::new(dl_id, DownloadProtocol::RealDebrid, req)
+                .with_payload_expectation(expectation),
+        )
+        .await
+        .unwrap();
+
+        let snap = orch.poll_download(dl_id).await.unwrap();
+        assert_eq!(snap.state, OrchestratorState::Failed, "case {dl_id}");
+        assert_eq!(snap.protocol, DownloadProtocol::RealDebrid, "case {dl_id}");
+        assert_eq!(snap.rerouted_from, None, "case {dl_id}");
+        assert!(
+            matches!(
+                snap.failure_cause,
+                Some(DownloadFailureCause::InvalidPayload { .. })
+            ),
+            "case {dl_id} got {:?}",
+            snap.failure_cause
+        );
+
+        let cp = store
+            .get_download_checkpoint(dl_id)
+            .await
+            .unwrap()
+            .expect("checkpoint saved");
+        assert_eq!(cp.orchestrator_state.as_deref(), Some("failed"));
+        assert!(
+            rd_state
+                .inner
+                .lock()
+                .await
+                .deleted_ids
+                .contains(&expected_rd_id.to_owned()),
+            "rejected RD torrent {expected_rd_id} must be deleted on RD"
+        );
+    }
+
+    assert_eq!(
+        rd_state.select_files_calls.load(Ordering::SeqCst),
+        0,
+        "selectFiles must never be called for rejected payloads"
+    );
+    assert!(
+        qbit_state.added_magnets.lock().await.is_empty(),
+        "InvalidPayload must never reroute from Real-Debrid to BitTorrent"
+    );
 }

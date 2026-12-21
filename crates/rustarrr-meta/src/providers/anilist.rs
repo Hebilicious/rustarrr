@@ -107,6 +107,10 @@ impl AniListProvider {
         Ok(Self { config, http })
     }
 
+    pub fn default_provider() -> Result<Self, ExtensionError> {
+        Self::new(AniListConfig::default())
+    }
+
     fn auth_headers(&self) -> Result<(HeaderMap, Vec<&str>), ExtensionError> {
         let mut headers = HeaderMap::new();
         let mut secrets = Vec::new();
@@ -394,6 +398,20 @@ impl MetadataSource for AniListProvider {
         let media = first_media.ok_or_else(|| ExtensionError::NotFound {
             message: "anime not found on anilist".to_owned(),
         })?;
+        if let Some(next) = &media.next_airing_episode
+            && !episodes
+                .iter()
+                .any(|e| e.season_number == 1 && e.episode_number == next.episode)
+        {
+            episodes.push(EpisodeMetadata {
+                season_number: 1,
+                episode_number: next.episode,
+                absolute_number: Some(next.episode),
+                name: None,
+                air_date: DateTime::from_timestamp(next.airing_at, 0).map(|dt| dt.date_naive()),
+                canon_status: CanonStatus::Unknown,
+            });
+        }
         episodes.sort_by_key(|e| (e.season_number, e.episode_number));
         episodes.dedup_by_key(|e| (e.season_number, e.episode_number));
 
