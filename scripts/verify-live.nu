@@ -118,20 +118,26 @@ def main [
 }
 
 def isolated-env [db_path: string, extra: record = {}] {
-    {
+    let cleared = (
+        $env
+        | columns
+        | where {|k| $k | str starts-with "RUSTARRR_" }
+        | reduce -f {} {|k, acc| $acc | upsert $k "" }
+    )
+    $cleared
+    | merge {
         RUSTARRR_DB_PATH: $db_path,
-        RUSTARRR_DB_URL: "",
-        RUSTARRR_URL: "",
-        RUSTARRR_TOKEN: "",
-        RUSTARRR_API_TOKEN: "",
-        RUSTARRR_LIBRARY_ROOT: "",
-        RUSTARRR_DOWNLOAD_ROOT: "",
-        RUSTARRR_JELLYFIN_URL: "",
-        RUSTARRR_JELLYFIN_API_KEY: "",
-        RUSTARRR_QBIT_URL: "",
-        RUSTARRR_REAL_DEBRID_TOKEN: "",
-        RUSTARRR_BITTORRENT_ENABLED: "",
-    } | merge $extra
+        RUSTARRR_SHADOW_MODE: "false",
+    }
+    | merge $extra
+}
+
+def run-json [bin: string, args: list<string>] {
+    let res = (^$bin ...$args | complete)
+    if $res.exit_code != 0 {
+        error make { msg: (sanitize-error $"command failed \(exit ($res.exit_code)\): ($res.stderr | str trim)") }
+    }
+    $res.stdout | from json
 }
 
 def sanitize-error [raw: string] {
@@ -160,10 +166,10 @@ def sanitize-error [raw: string] {
 def run-import-phase [rustarrr_bin: string, import_db: string, has_bazarr: bool] {
     rm -rf $import_db
     with-env (isolated-env $import_db { RUSTARRR_SHADOW_MODE: "true" }) {
-        let dry = (^$rustarrr_bin call migrate.import '{"dryRun":true}' | from json)
-        let durable = (^$rustarrr_bin call migrate.import '{"dryRun":false}' | from json)
-        let health = (^$rustarrr_bin health | from json)
-        let profiles = (^$rustarrr_bin profile list | from json | get items)
+        let dry = (run-json $rustarrr_bin ["call", "migrate.import", '{"dryRun":true}'])
+        let durable = (run-json $rustarrr_bin ["call", "migrate.import", '{"dryRun":false}'])
+        let health = (run-json $rustarrr_bin ["health"])
+        let profiles = (run-json $rustarrr_bin ["profile", "list"] | get items)
         let guard = (^$rustarrr_bin call library.remove '{"titleId":"nonexistent"}' | complete)
 
         let cutoffs_ok = (($profiles | length) > 0) and ($profiles | any {|p| $p.cutoff != "web_dl_1080p" })
@@ -205,8 +211,11 @@ def run-import-phase [rustarrr_bin: string, import_db: string, has_bazarr: bool]
 
 def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, import_db: string] {
     let oracle_dir = $"($sandbox)/oracle-fixtures"
-    let _ = (^$oracle_bin collect --out $oracle_dir)
-    let diff_json = (^$oracle_bin diff --fixtures $oracle_dir --json | from json)
+    let collected = (^$oracle_bin collect --out $oracle_dir | complete)
+    if $collected.exit_code != 0 {
+        error make { msg: (sanitize-error $"oracle collect failed: ($collected.stderr | str trim)") }
+    }
+    let diff_json = (run-json $oracle_bin ["diff", "--fixtures", $oracle_dir, "--json"])
 
     let r_hdr = { "X-Api-Key": $env.RADARR_API_KEY }
     let s_hdr = { "X-Api-Key": $env.SONARR_API_KEY }
@@ -217,9 +226,22 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
     mut radarr_batches = []
     for m in $movies {
         let rels = (http get -H $r_hdr $"($r_base)/api/v3/release?movieId=($m.id)")
+        let existing = if ($m.hasFile? | default false) and ($m.movieFile? != null) {
+            let mf = $m.movieFile
+            {
+                qualityName: ($mf.quality.quality.name? | default "Unknown"),
+                cfScore: ($mf.customFormatScore? | default 0),
+                proper: (($mf.quality.revision.version? | default 1) > 1),
+                repack: ($mf.quality.revision.isRepack? | default false),
+                real: ($mf.quality.revision.real? | default 0),
+            }
+        } else {
+            null
+        }
         $radarr_batches = ($radarr_batches | append {
             qualityProfileId: $m.qualityProfileId,
             originalLanguage: ($m.originalLanguage.name? | default "English"),
+            existing: $existing,
             releases: ($rels | each {|r| {
                 title: $r.title,
                 size: ($r.size? | default 0),
@@ -227,6 +249,7 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
                 customFormats: ($r.customFormats? | default [] | each {|c| $c.name? | default "" }),
                 customFormatScore: ($r.customFormatScore? | default 0),
                 rejections: ($r.rejections? | default []),
+                approved: ($r.approved? | default false),
             }})
         })
     }
@@ -238,11 +261,24 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
         if ($eps | length) == 0 { continue }
         let target_eps = ($eps | where hasFile == true)
         let ep = if ($target_eps | length) > 0 { $target_eps | shuffle | first } else { $eps | first }
+        let existing = if ($ep.hasFile? | default false) and (($ep.episodeFileId? | default 0) > 0) {
+            let ef = (http get -H $s_hdr $"($s_base)/api/v3/episodefile/($ep.episodeFileId)")
+            {
+                qualityName: ($ef.quality.quality.name? | default "Unknown"),
+                cfScore: ($ef.customFormatScore? | default 0),
+                proper: (($ef.quality.revision.version? | default 1) > 1),
+                repack: ($ef.quality.revision.isRepack? | default false),
+                real: ($ef.quality.revision.real? | default 0),
+            }
+        } else {
+            null
+        }
         let rels = (http get -H $s_hdr $"($s_base)/api/v3/release?episodeId=($ep.id)")
         $sonarr_batches = ($sonarr_batches | append {
             seriesType: ($s.seriesType? | default "standard"),
             qualityProfileId: $s.qualityProfileId,
             originalLanguage: ($s.originalLanguage.name? | default "Japanese"),
+            existing: $existing,
             releases: ($rels | each {|r| {
                 title: $r.title,
                 size: ($r.size? | default 0),
@@ -250,21 +286,30 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
                 customFormats: ($r.customFormats? | default [] | each {|c| $c.name? | default "" }),
                 customFormatScore: ($r.customFormatScore? | default 0),
                 rejections: ($r.rejections? | default []),
+                approved: ($r.approved? | default false),
             }})
         })
     }
 
     let rel_file = $"($sandbox)/live-releases.json"
     { radarr: $radarr_batches, sonarr: $sonarr_batches } | to json | save -f $rel_file
-    let parity = (^$helper_bin release-parity $rel_file $import_db | from json)
+    let parity = (run-json $helper_bin ["release-parity", $rel_file, $import_db])
 
     let ok = (
         $parity.syntheticAiredGuard.unairedRejected
         and $parity.syntheticAiredGuard.airedAllowed
         and ($parity.radarr.total > 0)
         and ($parity.sonarr.total > 0)
+        and ($parity.radarr.matchedTitleTotal > 0)
+        and ($parity.sonarr.matchedTitleTotal > 0)
+        and ($parity.radarr.approvalDomainTotal > 0)
+        and ($parity.sonarr.approvalDomainTotal > 0)
         and ($parity.radarr.cfPct >= 95.0)
         and ($parity.sonarr.cfPct >= 90.0)
+        and ($parity.radarr.policyRejectionPct >= 90.0)
+        and ($parity.sonarr.policyRejectionPct >= 85.0)
+        and ($parity.radarr.approvalParityPct >= 90.0)
+        and ($parity.sonarr.approvalParityPct >= 85.0)
     )
     {
         phase: "parity",
@@ -273,22 +318,28 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
             oracleTotalCases: $diff_json.total_cases,
             oracleExactMatchPct: $diff_json.parity_pct,
             radarrReleases: $parity.radarr.total,
+            radarrMatchedTitleReleases: $parity.radarr.matchedTitleTotal,
             radarrCfPct: $parity.radarr.cfPct,
             radarrScorePct: $parity.radarr.scorePct,
             radarrPolicyRejectionPct: $parity.radarr.policyRejectionPct,
+            radarrApprovalDomainReleases: $parity.radarr.approvalDomainTotal,
+            radarrApprovalParityPct: $parity.radarr.approvalParityPct,
             sonarrReleases: $parity.sonarr.total,
+            sonarrMatchedTitleReleases: $parity.sonarr.matchedTitleTotal,
             sonarrCfPct: $parity.sonarr.cfPct,
             sonarrScorePct: $parity.sonarr.scorePct,
             sonarrPolicyRejectionPct: $parity.sonarr.policyRejectionPct,
+            sonarrApprovalDomainReleases: $parity.sonarr.approvalDomainTotal,
+            sonarrApprovalParityPct: $parity.sonarr.approvalParityPct,
             syntheticAiredGuard: $parity.syntheticAiredGuard,
         }
     }
 }
 
 def run-shadow-phase [rustarrr_bin: string, helper_bin: string, import_db: string] {
-    let live = (^$helper_bin shadow-live $import_db | from json)
+    let live = (run-json $helper_bin ["shadow-live", $import_db])
     let diff = (with-env (isolated-env $import_db { RUSTARRR_SHADOW_MODE: "true" }) {
-        ^$rustarrr_bin call shadow.diff ({ runId: $live.runId } | to json -r) | from json
+        run-json $rustarrr_bin ["call", "shadow.diff", ({ runId: $live.runId } | to json -r)]
     })
     let ok = (
         ($live.grabsIssued == 0)
@@ -352,16 +403,16 @@ def run-indexers-phase [rustarrr_bin: string, sandbox: string] {
 def run-meta-phase [rustarrr_bin: string, sandbox: string] {
     let db = $"($sandbox)/meta-db"
     with-env (isolated-env $db { RUSTARRR_META_PROXY: "true" }) {
-        let movie = (^$rustarrr_bin call title.find '{"query":"The Matrix","kind":"movie","limit":5}' | from json | get items.0)
-        let series = (^$rustarrr_bin call title.find '{"query":"Severance","kind":"series","limit":5}' | from json | get items.0)
-        let anime = (^$rustarrr_bin call title.find '{"query":"Black Clover","kind":"anime","limit":5}' | from json | get items.0)
+        let movie = (run-json $rustarrr_bin ["call", "title.find", '{"query":"The Matrix","kind":"movie","limit":5}'] | get items.0)
+        let series = (run-json $rustarrr_bin ["call", "title.find", '{"query":"Severance","kind":"series","limit":5}'] | get items.0)
+        let anime = (run-json $rustarrr_bin ["call", "title.find", '{"query":"Black Clover","kind":"anime","limit":5}'] | get items.0)
 
-        let _ = (^$rustarrr_bin call library.add ({ titleId: $movie.titleId, kind: "movie", name: $movie.name } | to json -r) | from json)
-        let _ = (^$rustarrr_bin call library.add ({ titleId: $series.titleId, kind: "series", name: $series.name } | to json -r) | from json)
-        let _ = (^$rustarrr_bin call library.add ({ titleId: $anime.titleId, kind: "anime", name: $anime.name } | to json -r) | from json)
+        let _ = (run-json $rustarrr_bin ["call", "library.add", ({ titleId: $movie.titleId, kind: "movie", name: $movie.name } | to json -r)])
+        let _ = (run-json $rustarrr_bin ["call", "library.add", ({ titleId: $series.titleId, kind: "series", name: $series.name } | to json -r)])
+        let _ = (run-json $rustarrr_bin ["call", "library.add", ({ titleId: $anime.titleId, kind: "anime", name: $anime.name } | to json -r)])
 
-        let got_series = (^$rustarrr_bin call title.get ({ titleId: $series.titleId } | to json -r) | from json)
-        let got_anime = (^$rustarrr_bin call title.get ({ titleId: $anime.titleId } | to json -r) | from json)
+        let got_series = (run-json $rustarrr_bin ["call", "title.get", ({ titleId: $series.titleId } | to json -r)])
+        let got_anime = (run-json $rustarrr_bin ["call", "title.get", ({ titleId: $anime.titleId } | to json -r)])
 
         let ok = (
             ($movie.titleId | str starts-with "tmdb:")
@@ -418,7 +469,9 @@ def run-sandbox-phase [helper_bin: string, sandbox: string, live_torrent: bool, 
         "-"
     }
 
-    let report = (^$helper_bin e2e-sandbox $e2e_dir $mkv $mp4 $torrent_arg | from json)
+    let report = (with-env (isolated-env "" {}) {
+        run-json $helper_bin ["e2e-sandbox", $e2e_dir, $mkv, $mp4, $torrent_arg]
+    })
     let bt_ok = if $torrent_arg != "-" {
         $report.liveBitTorrent.transferredRealBytes
     } else {

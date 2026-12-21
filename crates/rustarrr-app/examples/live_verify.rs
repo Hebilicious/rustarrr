@@ -35,7 +35,7 @@ use rustarrr_import::{ImportRoots, JellyfinClient, JellyfinConfig, probe_file};
 use rustarrr_indexers::{BackoffPolicy, IndexerManager, TorznabConfig, TorznabIndexer};
 use rustarrr_meta::evaluate_aired_guard;
 use rustarrr_parse::parse_release;
-use rustarrr_policy::{AppDialect, ReleaseEvaluationInput};
+use rustarrr_policy::{AppDialect, ExistingRelease, ReleaseEvaluationInput};
 use rustarrr_store::{MediaTarget, ProfileRecord, Store};
 use rustarrr_subtitles::{
     GuardConfig, decode_and_repair_subtitle, embedded::is_text_subtitle_codec,
@@ -56,9 +56,25 @@ struct LiveReleasesFile {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ExistingFileInfo {
+    quality_name: String,
+    #[serde(default)]
+    cf_score: i32,
+    #[serde(default)]
+    proper: bool,
+    #[serde(default)]
+    repack: bool,
+    #[serde(default)]
+    real: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RadarrReleaseBatch {
     quality_profile_id: i64,
     original_language: String,
+    #[serde(default)]
+    existing: Option<ExistingFileInfo>,
     releases: Vec<LiveReleaseItem>,
 }
 
@@ -68,6 +84,8 @@ struct SonarrReleaseBatch {
     series_type: String,
     quality_profile_id: i64,
     original_language: String,
+    #[serde(default)]
+    existing: Option<ExistingFileInfo>,
     releases: Vec<LiveReleaseItem>,
 }
 
@@ -80,6 +98,8 @@ struct LiveReleaseItem {
     custom_formats: Vec<String>,
     custom_format_score: i32,
     rejections: Vec<String>,
+    #[serde(default)]
+    approved: bool,
 }
 
 fn synthetic_single_file_torrent_bytes() -> Vec<u8> {
@@ -100,6 +120,15 @@ fn is_cf_score_rejection(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     (lower.contains("custom format score") || lower.contains("custom formats"))
         && lower.contains("below")
+}
+
+fn is_cutoff_or_upgrade_rejection(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("existing file meets cutoff")
+        || lower.contains("existing file on disk")
+        || lower.contains("not an upgrade")
+        || lower.contains("not a custom format upgrade")
+        || lower.contains("upgrades are not allowed")
 }
 
 fn is_unmatched_title_rejection(text: &str) -> bool {
@@ -128,10 +157,12 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
 
     let mut radarr_total = 0u64;
     let mut radarr_matched_title_total = 0u64;
+    let mut radarr_approval_domain_total = 0u64;
     let mut radarr_quality_ok = 0u64;
     let mut radarr_cf_ok = 0u64;
     let mut radarr_score_ok = 0u64;
     let mut radarr_policy_rej_ok = 0u64;
+    let mut radarr_approval_ok = 0u64;
     let mut radarr_mismatch_buckets: BTreeMap<String, u64> = BTreeMap::new();
 
     for batch in &data.radarr {
@@ -148,6 +179,13 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
             input.size_bytes = Some(rel.size);
             input.original_language = Some(batch.original_language.clone());
             input.assume_original_language_if_unknown = true;
+            input.existing = batch.existing.as_ref().map(|ex| ExistingRelease {
+                quality_name: ex.quality_name.clone(),
+                cf_score: ex.cf_score,
+                proper: ex.proper,
+                repack: ex.repack,
+                real: ex.real,
+            });
 
             let dec = radarr_engine
                 .evaluate(&profile, &input)
@@ -210,15 +248,38 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
                         .or_insert(0) += 1;
                 }
             }
+
+            let policy_domain = rel.approved
+                || (!rel.rejections.is_empty()
+                    && rel.rejections.iter().all(|r| {
+                        is_quality_rejection(r)
+                            || is_cf_score_rejection(r)
+                            || is_cutoff_or_upgrade_rejection(r)
+                    }));
+            if policy_domain {
+                radarr_approval_domain_total += 1;
+                if dec.accepted == rel.approved {
+                    radarr_approval_ok += 1;
+                } else {
+                    *radarr_mismatch_buckets
+                        .entry(format!(
+                            "radarr:approved:{}->{}",
+                            rel.approved, dec.accepted
+                        ))
+                        .or_insert(0) += 1;
+                }
+            }
         }
     }
 
     let mut sonarr_total = 0u64;
     let mut sonarr_matched_title_total = 0u64;
+    let mut sonarr_approval_domain_total = 0u64;
     let mut sonarr_quality_ok = 0u64;
     let mut sonarr_cf_ok = 0u64;
     let mut sonarr_score_ok = 0u64;
     let mut sonarr_policy_rej_ok = 0u64;
+    let mut sonarr_approval_ok = 0u64;
     let mut sonarr_mismatch_buckets: BTreeMap<String, u64> = BTreeMap::new();
 
     for batch in &data.sonarr {
@@ -240,6 +301,13 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
             input.size_bytes = Some(rel.size);
             input.original_language = Some(batch.original_language.clone());
             input.assume_original_language_if_unknown = true;
+            input.existing = batch.existing.as_ref().map(|ex| ExistingRelease {
+                quality_name: ex.quality_name.clone(),
+                cf_score: ex.cf_score,
+                proper: ex.proper,
+                repack: ex.repack,
+                real: ex.real,
+            });
 
             let dec = sonarr_engine
                 .evaluate(&profile, &input)
@@ -302,6 +370,27 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
                         .or_insert(0) += 1;
                 }
             }
+
+            let policy_domain = rel.approved
+                || (!rel.rejections.is_empty()
+                    && rel.rejections.iter().all(|r| {
+                        is_quality_rejection(r)
+                            || is_cf_score_rejection(r)
+                            || is_cutoff_or_upgrade_rejection(r)
+                    }));
+            if policy_domain {
+                sonarr_approval_domain_total += 1;
+                if dec.accepted == rel.approved {
+                    sonarr_approval_ok += 1;
+                } else {
+                    *sonarr_mismatch_buckets
+                        .entry(format!(
+                            "sonarr:approved:{}->{}",
+                            rel.approved, dec.accepted
+                        ))
+                        .or_insert(0) += 1;
+                }
+            }
         }
     }
 
@@ -346,6 +435,7 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
         "radarr": {
             "total": radarr_total,
             "matchedTitleTotal": radarr_matched_title_total,
+            "approvalDomainTotal": radarr_approval_domain_total,
             "qualityMatch": radarr_quality_ok,
             "qualityPct": pct(radarr_quality_ok, radarr_total),
             "cfMatch": radarr_cf_ok,
@@ -354,11 +444,14 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
             "scorePct": pct(radarr_score_ok, radarr_total),
             "policyRejectionMatch": radarr_policy_rej_ok,
             "policyRejectionPct": pct(radarr_policy_rej_ok, radarr_matched_title_total),
+            "approvalMatch": radarr_approval_ok,
+            "approvalParityPct": pct(radarr_approval_ok, radarr_approval_domain_total),
             "mismatchBuckets": radarr_mismatch_buckets,
         },
         "sonarr": {
             "total": sonarr_total,
             "matchedTitleTotal": sonarr_matched_title_total,
+            "approvalDomainTotal": sonarr_approval_domain_total,
             "qualityMatch": sonarr_quality_ok,
             "qualityPct": pct(sonarr_quality_ok, sonarr_total),
             "cfMatch": sonarr_cf_ok,
@@ -367,6 +460,8 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
             "scorePct": pct(sonarr_score_ok, sonarr_total),
             "policyRejectionMatch": sonarr_policy_rej_ok,
             "policyRejectionPct": pct(sonarr_policy_rej_ok, sonarr_matched_title_total),
+            "approvalMatch": sonarr_approval_ok,
+            "approvalParityPct": pct(sonarr_approval_ok, sonarr_approval_domain_total),
             "mismatchBuckets": sonarr_mismatch_buckets,
         },
         "syntheticAiredGuard": {
@@ -1028,16 +1123,23 @@ async fn verify_daemon_surfaces_ready(
         .ok()
         .and_then(|p| p.parent()?.parent().map(|d| d.join("rustarrr")))
         .unwrap_or_else(|| PathBuf::from("./target/debug/rustarrr"));
-    let cli_out = tokio::process::Command::new(&rustarrr_bin)
+    let mut cli_cmd = tokio::process::Command::new(&rustarrr_bin);
+    cli_cmd
+        .env_clear()
         .args([
             "call",
             "library.status",
             &json!({ "titleId": title_id }).to_string(),
         ])
         .env("RUSTARRR_URL", &api_url)
-        .env("RUSTARRR_TOKEN", token)
-        .env("RUSTARRR_DB_URL", "")
-        .env("RUSTARRR_DB_PATH", "")
+        .env("RUSTARRR_TOKEN", token);
+    if let Ok(path) = std::env::var("PATH") {
+        cli_cmd.env("PATH", path);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        cli_cmd.env("HOME", home);
+    }
+    let cli_out = cli_cmd
         .output()
         .await
         .map_err(|e| format!("cli status: {e}"))?;
