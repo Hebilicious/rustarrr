@@ -1349,7 +1349,7 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
                 "sequential": false
             },
             "torrent_bytes_b64": null,
-            "seeding_policy": { "min_ratio_bps": 0, "min_seed_time_secs": 0 },
+            "seeding_policy": { "_tag": "move_and_remove_at_zero" },
             "payload_expectation": { "_tag": "single_media" },
             "magnet_conversion_polls": 0
         })),
