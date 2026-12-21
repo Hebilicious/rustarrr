@@ -114,7 +114,6 @@ pub enum ScoringMode {
     #[default]
     QualityFirst,
     NativeAttributeWeighted,
-    ScoreFirst,
 }
 
 impl ScoringMode {
@@ -122,7 +121,6 @@ impl ScoringMode {
         match self {
             Self::QualityFirst => "quality_first",
             Self::NativeAttributeWeighted => "native_attribute_weighted",
-            Self::ScoreFirst => "score_first",
         }
     }
 }
@@ -141,9 +139,7 @@ impl ProperUpgradePolicy {
     pub fn default_for_mode(mode: ScoringMode) -> Self {
         match mode {
             ScoringMode::QualityFirst => Self::LegacyAnyGroup,
-            ScoringMode::NativeAttributeWeighted | ScoringMode::ScoreFirst => {
-                Self::SameGroupOrHigherScore
-            }
+            ScoringMode::NativeAttributeWeighted => Self::SameGroupOrHigherScore,
         }
     }
 
@@ -203,52 +199,6 @@ pub struct NativeQualityProfile {
     pub quality_weights: BTreeMap<String, i32>,
 }
 
-impl NativeQualityProfile {
-    pub fn from_legacy(profile: QualityProfile) -> Self {
-        Self {
-            profile,
-            scoring_mode: ScoringMode::QualityFirst,
-            proper_upgrade_policy: None,
-            multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
-            quality_weights: BTreeMap::new(),
-        }
-    }
-
-    pub fn native(
-        name: impl Into<String>,
-        items: Vec<QualityProfileItem>,
-        quality_weights: BTreeMap<String, i32>,
-    ) -> Self {
-        Self {
-            profile: QualityProfile {
-                name: name.into(),
-                upgrade_allowed: true,
-                cutoff_name: None,
-                min_format_score: 0,
-                cutoff_format_score: 10_000,
-                min_upgrade_format_score: 1,
-                items,
-                format_scores: BTreeMap::new(),
-            },
-            scoring_mode: ScoringMode::NativeAttributeWeighted,
-            proper_upgrade_policy: Some(ProperUpgradePolicy::SameGroupOrHigherScore),
-            multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
-            quality_weights,
-        }
-    }
-
-    pub fn effective_proper_upgrade_policy(&self) -> ProperUpgradePolicy {
-        self.proper_upgrade_policy
-            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(self.scoring_mode))
-    }
-}
-
-impl From<QualityProfile> for NativeQualityProfile {
-    fn from(profile: QualityProfile) -> Self {
-        Self::from_legacy(profile)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExistingRelease {
     pub quality_name: String,
@@ -280,14 +230,6 @@ pub struct ReleaseEvaluationInput {
     pub existing_release_group: Option<String>,
     #[serde(default)]
     pub wanted_seasons: Vec<u32>,
-    #[serde(default)]
-    pub scoring_mode: Option<ScoringMode>,
-    #[serde(default)]
-    pub proper_upgrade_policy: Option<ProperUpgradePolicy>,
-    #[serde(default)]
-    pub multi_season_policy: Option<MultiSeasonPolicy>,
-    #[serde(default)]
-    pub quality_weights: BTreeMap<String, i32>,
 }
 
 impl ReleaseEvaluationInput {
@@ -305,10 +247,6 @@ impl ReleaseEvaluationInput {
             existing: None,
             existing_release_group: None,
             wanted_seasons: Vec::new(),
-            scoring_mode: None,
-            proper_upgrade_policy: None,
-            multi_season_policy: None,
-            quality_weights: BTreeMap::new(),
         }
     }
 

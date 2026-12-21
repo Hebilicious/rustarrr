@@ -11,9 +11,8 @@ pub use compiler::{
 pub use error::{PolicyError, PolicyResult};
 pub use lifecycle::{PLAYS_CACHE_POLICY_REGO, PlaysCachePolicy};
 pub use packs::{
-    KNOWN_WEB_ANIME_SOURCE_REGO, NATIVE_SEADEX_ANIME_REGO, NATIVE_TRASH_REGO,
-    builtin_seadex_anime_pack, builtin_trash_pack, default_anime_profile, japanese_sub_only_cf,
-    known_web_anime_source_pack, native_anime_profile, native_media_profile,
+    NATIVE_SEADEX_ANIME_REGO, NATIVE_TRASH_REGO, builtin_seadex_anime_pack, builtin_trash_pack,
+    default_anime_profile, japanese_sub_only_cf, native_anime_profile, native_media_profile,
     native_seadex_anime_pack, native_trash_pack, not_original_language_cf,
 };
 pub use rustarrr_domain::{ParsedRelease, PolicyDecision, RuleScore};

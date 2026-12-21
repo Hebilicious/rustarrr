@@ -477,19 +477,25 @@ proptest! {
         let pack_seasons: Vec<u32> = (0..6u32).filter(|i| (pack_mask & (1 << i)) != 0).map(|i| i + 1).collect();
         let wanted_seasons: Vec<u32> = (0..6u32).filter(|i| (wanted_mask & (1 << i)) != 0).map(|i| i + 1).collect();
 
-        let mut profile = NativeQualityProfile::native(
-            "PropNative",
-            vec![
-                QualityProfileItem::leaf("WEBDL-1080p", true),
-                QualityProfileItem::leaf("Bluray-1080p", true),
-            ],
-            BTreeMap::from([("WEBDL-1080p".to_owned(), cand_weight)]),
-        );
-        profile.scoring_mode = ScoringMode::NativeAttributeWeighted;
-        profile.proper_upgrade_policy = Some(ProperUpgradePolicy::SameGroupOrHigherScore);
-        profile.multi_season_policy = multi_season_policy;
-        profile.profile.cutoff_format_score = cutoff_score;
-        profile.profile.min_upgrade_format_score = min_upgrade;
+        let profile = NativeQualityProfile {
+            profile: QualityProfile {
+                name: "PropNative".to_owned(),
+                upgrade_allowed: true,
+                cutoff_name: None,
+                min_format_score: 0,
+                cutoff_format_score: cutoff_score,
+                min_upgrade_format_score: min_upgrade,
+                items: vec![
+                    QualityProfileItem::leaf("WEBDL-1080p", true),
+                    QualityProfileItem::leaf("Bluray-1080p", true),
+                ],
+                format_scores: BTreeMap::new(),
+            },
+            scoring_mode: ScoringMode::NativeAttributeWeighted,
+            proper_upgrade_policy: Some(ProperUpgradePolicy::SameGroupOrHigherScore),
+            multi_season_policy,
+            quality_weights: BTreeMap::from([("WEBDL-1080p".to_owned(), cand_weight)]),
+        };
 
         let engine = ScoringEngine::from_rego_modules(vec![]).expect("compile engine");
         let release = ParsedRelease {

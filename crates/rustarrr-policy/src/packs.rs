@@ -121,17 +121,6 @@ rule_scores contains {"rule_name": "Bilibili", "score": 100} if {
 }
 "#;
 
-pub const KNOWN_WEB_ANIME_SOURCE_REGO: &str = r#"package rustarrr.rules
-
-import rego.v1
-import data.rustarrr.cf_helpers as h
-
-source_overrides contains "web_dl" if {
-    input.release.source == "unknown"
-    h.is_known_web_anime_group
-}
-"#;
-
 pub fn native_trash_pack() -> CompiledRulePack {
     CompiledRulePack {
         id: "native_trash".to_owned(),
@@ -148,16 +137,6 @@ pub fn native_seadex_anime_pack() -> CompiledRulePack {
         name: "Native SeaDex Anime".to_owned(),
         version: "1.0.0".to_owned(),
         rego_source: NATIVE_SEADEX_ANIME_REGO.to_owned(),
-        default_scores: BTreeMap::new(),
-    }
-}
-
-pub fn known_web_anime_source_pack() -> CompiledRulePack {
-    CompiledRulePack {
-        id: "known_web_anime_source".to_owned(),
-        name: "Known WEB Anime Source Resolver".to_owned(),
-        version: "1.0.0".to_owned(),
-        rego_source: KNOWN_WEB_ANIME_SOURCE_REGO.to_owned(),
         default_scores: BTreeMap::new(),
     }
 }

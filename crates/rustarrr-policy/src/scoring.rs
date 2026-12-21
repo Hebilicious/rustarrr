@@ -17,15 +17,6 @@ pub const SCORING_POLICY_REGO: &str = r#"package rustarrr.scoring
 
 import rego.v1
 
-_normalize_quality_name("bluray-1080p remux") := "remux-1080p"
-
-_normalize_quality_name("bluray-2160p remux") := "remux-2160p"
-
-_normalize_quality_name(name) := name if {
-    name != "bluray-1080p remux"
-    name != "bluray-2160p remux"
-}
-
 effective_source := data.rustarrr.rules.effective_source
 
 _resolution_label(480) := "480p"
@@ -72,36 +63,30 @@ _derived_quality_name("telecine", _) := "telecine"
 
 _derived_quality_name("workprint", _) := "workprint"
 
-_derived_quality_name("unknown", 0) := "unknown"
-
-_derived_quality_name("unknown", px) := sprintf("unknown-%s", [_resolution_label(px)]) if {
-    px != 0
-}
-
-effective_quality_name := _normalize_quality_name(_derived_quality_name(effective_source, input.release.resolution_px)) if {
+effective_quality_name := _derived_quality_name(effective_source, input.release.resolution_px) if {
     not input.release.quality_name_explicit
     input.release.source == "unknown"
     effective_source != "unknown"
-} else := _normalize_quality_name(input.release.quality_name)
+} else := input.release.quality_name
 
 _item_matches_quality(item, q_name) if {
     count(item.members) == 0
-    _normalize_quality_name(item.name) == q_name
+    item.name == q_name
 }
 
 _item_matches_quality(item, q_name) if {
     count(item.members) > 0
     some member in item.members
-    _normalize_quality_name(member) == q_name
+    member == q_name
 }
 
 _item_matches_cutoff(item, c_name) if {
-    _normalize_quality_name(item.name) == c_name
+    item.name == c_name
 }
 
 _item_matches_cutoff(item, c_name) if {
     some member in item.members
-    _normalize_quality_name(member) == c_name
+    member == c_name
 }
 
 _candidate_ranks := [idx |
@@ -123,9 +108,8 @@ quality_allowed if {
 _cutoff_ranks := [idx |
     is_string(input.profile.cutoff_name)
     input.profile.cutoff_name != ""
-    target := _normalize_quality_name(input.profile.cutoff_name)
     some idx, item in input.profile.quality_items
-    _item_matches_cutoff(item, target)
+    _item_matches_cutoff(item, input.profile.cutoff_name)
 ]
 
 cutoff_rank := max(_cutoff_ranks) if {
@@ -134,9 +118,8 @@ cutoff_rank := max(_cutoff_ranks) if {
 
 _existing_ranks := [idx |
     input.existing != null
-    ex_name := _normalize_quality_name(input.existing.quality_name)
     some idx, item in input.profile.quality_items
-    _item_matches_quality(item, ex_name)
+    _item_matches_quality(item, input.existing.quality_name)
 ]
 
 existing_quality_rank := max(_existing_ranks) if {
@@ -172,7 +155,7 @@ _same_release_group if {
     lower(input.existing.release_group) == lower(input.release.release_group)
 }
 
-_policy_revision_upgrade if {
+_is_revision_upgrade if {
     input.existing != null
     input.release.revision_rank > input.existing.revision_rank
     input.profile.proper_upgrade_policy == "legacy_any_group"
@@ -180,7 +163,7 @@ _policy_revision_upgrade if {
     total_score >= input.existing.cf_score
 }
 
-_policy_revision_upgrade if {
+_is_revision_upgrade if {
     input.existing != null
     input.release.revision_rank > input.existing.revision_rank
     input.profile.proper_upgrade_policy == "same_group_or_higher_score"
@@ -189,34 +172,22 @@ _policy_revision_upgrade if {
     total_score >= input.existing.cf_score
 }
 
-_policy_revision_upgrade if {
+_is_revision_upgrade if {
     input.existing != null
     input.release.revision_rank > input.existing.revision_rank
     input.profile.proper_upgrade_policy == "same_group_or_higher_score"
     total_score > input.existing.cf_score
 }
 
-_policy_revision_upgrade if {
+_is_revision_upgrade if {
     input.existing != null
     input.release.revision_rank > input.existing.revision_rank
     input.profile.proper_upgrade_policy == "higher_score_only"
     total_score > input.existing.cf_score
 }
 
-_is_revision_upgrade if {
-    not data.rustarrr.rules.deny_proper_upgrade
-    _policy_revision_upgrade
-}
-
-_is_revision_upgrade if {
-    not data.rustarrr.rules.deny_proper_upgrade
-    input.existing != null
-    input.release.revision_rank > input.existing.revision_rank
-    data.rustarrr.rules.allow_proper_upgrade
-}
-
 _is_score_driven if {
-    input.profile.scoring_mode in {"native_attribute_weighted", "score_first"}
+    input.profile.scoring_mode == "native_attribute_weighted"
 }
 
 _native_cutoff_met if {
@@ -392,14 +363,6 @@ source_in(targets) if {
     some target in targets
     effective_source == target
 }
-
-allow_proper_upgrade if {
-    false
-}
-
-deny_proper_upgrade if {
-    false
-}
 "#;
 
 const SCORING_ENTRYPOINT: &str = "data.rustarrr.scoring.decision";
@@ -483,21 +446,14 @@ impl ScoringEngine {
         profile: &QualityProfile,
         input: &ReleaseEvaluationInput,
     ) -> PolicyResult<PolicyDecision> {
-        let scoring_mode = input.scoring_mode.unwrap_or(ScoringMode::QualityFirst);
-        let proper_upgrade_policy = input
-            .proper_upgrade_policy
-            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(scoring_mode));
-        let multi_season_policy = input
-            .multi_season_policy
-            .unwrap_or(MultiSeasonPolicy::AllContainedWanted);
-        let use_canonical = scoring_mode != ScoringMode::QualityFirst;
+        let empty_weights = BTreeMap::new();
         let wire = build_wire_input(
             profile,
-            scoring_mode,
-            proper_upgrade_policy,
-            multi_season_policy,
-            &input.quality_weights,
-            use_canonical,
+            ScoringMode::QualityFirst,
+            ProperUpgradePolicy::LegacyAnyGroup,
+            MultiSeasonPolicy::AllContainedWanted,
+            &empty_weights,
+            false,
             input,
         );
         self.eval_wire(&wire)
@@ -508,25 +464,15 @@ impl ScoringEngine {
         profile: &NativeQualityProfile,
         input: &ReleaseEvaluationInput,
     ) -> PolicyResult<PolicyDecision> {
-        let scoring_mode = input.scoring_mode.unwrap_or(profile.scoring_mode);
-        let proper_upgrade_policy = input
+        let proper_upgrade_policy = profile
             .proper_upgrade_policy
-            .or(profile.proper_upgrade_policy)
-            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(scoring_mode));
-        let multi_season_policy = input
-            .multi_season_policy
-            .unwrap_or(profile.multi_season_policy);
-        let weights = if input.quality_weights.is_empty() {
-            &profile.quality_weights
-        } else {
-            &input.quality_weights
-        };
+            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(profile.scoring_mode));
         let wire = build_wire_input(
             &profile.profile,
-            scoring_mode,
+            profile.scoring_mode,
             proper_upgrade_policy,
-            multi_season_policy,
-            weights,
+            profile.multi_season_policy,
+            &profile.quality_weights,
             true,
             input,
         );
@@ -619,7 +565,7 @@ struct WireExisting {
     release_group: Option<String>,
 }
 
-fn normalize_quality_weight_key(raw: &str) -> String {
+fn normalize_quality_name(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
         "bluray-1080p remux" => "remux-1080p".to_owned(),
@@ -639,9 +585,9 @@ fn build_wire_input(
 ) -> WireEvalInput {
     let modifier = input.effective_modifier();
     let quality_name = if use_canonical_quality_name {
-        input.effective_native_quality_name().to_ascii_lowercase()
+        normalize_quality_name(&input.effective_native_quality_name())
     } else {
-        input.effective_quality_name().to_ascii_lowercase()
+        normalize_quality_name(&input.effective_quality_name())
     };
     let q = &input.release.quality;
     let revision_rank = compute_revision_rank(q.proper, q.repack, q.real);
@@ -670,23 +616,23 @@ fn build_wire_input(
         .items
         .iter()
         .map(|item| WireQualityItem {
-            name: item.name.to_ascii_lowercase(),
+            name: normalize_quality_name(&item.name),
             allowed: item.allowed,
             members: item
                 .items
                 .iter()
-                .map(|m| m.name.to_ascii_lowercase())
+                .map(|m| normalize_quality_name(&m.name))
                 .collect(),
         })
         .collect();
 
     let normalized_weights = quality_weights
         .iter()
-        .map(|(k, &v)| (normalize_quality_weight_key(k), v))
+        .map(|(k, &v)| (normalize_quality_name(k), v))
         .collect();
 
     let existing = input.existing.as_ref().map(|ex| WireExisting {
-        quality_name: ex.quality_name.to_ascii_lowercase(),
+        quality_name: normalize_quality_name(&ex.quality_name),
         cf_score: ex.cf_score,
         revision_rank: compute_revision_rank(ex.proper, ex.repack, ex.real),
         release_group: input
@@ -755,7 +701,7 @@ fn build_wire_input(
             proper_upgrade_policy: proper_upgrade_policy.as_str(),
             multi_season_policy: multi_season_policy.as_str(),
             upgrade_allowed: profile.upgrade_allowed,
-            cutoff_name: profile.cutoff_name.as_deref().map(str::to_ascii_lowercase),
+            cutoff_name: profile.cutoff_name.as_deref().map(normalize_quality_name),
             min_format_score: profile.min_format_score,
             cutoff_format_score: profile.cutoff_format_score,
             min_upgrade_format_score: profile.min_upgrade_format_score,

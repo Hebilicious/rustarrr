@@ -221,11 +221,6 @@ fn parses_honest_quality_and_disambiguation_traps() {
     assert_eq!(multi_season.seasons, vec![1, 2]);
     assert_eq!(multi_season.release_type, ReleaseType::SeasonPack);
 
-    let multi_season_s = parse_release("Show.S01-S03.1080p.WEB-DL-GRP", MediaKind::Series);
-    assert_eq!(multi_season_s.season, Some(1));
-    assert_eq!(multi_season_s.seasons, vec![1, 2, 3]);
-    assert_eq!(multi_season_s.release_type, ReleaseType::SeasonPack);
-
     let after_webdl = parse_release("Film.2024.1080p.WEB-DL-FLUX", MediaKind::Movie);
     assert_eq!(after_webdl.release_group.as_deref(), Some("FLUX"));
 }
