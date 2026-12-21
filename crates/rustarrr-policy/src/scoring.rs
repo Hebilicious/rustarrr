@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use regorus::{CompiledPolicy, PolicyModule, Value as RegoValue};
-use rustarrr_domain::{PolicyDecision, ReleaseType};
-use serde::Serialize;
+use rustarrr_domain::{PolicyDecision, ReleaseType, RuleScore};
+use serde::{Deserialize, Serialize};
 
 use crate::compiler::{
     CF_HELPERS_REGO, compile_custom_formats_scoped, compile_rule_pack, normalize_flag_name,
@@ -324,6 +324,7 @@ decision := result if {
         "total_score": score,
         "matched_rules": rules,
         "rejections": rejs,
+        "effective_quality_name": effective_quality_name,
     }
 }
 "#;
@@ -454,6 +455,15 @@ impl ScoringEngine {
         profile: &QualityProfile,
         input: &ReleaseEvaluationInput,
     ) -> PolicyResult<PolicyDecision> {
+        self.evaluate_with_quality(profile, input)
+            .map(|(decision, _)| decision)
+    }
+
+    pub fn evaluate_with_quality(
+        &self,
+        profile: &QualityProfile,
+        input: &ReleaseEvaluationInput,
+    ) -> PolicyResult<(PolicyDecision, String)> {
         let empty_weights = BTreeMap::new();
         let wire = build_wire_input(
             profile,
@@ -464,7 +474,7 @@ impl ScoringEngine {
             false,
             input,
         );
-        self.eval_wire(&wire)
+        self.eval_wire_with_quality(&wire)
     }
 
     pub fn evaluate_native(
@@ -472,6 +482,15 @@ impl ScoringEngine {
         profile: &NativeQualityProfile,
         input: &ReleaseEvaluationInput,
     ) -> PolicyResult<PolicyDecision> {
+        self.evaluate_native_with_quality(profile, input)
+            .map(|(decision, _)| decision)
+    }
+
+    pub fn evaluate_native_with_quality(
+        &self,
+        profile: &NativeQualityProfile,
+        input: &ReleaseEvaluationInput,
+    ) -> PolicyResult<(PolicyDecision, String)> {
         let proper_upgrade_policy = profile
             .proper_upgrade_policy
             .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(profile.scoring_mode));
@@ -484,10 +503,13 @@ impl ScoringEngine {
             true,
             input,
         );
-        self.eval_wire(&wire)
+        self.eval_wire_with_quality(&wire)
     }
 
-    fn eval_wire(&self, wire: &WireEvalInput) -> PolicyResult<PolicyDecision> {
+    fn eval_wire_with_quality(
+        &self,
+        wire: &WireEvalInput,
+    ) -> PolicyResult<(PolicyDecision, String)> {
         let input_json = serde_json::to_string(wire)?;
         let rego_input = RegoValue::from_json_str(&input_json)
             .map_err(|err| PolicyError::RegoEval(err.to_string()))?;
@@ -498,9 +520,26 @@ impl ScoringEngine {
         let result_json = result
             .to_json_str()
             .map_err(|err| PolicyError::InvalidResult(err.to_string()))?;
-        let decision: PolicyDecision = serde_json::from_str(&result_json)?;
-        Ok(decision)
+        let wire_decision: WireDecision = serde_json::from_str(&result_json)?;
+        Ok((
+            PolicyDecision {
+                accepted: wire_decision.accepted,
+                total_score: wire_decision.total_score,
+                matched_rules: wire_decision.matched_rules,
+                rejections: wire_decision.rejections,
+            },
+            wire_decision.effective_quality_name,
+        ))
     }
+}
+
+#[derive(Deserialize)]
+struct WireDecision {
+    accepted: bool,
+    total_score: i32,
+    matched_rules: Vec<RuleScore>,
+    rejections: Vec<String>,
+    effective_quality_name: String,
 }
 
 #[derive(Serialize)]
@@ -531,6 +570,7 @@ struct WireRelease {
     audio_codec: Option<String>,
     audio_channels: Option<String>,
     languages: Vec<String>,
+    embedded_subtitle_languages: Vec<String>,
     seasons: Vec<u32>,
     episodes: Vec<u32>,
     absolute_episodes: Vec<u32>,
@@ -571,6 +611,7 @@ struct WireExisting {
     cf_score: i32,
     revision_rank: u32,
     release_group: Option<String>,
+    embedded_subtitle_languages: Vec<String>,
 }
 
 fn normalize_quality_name(raw: &str) -> String {
@@ -639,6 +680,18 @@ fn build_wire_input(
         .map(|(k, &v)| (normalize_quality_name(k), v))
         .collect();
 
+    let normalize_langs = |raw: &[String]| -> Vec<String> {
+        let mut out: Vec<String> = raw
+            .iter()
+            .map(|l| l.trim().to_ascii_lowercase())
+            .filter(|l| !l.is_empty())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    let embedded_subtitle_languages = normalize_langs(&input.embedded_subtitle_languages);
+
     let existing = input.existing.as_ref().map(|ex| WireExisting {
         quality_name: ex.quality_name.to_ascii_lowercase(),
         cf_score: ex.cf_score,
@@ -649,6 +702,7 @@ fn build_wire_input(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        embedded_subtitle_languages: normalize_langs(&ex.embedded_subtitle_languages),
     });
 
     let mut wanted_seasons = input.wanted_seasons.clone();
@@ -689,6 +743,7 @@ fn build_wire_input(
                 .as_deref()
                 .map(|s| s.trim().to_ascii_lowercase()),
             languages: languages.clone(),
+            embedded_subtitle_languages,
             seasons: input.effective_seasons(),
             episodes: input.release.episodes.clone(),
             absolute_episodes: input.release.absolute_episodes.clone(),

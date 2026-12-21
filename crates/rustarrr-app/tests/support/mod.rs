@@ -499,8 +499,8 @@ pub async fn seed_fixture_store(
                 probe: MediaProbeSummary {
                     container: Some("matroska".to_owned()),
                     video_codec: Some("hevc".to_owned()),
-                    width: Some(1920),
-                    height: Some(1080),
+                    width: Some(1280),
+                    height: Some(720),
                     hdr_format: None,
                     duration_secs: Some(15),
                     audio_streams: vec![AudioStreamInfo {

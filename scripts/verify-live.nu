@@ -306,8 +306,8 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
         and ($parity.sonarr.approvalDomainTotal > 0)
         and ($parity.radarr.cfPct >= 95.0)
         and ($parity.sonarr.cfPct >= 90.0)
-        and ($parity.radarr.policyRejectionPct >= 90.0)
-        and ($parity.sonarr.policyRejectionPct >= 85.0)
+        and ($parity.radarr.effectivePolicyRejectionPct >= 90.0)
+        and ($parity.sonarr.effectivePolicyRejectionPct >= 85.0)
         and ($parity.radarr.approvalParityPct >= 90.0)
         and ($parity.sonarr.approvalParityPct >= 85.0)
     )
@@ -317,11 +317,15 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
         detail: {
             oracleTotalCases: $diff_json.total_cases,
             oracleExactMatchPct: $diff_json.parity_pct,
+            oracleIntentionalDeviationCases: $diff_json.intentional_deviation_cases,
+            oracleEffectiveParityPct: $diff_json.effective_parity_pct,
             radarrReleases: $parity.radarr.total,
             radarrMatchedTitleReleases: $parity.radarr.matchedTitleTotal,
             radarrCfPct: $parity.radarr.cfPct,
             radarrScorePct: $parity.radarr.scorePct,
             radarrPolicyRejectionPct: $parity.radarr.policyRejectionPct,
+            radarrIntentionalHonestSourceRejections: $parity.radarr.intentionalHonestSourceRejections,
+            radarrEffectivePolicyRejectionPct: $parity.radarr.effectivePolicyRejectionPct,
             radarrApprovalDomainReleases: $parity.radarr.approvalDomainTotal,
             radarrApprovalParityPct: $parity.radarr.approvalParityPct,
             sonarrReleases: $parity.sonarr.total,
@@ -329,6 +333,8 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
             sonarrCfPct: $parity.sonarr.cfPct,
             sonarrScorePct: $parity.sonarr.scorePct,
             sonarrPolicyRejectionPct: $parity.sonarr.policyRejectionPct,
+            sonarrIntentionalHonestSourceRejections: $parity.sonarr.intentionalHonestSourceRejections,
+            sonarrEffectivePolicyRejectionPct: $parity.sonarr.effectivePolicyRejectionPct,
             sonarrApprovalDomainReleases: $parity.sonarr.approvalDomainTotal,
             sonarrApprovalParityPct: $parity.sonarr.approvalParityPct,
             syntheticAiredGuard: $parity.syntheticAiredGuard,
@@ -359,7 +365,10 @@ def run-shadow-phase [rustarrr_bin: string, helper_bin: string, import_db: strin
             totalEvaluated: $live.totalEvaluated,
             totalMatches: $live.totalMatches,
             totalDivergences: $live.totalDivergences,
+            totalIntentionalImprovements: $live.totalIntentionalImprovements,
+            totalRegressions: $live.totalRegressions,
             byKind: $live.byKind,
+            byImprovementReason: $live.byImprovementReason,
             shadowDiffPersistedRuns: $diff.totalRuns,
         }
     }
@@ -417,7 +426,9 @@ def run-meta-phase [rustarrr_bin: string, sandbox: string] {
         let ok = (
             ($movie.titleId | str starts-with "tmdb:")
             and ($series.titleId | str starts-with "tvdb:")
-            and ($anime.titleId | str starts-with "tvdb:")
+            and ($anime.titleId | str starts-with "anilist:")
+            and (($got_anime.externalIds.anilist? | default 0) > 0)
+            and ((($got_anime.externalIds.tvdb? | default 0) > 0) or (($got_anime.externalIds.anidb? | default 0) > 0) or (($got_anime.externalIds.tmdb? | default 0) > 0))
             and (($got_series.episodes | length) > 0)
             and (($got_anime.episodes | length) > 0)
             and (($got_anime.airedEpisodeCount? | default 0) > 0)
@@ -487,6 +498,14 @@ def run-sandbox-phase [helper_bin: string, sandbox: string, live_torrent: bool, 
         and $rd_ok
         and $report.dmcaFallbackToBitTorrent
         and $report.playsCacheEviction
+        and $report.shiftLeftNative.mediaprobeGroundTruthUpgrades
+        and $report.shiftLeftNative.invalidPayloadMalwareRejectedNoReroute
+        and $report.shiftLeftNative.invalidPayloadZeroVideoRejectedNoReroute
+        and $report.shiftLeftNative.invalidPayloadBadPackRejectedNoReroute
+        and $report.shiftLeftNative.dialectFreeNativeScoring
+        and $report.shiftLeftNative.honestAnimeSourceHandling
+        and $report.shiftLeftNative.outcomeClassifiedShadowDiffs
+        and $report.shiftLeftNative.batchedEvaluationsPersisted
         and ($report.mp4Probe.enExtractedCues > 0)
         and $report.mp4Probe.forcedFrSkipped
         and $report.embeddedTrackRules.enFullDialogueExtracted

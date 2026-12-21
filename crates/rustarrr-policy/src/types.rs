@@ -209,6 +209,8 @@ pub struct ExistingRelease {
     pub repack: bool,
     #[serde(default)]
     pub real: u8,
+    #[serde(default)]
+    pub embedded_subtitle_languages: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +227,8 @@ pub struct ReleaseEvaluationInput {
     pub original_language: Option<String>,
     #[serde(default)]
     pub assume_original_language_if_unknown: bool,
+    #[serde(default)]
+    pub embedded_subtitle_languages: Vec<String>,
     pub existing: Option<ExistingRelease>,
     #[serde(default)]
     pub existing_release_group: Option<String>,
@@ -244,6 +248,7 @@ impl ReleaseEvaluationInput {
             indexer_flags: Vec::new(),
             original_language: None,
             assume_original_language_if_unknown: false,
+            embedded_subtitle_languages: Vec::new(),
             existing: None,
             existing_release_group: None,
             wanted_seasons: Vec::new(),

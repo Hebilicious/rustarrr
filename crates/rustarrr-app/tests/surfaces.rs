@@ -238,6 +238,7 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<StoreEventBus>, L
         rustarrr_decision: "accepted".to_owned(),
         legacy_action: "not_grabbed".to_owned(),
         divergence_kind: "rustarrr_accepted_legacy_not_grabbed".to_owned(),
+        improvement_reason: None,
         score: 50,
         matched_rules: vec![rustarrr_domain::RuleScore {
             rule_name: "Surface CF".to_owned(),

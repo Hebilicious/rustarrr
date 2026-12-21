@@ -14,20 +14,25 @@ use rustarrr_domain::{
 };
 use rustarrr_download::{
     BitTorrentClient, BitTorrentConfig, DownloadError, DownloadOrchestrator, OrchestratorState,
-    QBittorrentClient, QBittorrentConfig, RealDebridClient, RealDebridConfig, StartDownloadSpec,
+    PayloadExpectation, QBittorrentClient, QBittorrentConfig, RealDebridClient, RealDebridConfig,
+    StartDownloadSpec,
 };
 use rustarrr_import::{
     ImportError as MediaImportError, ImportMode, ImportRequest, ImportRoots, ImportRunner,
-    JellyfinClient, JellyfinConfig, LibraryDeleter, MediaNaming,
+    JellyfinClient, JellyfinConfig, LibraryDeleter, MediaNaming, discover_importable_media_files,
+    ensure_contained_in_any_root,
 };
 use rustarrr_indexers::{BackoffState, DefinitionLoader, IndexerOutcome};
 use rustarrr_meta::{
-    MetadataRouter, MetadataRouterConfig, RadarrProxyConfig, RadarrProxyProvider, SkyHookConfig,
-    SkyHookProvider, SurrealMetadataCache, TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider,
+    AniListConfig, AniListProvider, FribbClient, MetadataRouter, MetadataRouterConfig,
+    RadarrProxyConfig, RadarrProxyProvider, SkyHookConfig, SkyHookProvider, SurrealMetadataCache,
+    TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider, XemClient,
 };
+use rustarrr_parse::parse_release;
 use rustarrr_store::{
-    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, ProfileRecord, RulePackRecord,
-    Store, StoreConfig, StoreCredentials, StoreError, StoreResult,
+    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, ProfileRecord,
+    ReleaseEvaluationInput as StoreReleaseEvaluationInput, RulePackRecord, Store, StoreConfig,
+    StoreCredentials, StoreError, StoreResult,
 };
 use rustarrr_subtitles::{
     GuardConfig, LlmTranslator, LlmTranslatorConfig, OpenSubtitlesConfig, OpenSubtitlesProvider,
@@ -43,13 +48,18 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::bus::{DomainEvent, EventBus, EventEnvelope, StoreEventBus};
 use crate::engines::{
-    IndexerRuntime, build_scoring_engine, default_profile_record, enrich_from_metadata_router,
-    evaluate_release_for_title, external_ids_overlap, external_match_title_id,
-    from_domain_decision, from_domain_download_state, from_domain_episode,
-    from_domain_external_ids, from_domain_health_issue, from_domain_kind, from_domain_media_file,
-    from_domain_protocol, from_domain_subtitle, indexer_record_to_schema,
-    parse_external_ids_from_title_id, profile_record_to_policy_profile, profile_record_to_schema,
-    rule_pack_to_schema, to_domain_kind, to_domain_protocol, validate_policy_source,
+    DerivedExistingRelease, EffectiveQualityProfile, IndexerRuntime, ReleaseEvalContext,
+    build_scoring_engine_for_profile, compute_wanted_seasons, default_native_anime_profile_record,
+    default_native_media_profile_record, default_native_rule_packs, default_profile_record,
+    derive_existing_release, enrich_from_metadata_router, evaluate_release_for_title_with_context,
+    external_ids_overlap, external_match_title_id, from_domain_decision,
+    from_domain_download_state, from_domain_episode, from_domain_external_ids,
+    from_domain_health_issue, from_domain_kind, from_domain_media_file, from_domain_protocol,
+    from_domain_subtitle, indexer_record_to_schema, parse_external_ids_from_title_id,
+    payload_expectation_for_release, profile_record_to_effective_profile, profile_record_to_schema,
+    recorded_release_title_for_media_file, resolve_builtin_policy_source, rule_pack_to_schema,
+    select_existing_media_file_for_release, to_domain_kind, to_domain_protocol,
+    validate_policy_source,
 };
 use crate::importer::{
     AppEndpointConfig, CategoryCount, ImportConfig, ImportError, ImportReport, run_dry_run_import,
@@ -370,9 +380,29 @@ impl AppContext {
         {
             ctx.set_definition_loader(loader).await;
         }
+        if !shadow_mode {
+            let _ = ctx.seed_native_defaults().await;
+        }
         ctx.sync_indexers_from_store().await;
 
         Ok(ctx)
+    }
+
+    pub async fn seed_native_defaults(&self) -> StoreResult<()> {
+        if self.store.list_rule_packs().await?.is_empty() {
+            for pack in default_native_rule_packs() {
+                self.store.upsert_rule_pack(&pack).await?;
+            }
+        }
+        if self.store.list_profiles().await?.is_empty() {
+            self.store
+                .upsert_profile(&default_native_media_profile_record())
+                .await?;
+            self.store
+                .upsert_profile(&default_native_anime_profile_record())
+                .await?;
+        }
+        Ok(())
     }
 
     pub async fn resume_downloads_if_allowed(&self) {
@@ -1446,6 +1476,88 @@ impl AppContext {
             ImportMode::MoveAndRemove
         };
 
+        let target_episode_abs = match &target {
+            MediaTarget::Episode { id } => self
+                .store
+                .list_episodes_for_title(&title.id)
+                .await
+                .ok()
+                .and_then(|eps| eps.into_iter().find(|e| e.id == *id))
+                .and_then(|e| e.absolute_number),
+            MediaTarget::Title { .. } => None,
+        };
+
+        let raw_source = PathBuf::from(&input.source_path);
+        let resolved_source = if raw_source.is_dir() {
+            let canonical_dir = ensure_contained_in_any_root(&roots.download_roots, &raw_source)
+                .map_err(|err| LibraryImportFailure::ImportFailed {
+                    message: err.to_string(),
+                })?;
+            let candidates = discover_importable_media_files(&canonical_dir).map_err(|err| {
+                LibraryImportFailure::ImportFailed {
+                    message: err.to_string(),
+                }
+            })?;
+            if candidates.is_empty() {
+                return Err(LibraryImportFailure::ImportFailed {
+                    message: format!(
+                        "No non-empty playable media files found in directory '{}'.",
+                        input.source_path
+                    ),
+                });
+            }
+            if let (Some(season_num), Some(ep_num)) = (input.season, input.episode) {
+                let matched: Vec<PathBuf> = candidates
+                    .into_iter()
+                    .filter(|path| {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or_default();
+                        let parsed = parse_release(name, title.kind);
+                        (parsed.season == Some(season_num) && parsed.episodes.contains(&ep_num))
+                            || target_episode_abs
+                                .is_some_and(|abs| parsed.absolute_episodes.contains(&abs))
+                    })
+                    .collect();
+                if matched.len() == 1 {
+                    matched[0].clone()
+                } else {
+                    return Err(LibraryImportFailure::ImportFailed {
+                        message: format!(
+                            "Found {} candidate files matching S{:02}E{:02} in directory '{}'.",
+                            matched.len(),
+                            season_num,
+                            ep_num,
+                            input.source_path
+                        ),
+                    });
+                }
+            } else if candidates.len() == 1 {
+                candidates[0].clone()
+            } else {
+                return Err(LibraryImportFailure::ImportFailed {
+                    message: format!(
+                        "Directory '{}' contains {} playable media files; specify a file path or season/episode.",
+                        input.source_path,
+                        candidates.len()
+                    ),
+                });
+            }
+        } else {
+            raw_source
+        };
+        let imported_source_title = resolved_source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| input.source_path.clone());
+        let imported_episode_id = match &target {
+            MediaTarget::Episode { id } => Some(id.clone()),
+            MediaTarget::Title { .. } => None,
+        };
+
         let mut runner = ImportRunner::new((*self.store).clone(), roots);
         if let Some(jf) = &self.media_server {
             runner =
@@ -1458,7 +1570,7 @@ impl AppContext {
                 target,
                 download_id: None,
                 media_file_id,
-                source_path: PathBuf::from(&input.source_path),
+                source_path: resolved_source,
                 library_root,
                 naming,
                 mode,
@@ -1487,8 +1599,8 @@ impl AppContext {
                 source_id: format!("import:{}", outcome.media_file.id),
                 event_type: "library.imported".to_owned(),
                 title_id: Some(title.id.clone()),
-                episode_id: None,
-                source_title: Some(format!("Imported {}", input.source_path)),
+                episode_id: imported_episode_id,
+                source_title: Some(imported_source_title),
                 quality: None,
                 languages: Vec::new(),
                 custom_format_score: None,
@@ -1497,6 +1609,7 @@ impl AppContext {
                 payload: json!({
                     "media_file_id": outcome.media_file.id,
                     "path": outcome.media_file.path,
+                    "source_path": input.source_path,
                 }),
             })
             .await;
@@ -1572,21 +1685,16 @@ impl AppContext {
     ) -> Result<
         (
             rustarrr_policy::ScoringEngine,
-            rustarrr_policy::QualityProfile,
+            EffectiveQualityProfile,
             Option<String>,
         ),
         String,
     > {
-        let dialect = match title.kind {
-            DomainMediaKind::Movie => rustarrr_policy::AppDialect::Radarr,
-            DomainMediaKind::Series | DomainMediaKind::Anime => rustarrr_policy::AppDialect::Sonarr,
-        };
         let packs = self
             .store
             .list_rule_packs()
             .await
             .map_err(|err| err.to_string())?;
-        let engine = build_scoring_engine(dialect, &packs)?;
         let profile_record = match title.profile_id.as_deref() {
             Some(pid) => self
                 .store
@@ -1596,7 +1704,8 @@ impl AppContext {
                 .ok_or_else(|| format!("configured profile '{pid}' not found"))?,
             None => default_profile_record(),
         };
-        let profile = profile_record_to_policy_profile(&profile_record, title.kind);
+        let profile = profile_record_to_effective_profile(&profile_record, title.kind);
+        let engine = build_scoring_engine_for_profile(&profile, title.kind, &packs)?;
         let original_language = self
             .store
             .get_title_original_language(&title.id)
@@ -1688,11 +1797,23 @@ impl AppContext {
         let target = self
             .resolve_target_for_title(&title.id, input.season, input.episode)
             .await;
+        let seasons = self
+            .store
+            .list_seasons_for_title(&title.id)
+            .await
+            .unwrap_or_default();
         let episodes = self
             .store
             .list_episodes_for_title(&title.id)
             .await
             .unwrap_or_default();
+        let media_files = self
+            .store
+            .list_media_files_for_title(&title.id)
+            .await
+            .unwrap_or_default();
+        let wanted_seasons =
+            compute_wanted_seasons(&seasons, &episodes, &media_files, input.season);
         let (engine, policy_profile, original_language) = self
             .load_policy_context(&title)
             .await
@@ -1701,6 +1822,12 @@ impl AppContext {
             })?;
 
         let mut evaluated_by_guid: BTreeMap<String, EvaluatedRelease> = BTreeMap::new();
+        let title_history = self
+            .store
+            .list_provenance_history_for_title(&title.id)
+            .await
+            .unwrap_or_default();
+        let mut derived_existing_cache: HashMap<String, DerivedExistingRelease> = HashMap::new();
 
         let live_report = {
             let rt = self.indexers.read().await;
@@ -1724,35 +1851,72 @@ impl AppContext {
 
         if let Some(report) = live_report {
             self.persist_indexer_outcomes(&report.outcomes).await;
+            let mut batch_evals = Vec::with_capacity(report.releases.len());
             for rel in report.releases {
-                let Ok((parsed, decision)) = evaluate_release_for_title(
+                let pre_parsed = parse_release(&rel.title, title.kind);
+                let existing_derived = select_existing_media_file_for_release(
+                    title.kind,
+                    &pre_parsed,
+                    &target,
+                    &episodes,
+                    &media_files,
+                )
+                .and_then(|mf| {
+                    if let Some(cached) = derived_existing_cache.get(&mf.file.id) {
+                        return Some(cached.clone());
+                    }
+                    let recorded_title = recorded_release_title_for_media_file(mf, &title_history);
+                    let derived = derive_existing_release(
+                        &engine,
+                        &policy_profile,
+                        title.kind,
+                        &mf.file,
+                        original_language.as_deref(),
+                        recorded_title,
+                    )
+                    .ok()?;
+                    derived_existing_cache.insert(mf.file.id.clone(), derived.clone());
+                    Some(derived)
+                });
+                let Ok((parsed, decision)) = evaluate_release_for_title_with_context(
                     &engine,
                     &policy_profile,
                     &title,
                     &episodes,
-                    &rel.title,
-                    rel.size_bytes,
-                    original_language.as_deref(),
+                    &ReleaseEvalContext {
+                        release_title: &rel.title,
+                        size_bytes: rel.size_bytes,
+                        original_language: original_language.as_deref(),
+                        existing: existing_derived.as_ref(),
+                        wanted_seasons: &wanted_seasons,
+                    },
                 ) else {
                     continue;
                 };
                 let release_id = release_record_id(&rel.indexer_id, &rel.guid);
-                let _ = self
-                    .store
-                    .record_release_evaluation(&release_id, &rel, Some(&parsed), &target, &decision)
-                    .await;
                 evaluated_by_guid.insert(
                     rel.guid.clone(),
                     EvaluatedRelease {
-                        release_guid: rel.guid,
-                        indexer_id: rel.indexer_id,
-                        title: rel.title,
+                        release_guid: rel.guid.clone(),
+                        indexer_id: rel.indexer_id.clone(),
+                        title: rel.title.clone(),
                         size_bytes: rel.size_bytes,
                         seeders: rel.seeders,
                         decision: from_domain_decision(&decision),
                     },
                 );
+                batch_evals.push(StoreReleaseEvaluationInput {
+                    release_id,
+                    release: rel,
+                    parsed: Some(parsed),
+                    target: target.clone(),
+                    decision,
+                });
             }
+            let _ = self
+                .store
+                .record_release_evaluations_batch(&batch_evals)
+                .await;
         }
 
         if let Ok(stored) = self.store.list_releases_for_target(&target).await {
@@ -1820,11 +1984,30 @@ impl AppContext {
             });
         };
 
+        let seasons = self
+            .store
+            .list_seasons_for_title(&title.id)
+            .await
+            .unwrap_or_default();
         let episodes = self
             .store
             .list_episodes_for_title(&title.id)
             .await
             .unwrap_or_default();
+        let media_files = self
+            .store
+            .list_media_files_for_title(&title.id)
+            .await
+            .unwrap_or_default();
+        let explicit_season = match &target {
+            MediaTarget::Episode { id } => episodes
+                .iter()
+                .find(|ep| ep.id == *id)
+                .map(|ep| ep.season_number),
+            MediaTarget::Title { .. } => None,
+        };
+        let wanted_seasons =
+            compute_wanted_seasons(&seasons, &episodes, &media_files, explicit_season);
         let (engine, policy_profile, original_language) = self
             .load_policy_context(&title)
             .await
@@ -1832,38 +2015,85 @@ impl AppContext {
                 message: format!("policy engine compile failed: {msg}"),
             })?;
 
-        let mut selected: Option<(String, IndexerRelease, rustarrr_domain::PolicyDecision)> = None;
+        let title_history = self
+            .store
+            .list_provenance_history_for_title(&title.id)
+            .await
+            .unwrap_or_default();
+        let mut derived_existing_cache: HashMap<String, DerivedExistingRelease> = HashMap::new();
+        let mut batch_evals = Vec::with_capacity(all_candidates.len());
+        let mut selected: Option<(
+            String,
+            IndexerRelease,
+            rustarrr_domain::ParsedRelease,
+            rustarrr_domain::PolicyDecision,
+        )> = None;
         for cand in all_candidates {
-            let (parsed, decision) = evaluate_release_for_title(
+            let pre_parsed = parse_release(&cand.release.title, title.kind);
+            let existing_derived = select_existing_media_file_for_release(
+                title.kind,
+                &pre_parsed,
+                &target,
+                &episodes,
+                &media_files,
+            )
+            .and_then(|mf| {
+                if let Some(cached) = derived_existing_cache.get(&mf.file.id) {
+                    return Some(cached.clone());
+                }
+                let recorded_title = recorded_release_title_for_media_file(mf, &title_history);
+                let derived = derive_existing_release(
+                    &engine,
+                    &policy_profile,
+                    title.kind,
+                    &mf.file,
+                    original_language.as_deref(),
+                    recorded_title,
+                )
+                .ok()?;
+                derived_existing_cache.insert(mf.file.id.clone(), derived.clone());
+                Some(derived)
+            });
+            let (parsed, decision) = evaluate_release_for_title_with_context(
                 &engine,
                 &policy_profile,
                 &title,
                 &episodes,
-                &cand.release.title,
-                cand.release.size_bytes,
-                original_language.as_deref(),
+                &ReleaseEvalContext {
+                    release_title: &cand.release.title,
+                    size_bytes: cand.release.size_bytes,
+                    original_language: original_language.as_deref(),
+                    existing: existing_derived.as_ref(),
+                    wanted_seasons: &wanted_seasons,
+                },
             )
             .map_err(|msg| DownloadGrabFailure::ClientUnavailable {
                 message: format!("policy evaluation failed: {msg}"),
             })?;
-            self.store
-                .record_release_evaluation(
-                    &cand.release_id,
-                    &cand.release,
-                    Some(&parsed),
-                    &target,
-                    &decision,
-                )
-                .await
-                .map_err(|err| DownloadGrabFailure::ClientUnavailable {
-                    message: format!("failed persisting candidate evaluation: {err}"),
-                })?;
             if cand.release.guid == input.release_guid {
-                selected = Some((cand.release_id, cand.release, decision));
+                selected = Some((
+                    cand.release_id.clone(),
+                    cand.release.clone(),
+                    parsed.clone(),
+                    decision.clone(),
+                ));
             }
+            batch_evals.push(StoreReleaseEvaluationInput {
+                release_id: cand.release_id,
+                release: cand.release,
+                parsed: Some(parsed),
+                target: target.clone(),
+                decision,
+            });
         }
+        self.store
+            .record_release_evaluations_batch(&batch_evals)
+            .await
+            .map_err(|err| DownloadGrabFailure::ClientUnavailable {
+                message: format!("failed persisting candidate evaluations: {err}"),
+            })?;
 
-        let Some((release_id, release, decision)) = selected else {
+        let Some((release_id, release, selected_parsed, decision)) = selected else {
             return Err(DownloadGrabFailure::ReleaseNotFound {
                 release_guid: input.release_guid,
             });
@@ -1900,6 +2130,13 @@ impl AppContext {
                 message: format!("No download client configured for protocol {protocol:?}."),
             });
         }
+        let payload_expectation = payload_expectation_for_release(
+            title.kind,
+            &selected_parsed,
+            &episodes,
+            &target,
+            Utc::now(),
+        );
         let download_id = self.alloc_id("dl");
         let spec = StartDownloadSpec::new(
             download_id.clone(),
@@ -1918,6 +2155,7 @@ impl AppContext {
                 sequential: false,
             },
         )
+        .with_payload_expectation(payload_expectation)
         .with_release_link(release_id, target);
         let snap = orch.start_download(spec).await.map_err(|err| {
             DownloadGrabFailure::ClientUnavailable {
@@ -1982,7 +2220,8 @@ impl AppContext {
                 message: format!("No download client configured for protocol {protocol:?}."),
             });
         }
-        let spec = StartDownloadSpec::new(download_id.clone(), domain_proto, dl_request);
+        let spec = StartDownloadSpec::new(download_id.clone(), domain_proto, dl_request)
+            .with_payload_expectation(PayloadExpectation::AnyVideo);
         let snap = orch.start_download(spec).await.map_err(|err| {
             DownloadMagnetFailure::ClientUnavailable {
                 message: err.to_string(),
@@ -2801,6 +3040,10 @@ impl AppContext {
             .await
             .ok()
             .flatten();
+        let kind = existing
+            .as_ref()
+            .map(|p| p.kind)
+            .unwrap_or(DomainMediaKind::Movie);
         let mut config = existing
             .as_ref()
             .map(|p| p.config.clone())
@@ -2818,10 +3061,7 @@ impl AppContext {
         let record = ProfileRecord {
             id: input.profile_id,
             name: input.name,
-            kind: existing
-                .as_ref()
-                .map(|p| p.kind)
-                .unwrap_or(DomainMediaKind::Movie),
+            kind,
             cutoff_score: existing.as_ref().map(|p| p.cutoff_score).unwrap_or(0),
             upgrade_allowed: input.upgrade_allowed,
             required_subtitle_languages: input.wanted_subtitle_languages,
@@ -2852,9 +3092,10 @@ impl AppContext {
         &self,
         input: PolicySetInput,
     ) -> Result<PolicySetOutput, PolicySetFailure> {
-        if let Err(message) =
-            validate_policy_source(&input.policy_id, input.kind, &input.rego_source)
-        {
+        let rego_source = resolve_builtin_policy_source(&input.rego_source)
+            .map(str::to_owned)
+            .unwrap_or(input.rego_source);
+        if let Err(message) = validate_policy_source(&input.policy_id, input.kind, &rego_source) {
             return Err(PolicySetFailure::InvalidPolicy { message });
         }
 
@@ -2867,7 +3108,7 @@ impl AppContext {
             name: input.name,
             version,
             enabled: input.enabled,
-            rego_source: input.rego_source,
+            rego_source,
             updated_at: Utc::now(),
         };
         let saved = self.store.upsert_rule_pack(&record).await.map_err(|err| {
@@ -3072,12 +3313,15 @@ impl AppContext {
             total_evaluated: report.total_evaluated,
             total_matches: report.total_matches,
             total_divergences: report.total_divergences,
+            total_intentional_improvements: report.total_intentional_improvements,
+            total_regressions: report.total_regressions,
             total_feed_evaluated: report.total_feed_evaluated,
             total_history_replay_evaluated: report.total_history_replay_evaluated,
             total_feed_indexers_ok: report.total_feed_indexers_ok,
             total_feed_indexers_failed: report.total_feed_indexers_failed,
             feed_errors: report.feed_errors,
             by_kind: report.by_kind,
+            by_improvement_reason: report.by_improvement_reason,
             runs: report
                 .runs
                 .into_iter()
@@ -3111,6 +3355,7 @@ impl AppContext {
                     rustarrr_decision: div.rustarrr_decision,
                     legacy_action: div.legacy_action,
                     divergence_kind: div.divergence_kind,
+                    improvement_reason: div.improvement_reason,
                     score: div.score,
                     matched_rules: div
                         .matched_rules
@@ -3243,6 +3488,20 @@ fn load_metadata_router_from_env(store: &Store) -> Option<MetadataRouter> {
     let mut series_sources: Vec<Arc<dyn MetadataSource>> = Vec::new();
     let mut anime_sources: Vec<Arc<dyn MetadataSource>> = Vec::new();
 
+    if let Some(url) = env_non_empty("RUSTARRR_ANILIST_URL") {
+        let mut cfg = AniListConfig::with_endpoint(url);
+        if let Some(token) = env_non_empty("RUSTARRR_ANILIST_TOKEN") {
+            cfg = cfg.with_access_token(token);
+        }
+        if let Ok(p) = AniListProvider::new(cfg) {
+            anime_sources.push(Arc::new(p));
+        }
+    } else if let Some(token) = env_non_empty("RUSTARRR_ANILIST_TOKEN") {
+        let cfg = AniListConfig::default().with_access_token(token);
+        if let Ok(p) = AniListProvider::new(cfg) {
+            anime_sources.push(Arc::new(p));
+        }
+    }
     if let Some(key) = env_non_empty("RUSTARRR_TMDB_API_KEY")
         && let Ok(p) = TmdbProvider::new(TmdbConfig::with_api_key(key))
     {
@@ -3284,10 +3543,24 @@ fn load_metadata_router_from_env(store: &Store) -> Option<MetadataRouter> {
         return None;
     }
 
-    let cfg = MetadataRouterConfig::empty()
+    if !anime_sources.is_empty()
+        && !anime_sources.iter().any(|s| s.id() == "anilist")
+        && env_non_empty("RUSTARRR_META_PROXY").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        && let Ok(p) = AniListProvider::default_provider()
+    {
+        anime_sources.insert(0, Arc::new(p));
+    }
+
+    let mut cfg = MetadataRouterConfig::empty()
         .with_sources_for(DomainMediaKind::Movie, movie_sources)
         .with_sources_for(DomainMediaKind::Series, series_sources)
         .with_sources_for(DomainMediaKind::Anime, anime_sources);
+    if let Ok(fribb) = FribbClient::default_client() {
+        cfg = cfg.with_fribb(fribb);
+    }
+    if let Ok(xem) = XemClient::default_client() {
+        cfg = cfg.with_xem(xem);
+    }
     let cache = Arc::new(SurrealMetadataCache::new(store.clone()));
     Some(MetadataRouter::new(cfg, cache))
 }

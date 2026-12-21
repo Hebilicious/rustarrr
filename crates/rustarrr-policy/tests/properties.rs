@@ -266,6 +266,7 @@ proptest! {
                 proper: ex_proper,
                 repack: ex_repack,
                 real: ex_real,
+                embedded_subtitle_languages: Vec::new(),
             });
             Some((ex_q, ex_score, (ex_real, ex_proper || ex_repack)))
         } else {
@@ -520,6 +521,7 @@ proptest! {
             proper: false,
             repack: false,
             real: 0,
+            embedded_subtitle_languages: Vec::new(),
         });
         input.existing_release_group = Some("NTb".to_owned());
 

@@ -686,6 +686,7 @@ fn builtin_trash_seadex_and_japanese_sub_packs_score_and_reject_properly() {
         proper: false,
         repack: false,
         real: 0,
+        embedded_subtitle_languages: Vec::new(),
     });
 
     let seadex_dec = engine

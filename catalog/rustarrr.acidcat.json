@@ -800,6 +800,9 @@
         "divergenceKind": {
           "type": "string"
         },
+        "improvementReason": {
+          "type": "string"
+        },
         "legacyAction": {
           "type": "string"
         },
@@ -2732,6 +2735,13 @@
       },
       "output": {
         "properties": {
+          "byImprovementReason": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "byKind": {
             "additionalProperties": {
               "minimum": 0,
@@ -2781,7 +2791,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "totalIntentionalImprovements": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "totalMatches": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalRegressions": {
             "minimum": 0,
             "type": "integer"
           },
@@ -2795,12 +2813,15 @@
           "totalEvaluated",
           "totalMatches",
           "totalDivergences",
+          "totalIntentionalImprovements",
+          "totalRegressions",
           "totalFeedEvaluated",
           "totalHistoryReplayEvaluated",
           "totalFeedIndexersOk",
           "totalFeedIndexersFailed",
           "feedErrors",
           "byKind",
+          "byImprovementReason",
           "runs",
           "divergences"
         ],

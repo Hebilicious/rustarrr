@@ -1245,3 +1245,44 @@ async fn anilist_ongoing_cour_and_xem_multi_season_packs_are_guarded_accurately(
         }]
     ));
 }
+
+#[test]
+fn fribb_parses_negative_episode_offsets_and_array_movie_tmdb_ids() {
+    let raw = r#"[
+        {
+            "type": "MOVIE",
+            "anidb_id": 1497,
+            "anilist_id": 20381,
+            "mal_id": 20381,
+            "imdb_id": ["tt0060555"],
+            "themoviedb_id": { "movie": [128, 999] },
+            "tvdb_id": 81341,
+            "season": { "tvdb": 0, "tmdb": 0 },
+            "episode_offset": { "tvdb": -1 }
+        },
+        {
+            "type": "TV",
+            "anidb_id": 12665,
+            "anilist_id": 97940,
+            "mal_id": 34572,
+            "imdb_id": ["tt7441658"],
+            "themoviedb_id": { "tv": 73223 },
+            "tvdb_id": 331753,
+            "season": { "tvdb": 1, "tmdb": 1 }
+        }
+    ]"#;
+    let index =
+        rustarrr_meta::FribbIndex::from_json_str(raw).expect("parse live-shaped Fribb JSON");
+    assert_eq!(index.entries().len(), 2);
+    assert_eq!(index.entries()[0].themoviedb_id, Some(128));
+    assert_eq!(index.entries()[0].tvdb_episode_offset(), 0);
+
+    let enriched = index.enrich_external_ids(&ExternalIds {
+        anilist: Some(97940),
+        ..ExternalIds::default()
+    });
+    assert_eq!(enriched.tvdb, Some(331753));
+    assert_eq!(enriched.tmdb, Some(73223));
+    assert_eq!(enriched.anidb, Some(12665));
+    assert_eq!(enriched.imdb.as_deref(), Some("tt7441658"));
+}

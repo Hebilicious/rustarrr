@@ -999,3 +999,68 @@ async fn concurrent_imports_to_same_destination_do_not_clobber_or_lose_source() 
     assert!(!stage_path_for(&dest_path, "job-race-a").unwrap().exists());
     assert!(!stage_path_for(&dest_path, "job-race-b").unwrap().exists());
 }
+
+#[tokio::test]
+async fn import_ignores_zero_byte_bittorrent_placeholders_and_rejects_empty_source() {
+    let dir = tempdir().expect("create tempdir");
+    let lib_root = dir.path().join("library");
+    let dl_root = dir.path().join("downloads");
+    let torrent_dir = dl_root.join("Multi.File.Torrent.2026.1080p");
+    let sample_dir = torrent_dir.join("Sample");
+    std::fs::create_dir_all(&lib_root).expect("lib root");
+    std::fs::create_dir_all(&sample_dir).expect("sample dir");
+
+    let real_mkv = torrent_dir.join("Multi.File.Torrent.2026.1080p.WEB-DL.mkv");
+    let mkv_bytes = build_synthetic_mkv(
+        "V_MPEGH/ISO/HEVC",
+        1920,
+        1080,
+        120_000.0,
+        SyntheticHdr::Sdr,
+        0,
+    );
+    std::fs::write(&real_mkv, &mkv_bytes).expect("write real mkv");
+
+    let zero_sample = sample_dir.join("sample.mkv");
+    let zero_unselected = torrent_dir.join("unselected_extra.mkv");
+    let zero_nfo = torrent_dir.join("README.nfo");
+    let nonzero_trailer = torrent_dir.join("movie_trailer.mkv");
+    std::fs::write(&zero_sample, b"").expect("write 0-byte sample");
+    std::fs::write(&zero_unselected, b"").expect("write 0-byte unselected");
+    std::fs::write(&zero_nfo, b"").expect("write 0-byte nfo");
+    std::fs::write(&nonzero_trailer, &mkv_bytes).expect("write trailer");
+
+    let discovered = rustarrr_import::discover_importable_media_files(&torrent_dir)
+        .expect("discover media files");
+    assert_eq!(discovered, vec![real_mkv]);
+
+    let store = Store::connect_memory().await.expect("connect store");
+    let target = seed_movie_target(&store, "movie-empty-src", None).await;
+    let runner = ImportRunner::new(
+        store,
+        ImportRoots::new(vec![lib_root.clone()], vec![dl_root]),
+    );
+
+    let err = runner
+        .import_file(ImportRequest {
+            job_id: "job-zero-byte".to_owned(),
+            target,
+            download_id: None,
+            media_file_id: "mf-zero-byte".to_owned(),
+            source_path: zero_unselected,
+            library_root: lib_root,
+            naming: MediaNaming::Movie {
+                title: "Empty Placeholder".to_owned(),
+                year: Some(2026),
+            },
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: true,
+            required_subtitle_languages: vec![],
+        })
+        .await
+        .expect_err("0-byte placeholder file must be rejected");
+    assert!(
+        matches!(err, ImportError::InvalidInput(_)),
+        "unexpected err: {err:?}"
+    );
+}

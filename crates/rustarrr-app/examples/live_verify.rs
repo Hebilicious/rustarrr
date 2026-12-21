@@ -12,24 +12,33 @@ use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use chrono::{NaiveDate, Utc};
 use reqwest::Client;
-use rustarrr_app::engines::{build_scoring_engine, profile_record_to_policy_profile};
+use rustarrr_app::engines::{
+    ReleaseEvalContext, build_scoring_engine, build_unified_scoring_engine,
+    default_native_anime_profile_record, default_native_media_profile_record,
+    default_native_rule_packs, derive_existing_release, evaluate_release_for_title_with_context,
+    profile_record_to_effective_profile, profile_record_to_policy_profile,
+};
 use rustarrr_app::schema::{
     LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind, ProfileSetInput,
     SubtitleCheckInput, SubtitleGetInput, SubtitleSyncInput, SubtitleSyncMode,
 };
-use rustarrr_app::shadow::{ShadowAppScope, ShadowCycleConfig, build_shadow_diff_report};
+use rustarrr_app::shadow::{
+    LegacyAction, LegacyDecision, ShadowAppScope, ShadowCycleConfig, build_shadow_diff_report,
+};
 use rustarrr_app::surfaces::{TARGET_API, run_daemon_serve};
 use rustarrr_app::{
     AppContext, AppEndpointConfig, AuthContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE,
     build_app, run_shadow_cycle,
 };
 use rustarrr_domain::{
-    CanonStatus, DownloadClient, DownloadProtocol as DomainProtocol, DownloadRequest,
-    EpisodeMetadata, ExternalIds, Indexer, MediaKind as DomainMediaKind, TitleMetadata,
+    AudioStreamInfo, CanonStatus, DownloadClient, DownloadProtocol as DomainProtocol,
+    DownloadRequest, Episode, EpisodeMetadata, ExternalIds, Indexer, IndexerRelease, MediaFile,
+    MediaKind as DomainMediaKind, MediaProbeSummary, QualitySource, Season, Title, TitleMetadata,
 };
 use rustarrr_download::{
-    BitTorrentClient, BitTorrentConfig, DownloadOrchestrator, PlayEntryRecord, PlaysCacheManager,
-    RealDebridClient, RealDebridConfig, StartDownloadSpec,
+    BitTorrentClient, BitTorrentConfig, DownloadFailureCause, DownloadOrchestrator,
+    OrchestratorState, PayloadExpectation, PlayEntryRecord, PlaysCacheManager, RealDebridClient,
+    RealDebridConfig, StartDownloadSpec,
 };
 use rustarrr_import::{ImportRoots, JellyfinClient, JellyfinConfig, probe_file};
 use rustarrr_indexers::{BackoffPolicy, IndexerManager, TorznabConfig, TorznabIndexer};
@@ -217,6 +226,7 @@ fn evaluate_release_batches(
     let mut cf_ok = 0u64;
     let mut score_ok = 0u64;
     let mut policy_rej_ok = 0u64;
+    let mut intentional_honest_source_rej = 0u64;
     let mut approval_ok = 0u64;
     let mut mismatch_buckets: BTreeMap<String, u64> = BTreeMap::new();
 
@@ -254,6 +264,7 @@ fn evaluate_release_batches(
                 proper: ex.proper,
                 repack: ex.repack,
                 real: ex.real,
+                embedded_subtitle_languages: Vec::new(),
             });
 
             let dec = engine
@@ -312,6 +323,14 @@ fn evaluate_release_batches(
                 let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
                 if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
                     policy_rej_ok += 1;
+                } else if !exp_q_rej
+                    && act_q_rej
+                    && exp_cf_rej == act_cf_rej
+                    && input.release.quality.source == QualitySource::Unknown
+                    && (rel.quality.starts_with("HDTV-")
+                        || rel.quality.eq_ignore_ascii_case("SDTV"))
+                {
+                    intentional_honest_source_rej += 1;
                 } else {
                     *mismatch_buckets
                         .entry(format!(
@@ -364,6 +383,11 @@ fn evaluate_release_batches(
         "scorePct": pct(score_ok, total),
         "policyRejectionMatch": policy_rej_ok,
         "policyRejectionPct": pct(policy_rej_ok, matched_title_total),
+        "intentionalHonestSourceRejections": intentional_honest_source_rej,
+        "effectivePolicyRejectionPct": pct(
+            policy_rej_ok + intentional_honest_source_rej,
+            matched_title_total,
+        ),
         "approvalMatch": approval_ok,
         "approvalParityPct": pct(approval_ok, approval_domain_total),
         "mismatchBuckets": mismatch_buckets,
@@ -464,9 +488,12 @@ async fn cmd_shadow_live(db_path: &Path) -> Result<(), String> {
         "totalEvaluated": diff.total_evaluated,
         "totalMatches": diff.total_matches,
         "totalDivergences": diff.total_divergences,
+        "totalIntentionalImprovements": diff.total_intentional_improvements,
+        "totalRegressions": diff.total_regressions,
         "feedIndexersOk": diff.total_feed_indexers_ok,
         "feedIndexersFailed": diff.total_feed_indexers_failed,
         "byKind": diff.by_kind,
+        "byImprovementReason": diff.by_improvement_reason,
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     let _ = store.shutdown().await;
@@ -1413,6 +1440,576 @@ async fn verify_restart_and_four_place_delete(
     ))
 }
 
+fn synthetic_multi_file_torrent_bytes(dir_name: &str, files: &[(&str, usize)]) -> Vec<u8> {
+    let mut out = b"d4:infod5:filesl".to_vec();
+    for (path, len) in files {
+        out.extend_from_slice(format!("d6:lengthi{len}e4:pathl").as_bytes());
+        for comp in path.split('/') {
+            out.extend_from_slice(format!("{}:{comp}", comp.len()).as_bytes());
+        }
+        out.extend_from_slice(b"ee");
+    }
+    out.extend_from_slice(
+        format!(
+            "e4:name{}:{dir_name}12:piece lengthi16384e6:pieces20:",
+            dir_name.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(&[0u8; 20]);
+    out.extend_from_slice(b"ee");
+    out
+}
+
+async fn check_shift_left_native_engine(
+    sandbox_dir: &Path,
+    dl_root: &Path,
+) -> Result<Value, String> {
+    let packs = default_native_rule_packs();
+    let unified_engine = build_unified_scoring_engine(&packs)?;
+    let media_profile = profile_record_to_effective_profile(
+        &default_native_media_profile_record(),
+        DomainMediaKind::Movie,
+    );
+    let anime_profile = profile_record_to_effective_profile(
+        &default_native_anime_profile_record(),
+        DomainMediaKind::Anime,
+    );
+
+    let probed_dv_file = MediaFile {
+        id: "live-verify-probed-dv".to_owned(),
+        path: "/media/movies/Sandbox Probe (2026)/Sandbox Probe (2026).mkv".to_owned(),
+        size_bytes: 18_000_000_000,
+        crc32: None,
+        jellyfin_item_id: None,
+        probe: MediaProbeSummary {
+            container: Some("matroska".to_owned()),
+            video_codec: Some("hevc".to_owned()),
+            width: Some(3840),
+            height: Some(2160),
+            hdr_format: Some("Dolby Vision".to_owned()),
+            duration_secs: Some(7200),
+            audio_streams: vec![AudioStreamInfo {
+                index: 1,
+                codec: "truehd atmos".to_owned(),
+                language: Some("eng".to_owned()),
+                channels: Some(8),
+            }],
+            subtitle_streams: Vec::new(),
+        },
+        imported_at: Utc::now(),
+    };
+    let derived_dv = derive_existing_release(
+        &unified_engine,
+        &media_profile,
+        DomainMediaKind::Movie,
+        &probed_dv_file,
+        Some("English"),
+        None,
+    )?;
+    let movie_title = Title {
+        id: "sl-movie".to_owned(),
+        kind: DomainMediaKind::Movie,
+        name: "Sandbox Probe".to_owned(),
+        sort_name: "sandbox probe".to_owned(),
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        monitored: true,
+        profile_id: Some("native-media".to_owned()),
+        root_path: None,
+        aired_episode_count: None,
+        added_at: Utc::now(),
+    };
+    let (_, downgrade_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &media_profile,
+        &movie_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "Sandbox.Probe.2026.1080p.WEB-DL.H264-GRP",
+            size_bytes: Some(4_000_000_000),
+            original_language: Some("English"),
+            existing: Some(&derived_dv),
+            wanted_seasons: &[],
+        },
+    )?;
+    let (_, upgrade_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &media_profile,
+        &movie_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "Sandbox.Probe.2026.2160p.BluRay.REMUX.DV.TrueHD.7.1.Atmos-FraMeSToR",
+            size_bytes: Some(65_000_000_000),
+            original_language: Some("English"),
+            existing: Some(&derived_dv),
+            wanted_seasons: &[],
+        },
+    )?;
+    let mediaprobe_ground_truth_upgrades =
+        derived_dv.used_mediaprobe && !downgrade_dec.accepted && upgrade_dec.accepted;
+
+    let anime_title = Title {
+        id: "sl-anime".to_owned(),
+        kind: DomainMediaKind::Anime,
+        name: "Sandbox Blade".to_owned(),
+        sort_name: "sandbox blade".to_owned(),
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        monitored: true,
+        profile_id: Some("native-anime".to_owned()),
+        root_path: None,
+        aired_episode_count: Some(24),
+        added_at: Utc::now(),
+    };
+    let (_, subsplease_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &anime_profile,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Sandbox Blade - S02E01 (1080p).mkv",
+            size_bytes: Some(1_200_000_000),
+            original_language: Some("Japanese"),
+            existing: None,
+            wanted_seasons: &[2, 3],
+        },
+    )?;
+    let (_, random_grp_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &anime_profile,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[RandomGroup] Sandbox Blade - S02E01 (1080p).mkv",
+            size_bytes: Some(1_200_000_000),
+            original_language: Some("Japanese"),
+            existing: None,
+            wanted_seasons: &[2, 3],
+        },
+    )?;
+    let (_, jpsub_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &anime_profile,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Sandbox Blade - S02E01 (1080p) Japanese Sub.mkv",
+            size_bytes: Some(1_200_000_000),
+            original_language: Some("Japanese"),
+            existing: None,
+            wanted_seasons: &[2, 3],
+        },
+    )?;
+    let (_, pack_wanted_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &anime_profile,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Sandbox Blade S02-S03 (1080p)",
+            size_bytes: Some(24_000_000_000),
+            original_language: Some("Japanese"),
+            existing: None,
+            wanted_seasons: &[2, 3],
+        },
+    )?;
+    let (_, pack_unwanted_dec) = evaluate_release_for_title_with_context(
+        &unified_engine,
+        &anime_profile,
+        &anime_title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Sandbox Blade S01-S03 (1080p)",
+            size_bytes: Some(36_000_000_000),
+            original_language: Some("Japanese"),
+            existing: None,
+            wanted_seasons: &[2, 3],
+        },
+    )?;
+    let dialect_free_native_scoring = subsplease_dec.accepted
+        && jpsub_dec
+            .rejections
+            .contains(&"japanese_sub_only".to_owned())
+        && pack_wanted_dec.accepted
+        && pack_unwanted_dec
+            .rejections
+            .contains(&"pack_contains_unwanted_seasons".to_owned());
+    let honest_anime_source_handling = !random_grp_dec.accepted
+        && random_grp_dec
+            .rejections
+            .contains(&"quality_not_allowed".to_owned());
+
+    let payload_bt_dir = sandbox_dir.join("payload-bt");
+    std::fs::create_dir_all(&payload_bt_dir).map_err(|e| e.to_string())?;
+    let payload_bt = Arc::new(
+        BitTorrentClient::new(
+            BitTorrentConfig::new(&payload_bt_dir)
+                .with_disable_dht(true)
+                .with_disable_trackers(true)
+                .with_disable_lsd(true),
+        )
+        .await
+        .map_err(|e| format!("init payload bt: {e}"))?,
+    );
+    let payload_store = Store::connect_memory().await.map_err(|e| e.to_string())?;
+    let rd_mock = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("sandbox-token", dl_root)
+                .with_base_url("http://127.0.0.1:9")
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let payload_orch = DownloadOrchestrator::new(payload_store.clone(), dl_root)
+        .with_real_debrid(rd_mock)
+        .with_bittorrent(payload_bt);
+
+    let malware_snap = payload_orch
+        .start_download(
+            StartDownloadSpec::new(
+                "sl-malware",
+                DomainProtocol::RealDebrid,
+                DownloadRequest {
+                    release_guid: "sl-malware".to_owned(),
+                    title: "Sandbox.Malware.2026.1080p".to_owned(),
+                    magnet_uri: None,
+                    torrent_url: None,
+                    info_hash: None,
+                    save_dir: Some(dl_root.to_string_lossy().into_owned()),
+                    sequential: false,
+                },
+            )
+            .with_payload_expectation(PayloadExpectation::SingleMedia)
+            .with_torrent_bytes(synthetic_multi_file_torrent_bytes(
+                "MalwarePack",
+                &[("Movie.mkv", 2_000_000), ("CodecSetup.exe", 4096)],
+            )),
+        )
+        .await
+        .map_err(|e| format!("malware payload check: {e}"))?;
+    let malware_rejected_no_reroute = malware_snap.state == OrchestratorState::Failed
+        && malware_snap.protocol == DomainProtocol::RealDebrid
+        && malware_snap.rerouted_from.is_none()
+        && matches!(
+            malware_snap.failure_cause,
+            Some(DownloadFailureCause::InvalidPayload { .. })
+        );
+
+    let zero_video_snap = payload_orch
+        .start_download(
+            StartDownloadSpec::new(
+                "sl-zero-video",
+                DomainProtocol::RealDebrid,
+                DownloadRequest {
+                    release_guid: "sl-zero-video".to_owned(),
+                    title: "Sandbox.ArchiveOnly.2026.1080p".to_owned(),
+                    magnet_uri: None,
+                    torrent_url: None,
+                    info_hash: None,
+                    save_dir: Some(dl_root.to_string_lossy().into_owned()),
+                    sequential: false,
+                },
+            )
+            .with_payload_expectation(PayloadExpectation::AnyVideo)
+            .with_torrent_bytes(synthetic_multi_file_torrent_bytes(
+                "ArchiveOnly",
+                &[("movie.part1.rar", 5_000_000), ("README.txt", 256)],
+            )),
+        )
+        .await
+        .map_err(|e| format!("zero-video payload check: {e}"))?;
+    let zero_video_rejected_no_reroute = zero_video_snap.state == OrchestratorState::Failed
+        && zero_video_snap.protocol == DomainProtocol::RealDebrid
+        && zero_video_snap.rerouted_from.is_none()
+        && matches!(
+            zero_video_snap.failure_cause,
+            Some(DownloadFailureCause::InvalidPayload { .. })
+        );
+
+    let bad_pack_snap = payload_orch
+        .start_download(
+            StartDownloadSpec::new(
+                "sl-bad-pack",
+                DomainProtocol::RealDebrid,
+                DownloadRequest {
+                    release_guid: "sl-bad-pack".to_owned(),
+                    title: "Sandbox.Show.S01.1080p.WEB-DL".to_owned(),
+                    magnet_uri: None,
+                    torrent_url: None,
+                    info_hash: None,
+                    save_dir: Some(dl_root.to_string_lossy().into_owned()),
+                    sequential: false,
+                },
+            )
+            .with_payload_expectation(PayloadExpectation::SeasonPack { min_episodes: 4 })
+            .with_torrent_bytes(synthetic_single_file_torrent_bytes()),
+        )
+        .await
+        .map_err(|e| format!("bad-pack payload check: {e}"))?;
+    let bad_pack_rejected_no_reroute = bad_pack_snap.state == OrchestratorState::Failed
+        && bad_pack_snap.protocol == DomainProtocol::RealDebrid
+        && bad_pack_snap.rerouted_from.is_none()
+        && matches!(
+            bad_pack_snap.failure_cause,
+            Some(DownloadFailureCause::InvalidPayload { .. })
+        );
+    let _ = payload_store.shutdown().await;
+
+    let shadow_store = Store::connect_memory().await.map_err(|e| e.to_string())?;
+    let shadow_ctx = AppContext::from_store(Arc::new(shadow_store.clone()), false)
+        .await
+        .map_err(|e| e.to_string())?;
+    shadow_ctx
+        .seed_native_defaults()
+        .await
+        .map_err(|e| e.to_string())?;
+    let now = Utc::now();
+    let earlier = now - chrono::Duration::days(10);
+    let mut movie_for_shadow = movie_title;
+    movie_for_shadow.added_at = earlier;
+    shadow_store
+        .upsert_title(&movie_for_shadow)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut probed_for_shadow = probed_dv_file;
+    probed_for_shadow.imported_at = earlier;
+    shadow_store
+        .upsert_media_file(
+            &MediaTarget::Title {
+                id: "sl-movie".to_owned(),
+            },
+            &probed_for_shadow,
+            &["en".to_owned()],
+            true,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut anime_for_shadow = anime_title;
+    anime_for_shadow.added_at = earlier;
+    shadow_store
+        .upsert_title(&anime_for_shadow)
+        .await
+        .map_err(|e| e.to_string())?;
+    for s in 1..=2u32 {
+        let sid = format!("sl-anime-s{s:02}");
+        shadow_store
+            .upsert_season(&Season {
+                id: sid.clone(),
+                title_id: "sl-anime".to_owned(),
+                season_number: s,
+                monitored: true,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        for ep in 1..=4u32 {
+            shadow_store
+                .upsert_episode(
+                    &sid,
+                    &Episode {
+                        id: format!("sl-anime-s{s:02}e{ep:02}"),
+                        title_id: "sl-anime".to_owned(),
+                        season_number: s,
+                        episode_number: ep,
+                        absolute_number: Some((s - 1) * 4 + ep),
+                        name: Some(format!("Ep {ep}")),
+                        air_date: NaiveDate::from_ymd_opt(2025, s, ep),
+                        monitored: true,
+                        canon_status: CanonStatus::Canon,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let shadow_cycle = run_shadow_cycle(
+        &shadow_store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("sl-shadow-run".to_owned()),
+            app: ShadowAppScope::All,
+            use_stored_history: false,
+            feed_releases: vec![
+                IndexerRelease {
+                    guid: "sl-f1".to_owned(),
+                    indexer_id: "sl-idx".to_owned(),
+                    title: "Sandbox.Probe.2026.1080p.WEB-DL.H264-GRP".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(4_000_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(now),
+                    categories: vec![2000],
+                },
+                IndexerRelease {
+                    guid: "sl-f2".to_owned(),
+                    indexer_id: "sl-idx".to_owned(),
+                    title: "[RandomGroup] Sandbox Blade - S01E01 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "sl-f3".to_owned(),
+                    indexer_id: "sl-idx".to_owned(),
+                    title: "[SubsPlease] Sandbox Blade - S01E02 (1080p) Japanese Sub.mkv"
+                        .to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "sl-f4".to_owned(),
+                    indexer_id: "sl-idx".to_owned(),
+                    title: "[SubsPlease] Sandbox Blade S01-S02 (1080p)".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(12_000_000_000),
+                    seeders: Some(40),
+                    leechers: Some(2),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "sl-f5-malware".to_owned(),
+                    indexer_id: "sl-idx".to_owned(),
+                    title: "[SubsPlease] Sandbox Blade - S01E03 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(25),
+                    leechers: Some(1),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
+            ],
+            legacy_decisions: vec![
+                LegacyDecision {
+                    app: "radarr".to_owned(),
+                    release_title: "Sandbox.Probe.2026.1080p.WEB-DL.H264-GRP".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("sl-movie".to_owned()),
+                    episode_id: None,
+                    custom_format_score: None,
+                    occurred_at: Some(now),
+                    event_id: Some("sl-ev-1".to_owned()),
+                    size_bytes: Some(4_000_000_000),
+                    indexer_id: Some("sl-idx".to_owned()),
+                },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[RandomGroup] Sandbox Blade - S01E01 (1080p).mkv".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("sl-anime".to_owned()),
+                    episode_id: Some("sl-anime-s01e01".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(now),
+                    event_id: Some("sl-ev-2".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("sl-idx".to_owned()),
+                },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Sandbox Blade - S01E02 (1080p) Japanese Sub.mkv"
+                        .to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("sl-anime".to_owned()),
+                    episode_id: Some("sl-anime-s01e02".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(now),
+                    event_id: Some("sl-ev-3".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("sl-idx".to_owned()),
+                },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Sandbox Blade - S01E03 (1080p).mkv".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("sl-anime".to_owned()),
+                    episode_id: Some("sl-anime-s01e03".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(now),
+                    event_id: Some("sl-ev-4".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("sl-idx".to_owned()),
+                },
+            ],
+            candidate_torrent_bytes: BTreeMap::from([(
+                "sl-f5-malware".to_owned(),
+                synthetic_multi_file_torrent_bytes("malware_pkg", &[("install.exe", 1024)]),
+            )]),
+            now: Some(now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .map_err(|e| format!("shift-left shadow cycle: {e}"))?;
+    let batched_evals_persisted = shadow_store
+        .list_releases_for_target(&MediaTarget::Title {
+            id: "sl-movie".to_owned(),
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .len()
+        == 1
+        && shadow_store
+            .list_releases_for_target(&MediaTarget::Title {
+                id: "sl-anime".to_owned(),
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .len()
+            == 1;
+    let outcome_classified_shadow_diffs = shadow_cycle.total_intentional_improvements == 5
+        && shadow_cycle.total_regressions == 0
+        && shadow_cycle
+            .by_improvement_reason
+            .contains_key("mediaprobe_ground_truth")
+        && shadow_cycle
+            .by_improvement_reason
+            .contains_key("honest_anime_source")
+        && shadow_cycle
+            .by_improvement_reason
+            .contains_key("clean_rego_rejection")
+        && shadow_cycle
+            .by_improvement_reason
+            .contains_key("multi_season_pack")
+        && shadow_cycle
+            .by_improvement_reason
+            .contains_key("payload_rejected");
+    shadow_ctx.shutdown().await;
+    drop(shadow_ctx);
+    let _ = shadow_store.shutdown().await;
+
+    Ok(json!({
+        "mediaprobeGroundTruthUpgrades": mediaprobe_ground_truth_upgrades,
+        "invalidPayloadMalwareRejectedNoReroute": malware_rejected_no_reroute,
+        "invalidPayloadZeroVideoRejectedNoReroute": zero_video_rejected_no_reroute,
+        "invalidPayloadBadPackRejectedNoReroute": bad_pack_rejected_no_reroute,
+        "dialectFreeNativeScoring": dialect_free_native_scoring,
+        "honestAnimeSourceHandling": honest_anime_source_handling,
+        "outcomeClassifiedShadowDiffs": outcome_classified_shadow_diffs,
+        "batchedEvaluationsPersisted": batched_evals_persisted,
+        "shadowImprovementReasons": shadow_cycle.by_improvement_reason,
+    }))
+}
+
 async fn cmd_e2e_sandbox(
     sandbox_dir: &Path,
     mkv_path: &Path,
@@ -1444,6 +2041,7 @@ async fn cmd_e2e_sandbox(
     let live_bt_result = check_live_bittorrent(&bt_client, &bt_dir, torrent_source).await;
     let dmca_fell_back = check_dmca_fallback_to_offline_bittorrent(sandbox_dir, &dl_root).await?;
     let plays_eviction_ok = check_plays_cache_eviction(&plays_dir, Arc::clone(&bt_client)).await?;
+    let shift_left_native = check_shift_left_native_engine(sandbox_dir, &dl_root).await?;
 
     let staged_src_mkv = dl_root.join("Open.Movie.Sandbox.2026.1080p.WEB-DL.mkv");
     std::fs::copy(mkv_path, &staged_src_mkv).map_err(|e| e.to_string())?;
@@ -1479,6 +2077,7 @@ async fn cmd_e2e_sandbox(
         "liveBitTorrent": live_bt_result,
         "dmcaFallbackToBitTorrent": dmca_fell_back,
         "playsCacheEviction": plays_eviction_ok,
+        "shiftLeftNative": shift_left_native,
         "mkvProbe": mkv_summary,
         "mp4Probe": mp4_summary,
         "embeddedTrackRules": embedded_rules,

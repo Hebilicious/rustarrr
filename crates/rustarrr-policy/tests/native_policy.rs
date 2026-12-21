@@ -503,6 +503,7 @@ fn native_attribute_weighted_ranks_without_quality_group_hacks_and_preserves_leg
         proper: false,
         repack: false,
         real: 0,
+        embedded_subtitle_languages: Vec::new(),
     });
     let bd_dec = engine
         .evaluate_native(&profile, &bd_over_webdl)
@@ -517,6 +518,7 @@ fn native_attribute_weighted_ranks_without_quality_group_hacks_and_preserves_leg
         proper: false,
         repack: false,
         real: 0,
+        embedded_subtitle_languages: Vec::new(),
     });
     assert!(
         engine
@@ -547,6 +549,7 @@ fn proper_and_repack_upgrades_are_policy_controlled() {
         proper: false,
         repack: false,
         real: 0,
+        embedded_subtitle_languages: Vec::new(),
     };
 
     let mut same_repack = make_release(
