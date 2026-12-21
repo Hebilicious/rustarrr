@@ -25,10 +25,18 @@ pub struct FribbSeasonRef {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FribbEpisodeOffset {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nonneg_u32")]
     pub tvdb: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nonneg_u32")]
     pub tmdb: Option<u32>,
+}
+
+fn deserialize_nonneg_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw: Option<i64> = Option::deserialize(deserializer)?;
+    Ok(raw.and_then(|v| u32::try_from(v).ok()))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,9 +76,30 @@ impl FribbEntry {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
+enum RawFribbMovieId {
+    Single(u64),
+    Many(Vec<u64>),
+    Str(String),
+}
+
+impl RawFribbMovieId {
+    fn first_id(self) -> Option<u64> {
+        match self {
+            Self::Single(id) => Some(id),
+            Self::Many(ids) => ids.into_iter().next(),
+            Self::Str(s) => s.trim().parse::<u64>().ok(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
 enum RawFribbTmdb {
     Id(u64),
-    Typed { tv: Option<u64>, movie: Option<u64> },
+    Typed {
+        tv: Option<u64>,
+        movie: Option<RawFribbMovieId>,
+    },
     Str(String),
 }
 
@@ -81,7 +110,7 @@ where
     let raw: Option<RawFribbTmdb> = Option::deserialize(deserializer)?;
     Ok(match raw {
         Some(RawFribbTmdb::Id(id)) => Some(id),
-        Some(RawFribbTmdb::Typed { tv, movie }) => tv.or(movie),
+        Some(RawFribbTmdb::Typed { tv, movie }) => tv.or_else(|| movie.and_then(|m| m.first_id())),
         Some(RawFribbTmdb::Str(s)) => s.trim().parse::<u64>().ok(),
         None => None,
     })

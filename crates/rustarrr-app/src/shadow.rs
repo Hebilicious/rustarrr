@@ -6,6 +6,7 @@ use rustarrr_domain::{
     Episode, EpisodeMetadata, IndexerRelease, MediaKind, ParsedRelease, PolicyDecision,
     QualitySource, ReleaseType, Resolution, RuleScore, Season, Title, TitleMetadata,
 };
+use rustarrr_download::{DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, inspect_torrent_bytes};
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
 use rustarrr_meta::evaluate_aired_guard;
 use rustarrr_parse::parse_release;
@@ -16,7 +17,7 @@ use rustarrr_store::{
     Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
@@ -25,7 +26,8 @@ use crate::engines::{
     DerivedExistingRelease, EffectiveQualityProfile,
     build_scoring_engine as build_app_scoring_engine, build_unified_scoring_engine,
     compute_wanted_seasons, derive_existing_release, derive_existing_release_filename_only,
-    profile_record_to_effective_profile, select_existing_media_file_for_release,
+    payload_expectation_for_release, profile_record_to_effective_profile,
+    recorded_release_title_for_media_file, select_existing_media_file_for_release,
 };
 use crate::importer::{
     AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex, redact_inline_urls,
@@ -171,6 +173,7 @@ pub struct ShadowCycleConfig {
     pub use_stored_history: bool,
     pub feed_releases: Vec<IndexerRelease>,
     pub legacy_decisions: Vec<LegacyDecision>,
+    pub candidate_torrent_bytes: BTreeMap<String, Vec<u8>>,
     pub now: Option<DateTime<Utc>>,
     pub timeout_secs: u64,
 }
@@ -186,6 +189,7 @@ impl Default for ShadowCycleConfig {
             use_stored_history: true,
             feed_releases: Vec::new(),
             legacy_decisions: Vec::new(),
+            candidate_torrent_bytes: BTreeMap::new(),
             now: None,
             timeout_secs: 30,
         }
@@ -351,6 +355,7 @@ pub async fn run_shadow_cycle(
     let mut seasons_by_title: HashMap<String, Vec<Season>> = HashMap::new();
     let mut episodes_by_title: HashMap<String, Vec<Episode>> = HashMap::new();
     let mut media_files_by_title: HashMap<String, Vec<MediaFileRecord>> = HashMap::new();
+    let mut history_by_title: HashMap<String, Vec<HistoryEntryRecord>> = HashMap::new();
     for title in &titles {
         if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
             let seasons = store.list_seasons_for_title(&title.id).await?;
@@ -361,6 +366,47 @@ pub async fn run_shadow_cycle(
         let files = store.list_media_files_for_title(&title.id).await?;
         if !files.is_empty() {
             media_files_by_title.insert(title.id.clone(), files);
+            let title_history = store.list_history_for_title(&title.id, 200).await?;
+            if !title_history.is_empty() {
+                history_by_title.insert(title.id.clone(), title_history);
+            }
+        }
+    }
+
+    let mut invalid_payload_by_guid: HashMap<String, String> = HashMap::new();
+    let mut invalid_payload_by_hash: HashMap<String, String> = HashMap::new();
+    let mut invalid_payload_by_title: HashMap<String, String> = HashMap::new();
+    for checkpoint in store.list_download_checkpoints().await? {
+        let Some(cause) = checkpoint.failure_cause.as_ref() else {
+            continue;
+        };
+        if cause.get("_tag").and_then(Value::as_str) != Some("invalid_payload") {
+            continue;
+        }
+        let reason = cause
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("invalid torrent payload")
+            .to_owned();
+        if let Some(req) = checkpoint.request.as_ref() {
+            if let Some(guid) = req
+                .get("release_guid")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                invalid_payload_by_guid.insert(guid.to_owned(), reason.clone());
+            }
+            if let Some(hash) = req
+                .get("info_hash")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                invalid_payload_by_hash.insert(hash.to_ascii_lowercase(), reason.clone());
+            }
+        }
+        let key = normalize_release_key(&checkpoint.item.name);
+        if !key.is_empty() {
+            invalid_payload_by_title.insert(key, reason);
         }
     }
 
@@ -670,19 +716,24 @@ pub async fn run_shadow_cycle(
                     .is_none_or(|t| mf.file.imported_at < t)
         });
 
+        let title_history = history_by_title
+            .get(&title.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let orig_lang = original_languages.get(&title.id).map(String::as_str);
         let derived_existing = existing_mf.and_then(|mf| {
             let cache_key = (mf.file.id.clone(), profile_key.clone());
             if let Some(cached) = derived_existing_cache.get(&cache_key) {
                 return Some(cached.clone());
             }
+            let recorded_title = recorded_release_title_for_media_file(mf, title_history);
             let derived = derive_existing_release(
                 engine,
                 &effective_profile,
                 title.kind,
                 &mf.file,
                 orig_lang,
-                None,
+                recorded_title,
             )
             .ok()?;
             derived_existing_cache.insert(cache_key, derived.clone());
@@ -711,13 +762,14 @@ pub async fn run_shadow_cycle(
             let filename_only = if let Some(cached) = derived_filename_cache.get(&cache_key) {
                 Some(cached.clone())
             } else {
+                let recorded_title = recorded_release_title_for_media_file(mf, title_history);
                 derive_existing_release_filename_only(
                     engine,
                     &effective_profile,
                     title.kind,
                     &mf.file,
                     orig_lang,
-                    None,
+                    recorded_title,
                 )
                 .ok()
                 .inspect(|d| {
@@ -739,15 +791,56 @@ pub async fn run_shadow_cycle(
             false
         };
 
+        let mut payload_rejections: Vec<String> = Vec::new();
+        let candidate_torrent = config
+            .candidate_torrent_bytes
+            .get(&release.guid)
+            .or_else(|| {
+                release
+                    .info_hash
+                    .as_deref()
+                    .and_then(|h| config.candidate_torrent_bytes.get(h))
+            });
+        if let Some(torrent_bytes) = candidate_torrent {
+            let expectation = payload_expectation_for_release(
+                title.kind,
+                &parsed,
+                title_episodes,
+                &target,
+                started_at,
+            );
+            if let Err(rej) = inspect_torrent_bytes(
+                torrent_bytes,
+                expectation,
+                DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+            ) {
+                payload_rejections.push(format!("payload_rejected: {rej}"));
+            }
+        } else if let Some(reason) = invalid_payload_by_guid
+            .get(&release.guid)
+            .or_else(|| {
+                release
+                    .info_hash
+                    .as_deref()
+                    .and_then(|h| invalid_payload_by_hash.get(&h.to_ascii_lowercase()))
+            })
+            .or_else(|| invalid_payload_by_title.get(&normalize_release_key(&release.title)))
+        {
+            payload_rejections.push(format!("payload_rejected: {reason}"));
+        }
+
         let mut combined_rejections = policy_decision.rejections.clone();
         combined_rejections.extend(aired_guard_rejections.iter().cloned());
+        combined_rejections.extend(payload_rejections.iter().cloned());
         if candidate.ambiguous_match {
             combined_rejections.push(
                 "ambiguous_legacy_match: multiple feed candidates share release title without disambiguating indexer/size"
                     .to_owned(),
             );
         }
-        let final_accepted = policy_decision.accepted && aired_guard_rejections.is_empty();
+        let final_accepted = policy_decision.accepted
+            && aired_guard_rejections.is_empty()
+            && payload_rejections.is_empty();
         let final_decision = PolicyDecision {
             accepted: final_accepted,
             total_score: policy_decision.total_score,
@@ -788,6 +881,7 @@ pub async fn run_shadow_cycle(
                 final_accepted,
                 policy_accepted: policy_decision.accepted,
                 aired_guard_rejected: !aired_guard_rejections.is_empty(),
+                payload_rejected: !payload_rejections.is_empty(),
                 mediaprobe_changed_decision,
                 policy_rejections: &policy_decision.rejections,
                 score: final_decision.total_score,
@@ -1175,6 +1269,7 @@ struct DivergenceObservation<'a> {
     final_accepted: bool,
     policy_accepted: bool,
     aired_guard_rejected: bool,
+    payload_rejected: bool,
     mediaprobe_changed_decision: bool,
     policy_rejections: &'a [String],
     score: i32,
@@ -1196,10 +1291,11 @@ fn classify_divergence(
             }
         }
         (false, LegacyAction::Grabbed) => {
-            if obs
-                .policy_rejections
-                .iter()
-                .any(|r| r.starts_with("payload_rejected:"))
+            if obs.payload_rejected
+                || obs
+                    .policy_rejections
+                    .iter()
+                    .any(|r| r.starts_with("payload_rejected:"))
             {
                 (
                     DivergenceKind::IntentionalImprovement,

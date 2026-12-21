@@ -264,6 +264,7 @@ fn evaluate_release_batches(
                 proper: ex.proper,
                 repack: ex.repack,
                 real: ex.real,
+                embedded_subtitle_languages: Vec::new(),
             });
 
             let dec = engine
@@ -1884,6 +1885,19 @@ async fn check_shift_left_native_engine(
                     published_at: Some(now),
                     categories: vec![5070],
                 },
+                IndexerRelease {
+                    guid: "sl-f5-malware".to_owned(),
+                    indexer_id: "sl-idx".to_owned(),
+                    title: "[SubsPlease] Sandbox Blade - S01E03 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(25),
+                    leechers: Some(1),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
             ],
             legacy_decisions: vec![
                 LegacyDecision {
@@ -1923,7 +1937,23 @@ async fn check_shift_left_native_engine(
                     size_bytes: Some(1_100_000_000),
                     indexer_id: Some("sl-idx".to_owned()),
                 },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Sandbox Blade - S01E03 (1080p).mkv".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("sl-anime".to_owned()),
+                    episode_id: Some("sl-anime-s01e03".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(now),
+                    event_id: Some("sl-ev-4".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("sl-idx".to_owned()),
+                },
             ],
+            candidate_torrent_bytes: BTreeMap::from([(
+                "sl-f5-malware".to_owned(),
+                synthetic_multi_file_torrent_bytes("malware_pkg", &[("install.exe", 1024)]),
+            )]),
             now: Some(now),
             ..ShadowCycleConfig::default()
         },
@@ -1946,7 +1976,7 @@ async fn check_shift_left_native_engine(
             .map_err(|e| e.to_string())?
             .len()
             == 1;
-    let outcome_classified_shadow_diffs = shadow_cycle.total_intentional_improvements == 4
+    let outcome_classified_shadow_diffs = shadow_cycle.total_intentional_improvements == 5
         && shadow_cycle.total_regressions == 0
         && shadow_cycle
             .by_improvement_reason
@@ -1959,7 +1989,10 @@ async fn check_shift_left_native_engine(
             .contains_key("clean_rego_rejection")
         && shadow_cycle
             .by_improvement_reason
-            .contains_key("multi_season_pack");
+            .contains_key("multi_season_pack")
+        && shadow_cycle
+            .by_improvement_reason
+            .contains_key("payload_rejected");
     shadow_ctx.shutdown().await;
     drop(shadow_ctx);
     let _ = shadow_store.shutdown().await;

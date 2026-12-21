@@ -1176,6 +1176,19 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
                     published_at: Some(fixed_now),
                     categories: vec![5070],
                 },
+                IndexerRelease {
+                    guid: "rel-bad-payload".to_owned(),
+                    indexer_id: "idx-1".to_owned(),
+                    title: "[SubsPlease] Skyline Knights - S01E03 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(fixed_now),
+                    categories: vec![5070],
+                },
             ],
             legacy_decisions: vec![
                 LegacyDecision {
@@ -1215,7 +1228,23 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
                     size_bytes: Some(1_100_000_000),
                     indexer_id: Some("idx-1".to_owned()),
                 },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Skyline Knights - S01E03 (1080p).mkv".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("anime-outcome".to_owned()),
+                    episode_id: Some("anime-outcome-s01e03".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(fixed_now),
+                    event_id: Some("ev-4".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("idx-1".to_owned()),
+                },
             ],
+            candidate_torrent_bytes: BTreeMap::from([(
+                "rel-bad-payload".to_owned(),
+                b"d4:infod5:filesld6:lengthi1024e4:pathl11:install.exeeee4:name11:malware_pkg12:piece lengthi16384e6:pieces20:12345678901234567890ee".to_vec(),
+            )]),
             now: Some(fixed_now),
             ..ShadowCycleConfig::default()
         },
@@ -1223,8 +1252,8 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
     .await
     .expect("run outcome shadow cycle");
 
-    assert_eq!(cycle.evaluations.len(), 4);
-    assert_eq!(cycle.total_intentional_improvements, 4);
+    assert_eq!(cycle.evaluations.len(), 5);
+    assert_eq!(cycle.total_intentional_improvements, 5);
     assert_eq!(cycle.total_regressions, 0);
     assert_eq!(
         cycle.by_improvement_reason.get("mediaprobe_ground_truth"),
@@ -1250,6 +1279,12 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
         "reasons: {:?}",
         cycle.by_improvement_reason
     );
+    assert_eq!(
+        cycle.by_improvement_reason.get("payload_rejected"),
+        Some(&1),
+        "reasons: {:?}",
+        cycle.by_improvement_reason
+    );
 
     let report = rustarrr_app::shadow::build_shadow_diff_report(
         &store,
@@ -1259,8 +1294,8 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
     )
     .await
     .expect("build diff report");
-    assert_eq!(report.total_divergences, 4);
-    assert_eq!(report.total_intentional_improvements, 4);
+    assert_eq!(report.total_divergences, 5);
+    assert_eq!(report.total_intentional_improvements, 5);
     assert_eq!(report.total_regressions, 0);
     assert!(
         report

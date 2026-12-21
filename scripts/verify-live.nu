@@ -428,7 +428,9 @@ def run-meta-phase [rustarrr_bin: string, sandbox: string] {
             and ($series.titleId | str starts-with "tvdb:")
             and ($anime.titleId | str starts-with "anilist:")
             and (($got_anime.externalIds.anilist? | default 0) > 0)
+            and ((($got_anime.externalIds.tvdb? | default 0) > 0) or (($got_anime.externalIds.anidb? | default 0) > 0) or (($got_anime.externalIds.tmdb? | default 0) > 0))
             and (($got_series.episodes | length) > 0)
+            and (($got_anime.episodes | length) > 0)
             and (($got_anime.airedEpisodeCount? | default 0) > 0)
         )
         {

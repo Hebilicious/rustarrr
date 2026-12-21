@@ -2224,3 +2224,279 @@ async fn anilist_first_anime_title_find_prefers_anilist_id_and_preserves_cross_i
 
     ctx.shutdown().await;
 }
+
+#[tokio::test]
+async fn directory_import_never_replaces_wrong_episode_when_target_is_zero_byte_placeholder() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dl_root = tmp.path().join("downloads");
+    let lib_root = tmp.path().join("library");
+    let pack_dir = dl_root.join("Show.S01.1080p");
+    std::fs::create_dir_all(&pack_dir).expect("mkdir pack");
+    std::fs::create_dir_all(&lib_root).expect("mkdir lib");
+
+    std::fs::write(pack_dir.join("Show.S01E01.1080p.WEB-DL-GRP.mkv"), b"").expect("placeholder e1");
+    std::fs::write(
+        pack_dir.join("Show.S01E02.1080p.WEB-DL-GRP.mkv"),
+        b"not-empty-episode-two-payload",
+    )
+    .expect("real e2");
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let roots = ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]);
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_import_roots(roots),
+    );
+    ctx.library_add(LibraryAddInput {
+        title_id: "tvdb:99001".to_owned(),
+        kind: MediaKind::Series,
+        name: "Placeholder Guard Show".to_owned(),
+        year: Some(2025),
+        profile_id: None,
+        monitored: Some(true),
+        seasons: None,
+        search_now: None,
+    })
+    .await
+    .expect("add series");
+
+    let err = ctx
+        .library_import(LibraryImportInput {
+            title_id: "tvdb:99001".to_owned(),
+            source_path: pack_dir.to_string_lossy().into_owned(),
+            season: Some(1),
+            episode: Some(1),
+            hardlink: Some(false),
+        })
+        .await
+        .expect_err("importing S01E01 when only S01E02 is non-empty must fail");
+    assert!(
+        format!("{err:?}").contains("S01E01"),
+        "expected S01E01 mismatch error, got {err:?}"
+    );
+
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_profile_edits_release_provenance_and_embedded_subtitles_affect_policy() {
+    use rustarrr_app::engines::{
+        ReleaseEvalContext, build_scoring_engine_for_profile, derive_existing_release,
+        evaluate_release_for_title_with_context, profile_record_to_effective_profile,
+        recorded_release_title_for_media_file,
+    };
+    use rustarrr_domain::{
+        AudioStreamInfo, MediaFile, MediaProbeSummary, QualitySource, SubtitleStreamInfo,
+    };
+
+    let tmp = TempDir::new().expect("tempdir");
+    let dl_root = tmp.path().join("downloads");
+    let lib_root = tmp.path().join("library");
+    std::fs::create_dir_all(&dl_root).expect("mkdir dl");
+    std::fs::create_dir_all(&lib_root).expect("mkdir lib");
+
+    let src_file = dl_root.join("Origin.Film.2025.1080p.BluRay.x264-KeepGrp.mkv");
+    std::fs::write(&src_file, build_test_mkv()).expect("write src");
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let roots = ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]);
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_import_roots(roots),
+    );
+    ctx.seed_native_defaults().await.expect("seed native");
+
+    let updated = ctx
+        .profile_set(ProfileSetInput {
+            profile_id: "native-media".to_owned(),
+            name: "Native Media Locked".to_owned(),
+            cutoff: "Bluray-1080p".to_owned(),
+            upgrade_allowed: false,
+            min_custom_format_score: 500,
+            wanted_subtitle_languages: vec!["en".to_owned()],
+        })
+        .await
+        .expect("profile_set");
+    assert!(!updated.profile.upgrade_allowed);
+
+    let saved_profile = store
+        .get_profile("native-media")
+        .await
+        .expect("get profile")
+        .expect("native-media exists");
+    let eff = profile_record_to_effective_profile(&saved_profile, DomainMediaKind::Movie);
+    assert!(!eff.policy_profile().upgrade_allowed);
+    assert_eq!(eff.policy_profile().min_format_score, 500);
+    assert_eq!(
+        eff.policy_profile().cutoff_name.as_deref(),
+        Some("Bluray-1080p")
+    );
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "tmdb:77001".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Origin Film".to_owned(),
+        year: Some(2025),
+        profile_id: Some("native-media".to_owned()),
+        monitored: Some(true),
+        seasons: None,
+        search_now: None,
+    })
+    .await
+    .expect("add movie");
+
+    ctx.library_import(LibraryImportInput {
+        title_id: "tmdb:77001".to_owned(),
+        source_path: src_file.to_string_lossy().into_owned(),
+        season: None,
+        episode: None,
+        hardlink: Some(false),
+    })
+    .await
+    .expect("import movie");
+
+    let mfs = store
+        .list_media_files_for_title("tmdb:77001")
+        .await
+        .expect("list media files");
+    let history = store
+        .list_history_for_title("tmdb:77001", 50)
+        .await
+        .expect("list history");
+    let recorded = recorded_release_title_for_media_file(&mfs[0], &history);
+    assert_eq!(
+        recorded,
+        Some("Origin.Film.2025.1080p.BluRay.x264-KeepGrp.mkv")
+    );
+
+    let sub_rego = r#"package rustarrr.rules
+import rego.v1
+
+rule_scores contains {"rule_name": "Has Embedded Thai Sub", "score": 300} if {
+    "thai" in input.release.embedded_subtitle_languages
+}
+
+custom_rejections contains "existing_already_has_thai_sub" if {
+    input.existing != null
+    "thai" in input.existing.embedded_subtitle_languages
+}
+"#;
+    ctx.policy_set(PolicySetInput {
+        policy_id: "embedded_sub_rule".to_owned(),
+        name: "Embedded Sub Rule".to_owned(),
+        kind: PolicyKind::Scoring,
+        rego_source: sub_rego.to_owned(),
+        enabled: true,
+    })
+    .await
+    .expect("policy_set");
+
+    let packs = store.list_rule_packs().await.expect("packs");
+    let engine = build_scoring_engine_for_profile(&eff, DomainMediaKind::Movie, &packs)
+        .expect("build engine");
+
+    let mut probed_mf = mfs[0].file.clone();
+    probed_mf.probe = MediaProbeSummary {
+        container: Some("matroska".to_owned()),
+        video_codec: Some("h264".to_owned()),
+        width: Some(1920),
+        height: Some(1080),
+        hdr_format: None,
+        duration_secs: Some(6000),
+        audio_streams: vec![AudioStreamInfo {
+            index: 1,
+            codec: "aac".to_owned(),
+            language: Some("eng".to_owned()),
+            channels: Some(2),
+        }],
+        subtitle_streams: vec![SubtitleStreamInfo {
+            index: 2,
+            codec: "subrip".to_owned(),
+            language: Some("tha".to_owned()),
+            title: Some("Thai".to_owned()),
+            forced: false,
+            default: true,
+        }],
+    };
+
+    let derived_with_prov = derive_existing_release(
+        &engine,
+        &eff,
+        DomainMediaKind::Movie,
+        &probed_mf,
+        Some("English"),
+        recorded,
+    )
+    .expect("derive with provenance");
+    assert_eq!(derived_with_prov.release_group.as_deref(), Some("KeepGrp"));
+    assert_eq!(
+        derived_with_prov.parsed.quality.source,
+        QualitySource::Bluray
+    );
+    assert_eq!(
+        derived_with_prov.existing.embedded_subtitle_languages,
+        vec!["Thai".to_owned()]
+    );
+
+    let unknown_source_file = MediaFile {
+        path: "/library/Mystery (2025)/Mystery (2025).mkv".to_owned(),
+        ..probed_mf.clone()
+    };
+    let derived_no_prov = derive_existing_release(
+        &engine,
+        &eff,
+        DomainMediaKind::Movie,
+        &unknown_source_file,
+        Some("English"),
+        None,
+    )
+    .expect("derive without provenance");
+    assert_eq!(
+        derived_no_prov.parsed.quality.source,
+        QualitySource::Unknown,
+        "lossy-audio file without provenance must stay QualitySource::Unknown, not fabricate WebDl"
+    );
+
+    let title = store
+        .get_title("tmdb:77001")
+        .await
+        .expect("get title")
+        .expect("title");
+    let (_, cand_dec) = evaluate_release_for_title_with_context(
+        &engine,
+        &eff,
+        &title,
+        &[],
+        &ReleaseEvalContext {
+            release_title: "Origin.Film.2025.2160p.WEB-DL.DV.H265-NTb",
+            size_bytes: Some(15_000_000_000),
+            original_language: Some("English"),
+            existing: Some(&derived_with_prov),
+            wanted_seasons: &[],
+        },
+    )
+    .expect("eval candidate");
+    assert!(!cand_dec.accepted);
+    assert!(
+        cand_dec
+            .rejections
+            .iter()
+            .any(|r| r == "upgrades_not_allowed"),
+        "profile_set upgrade_allowed=false must block upgrades: {:?}",
+        cand_dec.rejections
+    );
+    assert!(
+        cand_dec
+            .rejections
+            .iter()
+            .any(|r| r == "existing_already_has_thai_sub"),
+        "embedded subtitle ground truth must reach policy evaluation: {:?}",
+        cand_dec.rejections
+    );
+
+    ctx.shutdown().await;
+}

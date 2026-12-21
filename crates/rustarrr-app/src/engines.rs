@@ -30,7 +30,9 @@ use rustarrr_policy::{
     ReleaseEvaluationInput, ScoringEngine, ScoringMode, native_anime_profile, native_media_profile,
     native_seadex_anime_pack, native_trash_pack,
 };
-use rustarrr_store::{IndexerRecord, MediaFileRecord, MediaTarget, ProfileRecord, RulePackRecord};
+use rustarrr_store::{
+    HistoryEntryRecord, IndexerRecord, MediaFileRecord, MediaTarget, ProfileRecord, RulePackRecord,
+};
 use serde_json::{Value, json};
 
 use crate::schema::{
@@ -264,7 +266,7 @@ pub fn default_native_media_profile_record() -> ProfileRecord {
         upgrade_allowed: native.profile.upgrade_allowed,
         required_subtitle_languages: vec!["en".to_owned()],
         config: json!({
-            "cutoff": "Remux-2160p",
+            "cutoff": "",
             "min_format_score": native.profile.min_format_score,
             "cutoff_format_score": native.profile.cutoff_format_score,
             "min_upgrade_format_score": native.profile.min_upgrade_format_score,
@@ -456,20 +458,52 @@ pub fn default_quality_items(dialect: AppDialect) -> Vec<QualityProfileItem> {
     ]
 }
 
+fn overlay_profile_record_fields(
+    profile: &mut PolicyQualityProfile,
+    record: &ProfileRecord,
+    dialect: AppDialect,
+) {
+    profile.name = record.name.clone();
+    profile.upgrade_allowed = record.upgrade_allowed;
+    if let Some(raw_cutoff) = record.config.get("cutoff_name").and_then(Value::as_str) {
+        let trimmed = raw_cutoff.trim();
+        profile.cutoff_name =
+            (!trimmed.is_empty()).then(|| normalize_cutoff_name(trimmed, dialect));
+    }
+    if let Some(min_score) = record
+        .config
+        .get("min_format_score")
+        .or_else(|| record.config.get("min_custom_format_score"))
+        .and_then(Value::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
+    {
+        profile.min_format_score = min_score;
+    }
+    if let Some(cutoff_score) = record
+        .config
+        .get("cutoff_format_score")
+        .and_then(Value::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
+    {
+        profile.cutoff_format_score = cutoff_score;
+    }
+}
+
 pub fn profile_record_to_policy_profile(
     record: &ProfileRecord,
     kind: DomainMediaKind,
 ) -> PolicyQualityProfile {
-    if let Some(raw_profile) = record.config.get("policy_profile")
-        && let Ok(parsed) = serde_json::from_value::<PolicyQualityProfile>(raw_profile.clone())
-    {
-        return parsed;
-    }
-
     let dialect = match kind {
         DomainMediaKind::Movie => AppDialect::Radarr,
         DomainMediaKind::Series | DomainMediaKind::Anime => AppDialect::Sonarr,
     };
+
+    if let Some(raw_profile) = record.config.get("policy_profile")
+        && let Ok(mut parsed) = serde_json::from_value::<PolicyQualityProfile>(raw_profile.clone())
+    {
+        overlay_profile_record_fields(&mut parsed, record, dialect);
+        return parsed;
+    }
 
     let items = record
         .config
@@ -569,8 +603,9 @@ pub fn profile_record_to_effective_profile(
     kind: DomainMediaKind,
 ) -> EffectiveQualityProfile {
     if let Some(raw_native) = record.config.get("native_profile")
-        && let Ok(parsed) = serde_json::from_value::<NativeQualityProfile>(raw_native.clone())
+        && let Ok(mut parsed) = serde_json::from_value::<NativeQualityProfile>(raw_native.clone())
     {
+        overlay_profile_record_fields(&mut parsed.profile, record, AppDialect::Radarr);
         return EffectiveQualityProfile::Native(parsed);
     }
 
@@ -611,8 +646,13 @@ pub fn profile_record_to_effective_profile(
     }
 
     if let Some(raw_profile) = record.config.get("policy_profile")
-        && let Ok(parsed) = serde_json::from_value::<PolicyQualityProfile>(raw_profile.clone())
+        && let Ok(mut parsed) = serde_json::from_value::<PolicyQualityProfile>(raw_profile.clone())
     {
+        let dialect = match kind {
+            DomainMediaKind::Movie => AppDialect::Radarr,
+            DomainMediaKind::Series | DomainMediaKind::Anime => AppDialect::Sonarr,
+        };
+        overlay_profile_record_fields(&mut parsed, record, dialect);
         return EffectiveQualityProfile::Legacy(parsed);
     }
 
@@ -630,7 +670,6 @@ pub struct DerivedExistingRelease {
     pub existing: ExistingRelease,
     pub release_group: Option<String>,
     pub used_mediaprobe: bool,
-    pub embedded_subtitle_languages: Vec<String>,
     pub parsed: ParsedRelease,
 }
 
@@ -826,11 +865,79 @@ fn infer_source_from_probe(
         }
         return QualitySource::Bluray;
     }
-    if resolution != Resolution::Unknown {
-        QualitySource::WebDl
-    } else {
-        QualitySource::Unknown
+    QualitySource::Unknown
+}
+
+fn clean_history_source_title(raw: &str) -> Option<&str> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("Imported ")
+        .unwrap_or(raw.trim())
+        .trim();
+    if trimmed.is_empty() {
+        return None;
     }
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        Some(trimmed)
+    }
+}
+
+pub fn recorded_release_title_for_media_file<'a>(
+    mf: &MediaFileRecord,
+    history: &'a [HistoryEntryRecord],
+) -> Option<&'a str> {
+    if let Some(title) = history
+        .iter()
+        .filter(|entry| {
+            entry
+                .payload
+                .get("media_file_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id == mf.file.id)
+        })
+        .max_by_key(|entry| entry.occurred_at)
+        .and_then(|entry| entry.source_title.as_deref())
+        .and_then(clean_history_source_title)
+    {
+        return Some(title);
+    }
+
+    let event_rank = |event_type: &str| -> Option<u8> {
+        let lower = event_type.to_ascii_lowercase();
+        if lower == "library.imported" || lower == "downloadfolderimported" {
+            Some(2)
+        } else if lower == "grabbed" || lower == "download.grabbed" {
+            Some(1)
+        } else {
+            None
+        }
+    };
+
+    history
+        .iter()
+        .filter_map(|entry| {
+            let rank = event_rank(&entry.event_type)?;
+            let scope_matches = match mf.episode_id.as_deref() {
+                Some(ep_id) => entry.episode_id.as_deref() == Some(ep_id),
+                None => entry.title_id.as_deref() == mf.title_id.as_deref(),
+            };
+            if !scope_matches {
+                return None;
+            }
+            let title = entry
+                .source_title
+                .as_deref()
+                .and_then(clean_history_source_title)?;
+            Some(((rank, entry.occurred_at), title))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, title)| title)
 }
 
 fn filename_for_parse<'a>(
@@ -967,6 +1074,7 @@ fn derive_existing_release_inner(
     eval_input.size_bytes = Some(media_file.size_bytes);
     eval_input.original_language = original_language.map(str::to_owned);
     eval_input.assume_original_language_if_unknown = true;
+    eval_input.embedded_subtitle_languages = embedded_subtitle_languages.clone();
 
     let decision = profile.evaluate(engine, &eval_input)?;
     let quality_name = profile.effective_quality_name(&eval_input);
@@ -976,6 +1084,7 @@ fn derive_existing_release_inner(
         proper: parsed.quality.proper,
         repack: parsed.quality.repack,
         real: parsed.quality.real,
+        embedded_subtitle_languages,
     };
     let release_group = parsed.release_group.clone();
 
@@ -983,7 +1092,6 @@ fn derive_existing_release_inner(
         existing,
         release_group,
         used_mediaprobe,
-        embedded_subtitle_languages,
         parsed,
     })
 }

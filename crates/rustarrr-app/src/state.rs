@@ -55,10 +55,12 @@ use crate::engines::{
     external_ids_overlap, external_match_title_id, from_domain_decision,
     from_domain_download_state, from_domain_episode, from_domain_external_ids,
     from_domain_health_issue, from_domain_kind, from_domain_media_file, from_domain_protocol,
-    from_domain_subtitle, indexer_record_to_schema, parse_external_ids_from_title_id,
-    payload_expectation_for_release, profile_record_to_effective_profile, profile_record_to_schema,
-    resolve_builtin_policy_source, rule_pack_to_schema, select_existing_media_file_for_release,
-    to_domain_kind, to_domain_protocol, validate_policy_source,
+    from_domain_subtitle, indexer_record_to_schema, normalize_cutoff_name,
+    parse_external_ids_from_title_id, payload_expectation_for_release,
+    profile_record_to_effective_profile, profile_record_to_schema,
+    recorded_release_title_for_media_file, resolve_builtin_policy_source, rule_pack_to_schema,
+    select_existing_media_file_for_release, to_domain_kind, to_domain_protocol,
+    validate_policy_source,
 };
 use crate::importer::{
     AppEndpointConfig, CategoryCount, ImportConfig, ImportError, ImportReport, run_dry_run_import,
@@ -1475,6 +1477,17 @@ impl AppContext {
             ImportMode::MoveAndRemove
         };
 
+        let target_episode_abs = match &target {
+            MediaTarget::Episode { id } => self
+                .store
+                .list_episodes_for_title(&title.id)
+                .await
+                .ok()
+                .and_then(|eps| eps.into_iter().find(|e| e.id == *id))
+                .and_then(|e| e.absolute_number),
+            MediaTarget::Title { .. } => None,
+        };
+
         let raw_source = PathBuf::from(&input.source_path);
         let resolved_source = if raw_source.is_dir() {
             let canonical_dir = ensure_contained_in_any_root(&roots.download_roots, &raw_source)
@@ -1494,9 +1507,7 @@ impl AppContext {
                     ),
                 });
             }
-            if candidates.len() == 1 {
-                candidates[0].clone()
-            } else if let (Some(season_num), Some(ep_num)) = (input.season, input.episode) {
+            if let (Some(season_num), Some(ep_num)) = (input.season, input.episode) {
                 let matched: Vec<PathBuf> = candidates
                     .into_iter()
                     .filter(|path| {
@@ -1505,7 +1516,9 @@ impl AppContext {
                             .and_then(|n| n.to_str())
                             .unwrap_or_default();
                         let parsed = parse_release(name, title.kind);
-                        parsed.season == Some(season_num) && parsed.episodes.contains(&ep_num)
+                        (parsed.season == Some(season_num) && parsed.episodes.contains(&ep_num))
+                            || target_episode_abs
+                                .is_some_and(|abs| parsed.absolute_episodes.contains(&abs))
                     })
                     .collect();
                 if matched.len() == 1 {
@@ -1521,6 +1534,8 @@ impl AppContext {
                         ),
                     });
                 }
+            } else if candidates.len() == 1 {
+                candidates[0].clone()
             } else {
                 return Err(LibraryImportFailure::ImportFailed {
                     message: format!(
@@ -1532,6 +1547,16 @@ impl AppContext {
             }
         } else {
             raw_source
+        };
+        let imported_source_title = resolved_source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| input.source_path.clone());
+        let imported_episode_id = match &target {
+            MediaTarget::Episode { id } => Some(id.clone()),
+            MediaTarget::Title { .. } => None,
         };
 
         let mut runner = ImportRunner::new((*self.store).clone(), roots);
@@ -1575,8 +1600,8 @@ impl AppContext {
                 source_id: format!("import:{}", outcome.media_file.id),
                 event_type: "library.imported".to_owned(),
                 title_id: Some(title.id.clone()),
-                episode_id: None,
-                source_title: Some(format!("Imported {}", input.source_path)),
+                episode_id: imported_episode_id,
+                source_title: Some(imported_source_title),
                 quality: None,
                 languages: Vec::new(),
                 custom_format_score: None,
@@ -1585,6 +1610,7 @@ impl AppContext {
                 payload: json!({
                     "media_file_id": outcome.media_file.id,
                     "path": outcome.media_file.path,
+                    "source_path": input.source_path,
                 }),
             })
             .await;
@@ -1797,6 +1823,11 @@ impl AppContext {
             })?;
 
         let mut evaluated_by_guid: BTreeMap<String, EvaluatedRelease> = BTreeMap::new();
+        let title_history = self
+            .store
+            .list_history_for_title(&title.id, 200)
+            .await
+            .unwrap_or_default();
         let mut derived_existing_cache: HashMap<String, DerivedExistingRelease> = HashMap::new();
 
         let live_report = {
@@ -1835,13 +1866,14 @@ impl AppContext {
                     if let Some(cached) = derived_existing_cache.get(&mf.file.id) {
                         return Some(cached.clone());
                     }
+                    let recorded_title = recorded_release_title_for_media_file(mf, &title_history);
                     let derived = derive_existing_release(
                         &engine,
                         &policy_profile,
                         title.kind,
                         &mf.file,
                         original_language.as_deref(),
-                        None,
+                        recorded_title,
                     )
                     .ok()?;
                     derived_existing_cache.insert(mf.file.id.clone(), derived.clone());
@@ -1984,6 +2016,11 @@ impl AppContext {
                 message: format!("policy engine compile failed: {msg}"),
             })?;
 
+        let title_history = self
+            .store
+            .list_history_for_title(&title.id, 200)
+            .await
+            .unwrap_or_default();
         let mut derived_existing_cache: HashMap<String, DerivedExistingRelease> = HashMap::new();
         let mut batch_evals = Vec::with_capacity(all_candidates.len());
         let mut selected: Option<(
@@ -2005,13 +2042,14 @@ impl AppContext {
                 if let Some(cached) = derived_existing_cache.get(&mf.file.id) {
                     return Some(cached.clone());
                 }
+                let recorded_title = recorded_release_title_for_media_file(mf, &title_history);
                 let derived = derive_existing_release(
                     &engine,
                     &policy_profile,
                     title.kind,
                     &mf.file,
                     original_language.as_deref(),
-                    None,
+                    recorded_title,
                 )
                 .ok()?;
                 derived_existing_cache.insert(mf.file.id.clone(), derived.clone());
@@ -3003,6 +3041,14 @@ impl AppContext {
             .await
             .ok()
             .flatten();
+        let kind = existing
+            .as_ref()
+            .map(|p| p.kind)
+            .unwrap_or(DomainMediaKind::Movie);
+        let dialect = match kind {
+            DomainMediaKind::Movie => rustarrr_policy::AppDialect::Radarr,
+            DomainMediaKind::Series | DomainMediaKind::Anime => rustarrr_policy::AppDialect::Sonarr,
+        };
         let mut config = existing
             .as_ref()
             .map(|p| p.config.clone())
@@ -3015,15 +3061,36 @@ impl AppContext {
                 "min_format_score".to_owned(),
                 json!(input.min_custom_format_score),
             );
+            let trimmed_cutoff = input.cutoff.trim();
+            if let Some(native_obj) = obj.get_mut("native_profile").and_then(Value::as_object_mut) {
+                native_obj.insert("name".to_owned(), json!(input.name));
+                native_obj.insert("upgrade_allowed".to_owned(), json!(input.upgrade_allowed));
+                let normalized = (!trimmed_cutoff.is_empty()).then(|| {
+                    normalize_cutoff_name(trimmed_cutoff, rustarrr_policy::AppDialect::Radarr)
+                });
+                native_obj.insert("cutoff_name".to_owned(), json!(normalized));
+                native_obj.insert(
+                    "min_format_score".to_owned(),
+                    json!(input.min_custom_format_score),
+                );
+            }
+            if let Some(policy_obj) = obj.get_mut("policy_profile").and_then(Value::as_object_mut) {
+                policy_obj.insert("name".to_owned(), json!(input.name));
+                policy_obj.insert("upgrade_allowed".to_owned(), json!(input.upgrade_allowed));
+                let normalized = (!trimmed_cutoff.is_empty())
+                    .then(|| normalize_cutoff_name(trimmed_cutoff, dialect));
+                policy_obj.insert("cutoff_name".to_owned(), json!(normalized));
+                policy_obj.insert(
+                    "min_format_score".to_owned(),
+                    json!(input.min_custom_format_score),
+                );
+            }
         }
 
         let record = ProfileRecord {
             id: input.profile_id,
             name: input.name,
-            kind: existing
-                .as_ref()
-                .map(|p| p.kind)
-                .unwrap_or(DomainMediaKind::Movie),
+            kind,
             cutoff_score: existing.as_ref().map(|p| p.cutoff_score).unwrap_or(0),
             upgrade_allowed: input.upgrade_allowed,
             required_subtitle_languages: input.wanted_subtitle_languages,

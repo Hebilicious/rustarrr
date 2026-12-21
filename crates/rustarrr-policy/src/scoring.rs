@@ -531,6 +531,7 @@ struct WireRelease {
     audio_codec: Option<String>,
     audio_channels: Option<String>,
     languages: Vec<String>,
+    embedded_subtitle_languages: Vec<String>,
     seasons: Vec<u32>,
     episodes: Vec<u32>,
     absolute_episodes: Vec<u32>,
@@ -571,6 +572,7 @@ struct WireExisting {
     cf_score: i32,
     revision_rank: u32,
     release_group: Option<String>,
+    embedded_subtitle_languages: Vec<String>,
 }
 
 fn normalize_quality_name(raw: &str) -> String {
@@ -639,6 +641,18 @@ fn build_wire_input(
         .map(|(k, &v)| (normalize_quality_name(k), v))
         .collect();
 
+    let normalize_langs = |raw: &[String]| -> Vec<String> {
+        let mut out: Vec<String> = raw
+            .iter()
+            .map(|l| l.trim().to_ascii_lowercase())
+            .filter(|l| !l.is_empty())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    let embedded_subtitle_languages = normalize_langs(&input.embedded_subtitle_languages);
+
     let existing = input.existing.as_ref().map(|ex| WireExisting {
         quality_name: ex.quality_name.to_ascii_lowercase(),
         cf_score: ex.cf_score,
@@ -649,6 +663,7 @@ fn build_wire_input(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        embedded_subtitle_languages: normalize_langs(&ex.embedded_subtitle_languages),
     });
 
     let mut wanted_seasons = input.wanted_seasons.clone();
@@ -689,6 +704,7 @@ fn build_wire_input(
                 .as_deref()
                 .map(|s| s.trim().to_ascii_lowercase()),
             languages: languages.clone(),
+            embedded_subtitle_languages,
             seasons: input.effective_seasons(),
             episodes: input.release.episodes.clone(),
             absolute_episodes: input.release.absolute_episodes.clone(),
