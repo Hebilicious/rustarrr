@@ -1298,12 +1298,7 @@ fn classify_divergence(
             }
         }
         (false, LegacyAction::Grabbed) => {
-            if obs.payload_rejected
-                || obs
-                    .policy_rejections
-                    .iter()
-                    .any(|r| r.starts_with("payload_rejected:"))
-            {
+            if obs.payload_rejected {
                 (
                     DivergenceKind::IntentionalImprovement,
                     Some(ImprovementReason::PayloadRejected),

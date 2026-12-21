@@ -55,9 +55,8 @@ use crate::engines::{
     external_ids_overlap, external_match_title_id, from_domain_decision,
     from_domain_download_state, from_domain_episode, from_domain_external_ids,
     from_domain_health_issue, from_domain_kind, from_domain_media_file, from_domain_protocol,
-    from_domain_subtitle, indexer_record_to_schema, normalize_cutoff_name,
-    parse_external_ids_from_title_id, payload_expectation_for_release,
-    profile_record_to_effective_profile, profile_record_to_schema,
+    from_domain_subtitle, indexer_record_to_schema, parse_external_ids_from_title_id,
+    payload_expectation_for_release, profile_record_to_effective_profile, profile_record_to_schema,
     recorded_release_title_for_media_file, resolve_builtin_policy_source, rule_pack_to_schema,
     select_existing_media_file_for_release, to_domain_kind, to_domain_protocol,
     validate_policy_source,
@@ -3045,10 +3044,6 @@ impl AppContext {
             .as_ref()
             .map(|p| p.kind)
             .unwrap_or(DomainMediaKind::Movie);
-        let dialect = match kind {
-            DomainMediaKind::Movie => rustarrr_policy::AppDialect::Radarr,
-            DomainMediaKind::Series | DomainMediaKind::Anime => rustarrr_policy::AppDialect::Sonarr,
-        };
         let mut config = existing
             .as_ref()
             .map(|p| p.config.clone())
@@ -3061,30 +3056,6 @@ impl AppContext {
                 "min_format_score".to_owned(),
                 json!(input.min_custom_format_score),
             );
-            let trimmed_cutoff = input.cutoff.trim();
-            if let Some(native_obj) = obj.get_mut("native_profile").and_then(Value::as_object_mut) {
-                native_obj.insert("name".to_owned(), json!(input.name));
-                native_obj.insert("upgrade_allowed".to_owned(), json!(input.upgrade_allowed));
-                let normalized = (!trimmed_cutoff.is_empty()).then(|| {
-                    normalize_cutoff_name(trimmed_cutoff, rustarrr_policy::AppDialect::Radarr)
-                });
-                native_obj.insert("cutoff_name".to_owned(), json!(normalized));
-                native_obj.insert(
-                    "min_format_score".to_owned(),
-                    json!(input.min_custom_format_score),
-                );
-            }
-            if let Some(policy_obj) = obj.get_mut("policy_profile").and_then(Value::as_object_mut) {
-                policy_obj.insert("name".to_owned(), json!(input.name));
-                policy_obj.insert("upgrade_allowed".to_owned(), json!(input.upgrade_allowed));
-                let normalized = (!trimmed_cutoff.is_empty())
-                    .then(|| normalize_cutoff_name(trimmed_cutoff, dialect));
-                policy_obj.insert("cutoff_name".to_owned(), json!(normalized));
-                policy_obj.insert(
-                    "min_format_score".to_owned(),
-                    json!(input.min_custom_format_score),
-                );
-            }
         }
 
         let record = ProfileRecord {

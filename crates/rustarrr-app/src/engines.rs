@@ -225,35 +225,19 @@ pub fn resolve_builtin_policy_source(raw: &str) -> Option<&'static str> {
     }
 }
 
-pub fn native_trash_pack_record() -> RulePackRecord {
-    let pack = native_trash_pack();
-    RulePackRecord {
-        id: pack.id,
-        name: pack.name,
-        version: pack.version,
-        enabled: true,
-        rego_source: pack.rego_source,
-        updated_at: Utc::now(),
-    }
-}
-
-pub fn native_seadex_anime_pack_record() -> RulePackRecord {
-    let pack = native_seadex_anime_pack();
-    RulePackRecord {
-        id: pack.id,
-        name: pack.name,
-        version: pack.version,
-        enabled: true,
-        rego_source: pack.rego_source,
-        updated_at: Utc::now(),
-    }
-}
-
 pub fn default_native_rule_packs() -> Vec<RulePackRecord> {
-    vec![
-        native_trash_pack_record(),
-        native_seadex_anime_pack_record(),
-    ]
+    let now = Utc::now();
+    [native_trash_pack(), native_seadex_anime_pack()]
+        .into_iter()
+        .map(|pack| RulePackRecord {
+            id: pack.id,
+            name: pack.name,
+            version: pack.version,
+            enabled: true,
+            rego_source: pack.rego_source,
+            updated_at: now,
+        })
+        .collect()
 }
 
 pub fn default_native_media_profile_record() -> ProfileRecord {
@@ -376,27 +360,14 @@ pub fn build_scoring_engine_for_profile(
         pack.enabled
             && (pack.id.starts_with("imported_radarr_") || pack.id.starts_with("imported_sonarr_"))
     });
-    if !has_legacy_imported || profile.is_native() {
-        let mut modules: Vec<RegoModuleSource> = packs
-            .iter()
-            .filter(|pack| {
-                pack.enabled
-                    && policy_kind_from_record(pack) == PolicyKind::Scoring
-                    && !pack.id.starts_with("imported_radarr_")
-                    && !pack.id.starts_with("imported_sonarr_")
-            })
-            .map(|pack| RegoModuleSource {
-                id: format!("pack_{}.rego", pack.id),
-                content: pack.rego_source.clone(),
-            })
-            .collect();
-        if !modules.is_empty() || !has_legacy_imported {
-            modules.push(RegoModuleSource {
-                id: "builtin_trusted_anime_web_source.rego".to_owned(),
-                content: TRUSTED_ANIME_WEB_SOURCE_REGO.to_owned(),
-            });
-            return ScoringEngine::from_rego_modules(modules).map_err(|err| err.to_string());
-        }
+    let has_native_scoring = packs.iter().any(|pack| {
+        pack.enabled
+            && policy_kind_from_record(pack) == PolicyKind::Scoring
+            && !pack.id.starts_with("imported_radarr_")
+            && !pack.id.starts_with("imported_sonarr_")
+    });
+    if !has_legacy_imported || (profile.is_native() && has_native_scoring) {
+        return build_unified_scoring_engine(packs);
     }
     let dialect = match kind {
         DomainMediaKind::Movie => AppDialect::Radarr,
@@ -604,13 +575,6 @@ impl EffectiveQualityProfile {
                 .map_err(|e| e.to_string()),
         }
     }
-
-    pub fn effective_quality_name(&self, input: &ReleaseEvaluationInput) -> String {
-        match self {
-            Self::Legacy(_) => input.effective_quality_name(),
-            Self::Native(_) => input.effective_native_quality_name(),
-        }
-    }
 }
 
 pub fn profile_record_to_effective_profile(
@@ -622,42 +586,6 @@ pub fn profile_record_to_effective_profile(
     {
         overlay_profile_record_fields(&mut parsed.profile, record, AppDialect::Radarr);
         return EffectiveQualityProfile::Native(parsed);
-    }
-
-    let has_native_fields = record.config.get("scoring_mode").is_some()
-        || record.config.get("proper_upgrade_policy").is_some()
-        || record.config.get("multi_season_policy").is_some()
-        || record.config.get("quality_weights").is_some();
-
-    if has_native_fields {
-        let base = profile_record_to_policy_profile(record, kind);
-        let scoring_mode = record
-            .config
-            .get("scoring_mode")
-            .and_then(|v| serde_json::from_value::<ScoringMode>(v.clone()).ok())
-            .unwrap_or(ScoringMode::NativeAttributeWeighted);
-        let proper_upgrade_policy = record
-            .config
-            .get("proper_upgrade_policy")
-            .and_then(|v| serde_json::from_value::<ProperUpgradePolicy>(v.clone()).ok())
-            .or_else(|| Some(ProperUpgradePolicy::default_for_mode(scoring_mode)));
-        let multi_season_policy = record
-            .config
-            .get("multi_season_policy")
-            .and_then(|v| serde_json::from_value::<MultiSeasonPolicy>(v.clone()).ok())
-            .unwrap_or(MultiSeasonPolicy::AllContainedWanted);
-        let quality_weights = record
-            .config
-            .get("quality_weights")
-            .and_then(|v| serde_json::from_value::<BTreeMap<String, i32>>(v.clone()).ok())
-            .unwrap_or_default();
-        return EffectiveQualityProfile::Native(NativeQualityProfile {
-            profile: base,
-            scoring_mode,
-            proper_upgrade_policy,
-            multi_season_policy,
-            quality_weights,
-        });
     }
 
     if let Some(raw_profile) = record.config.get("policy_profile")
@@ -1366,31 +1294,6 @@ pub fn evaluate_release_for_title_with_context(
     }
 
     Ok((parsed, decision))
-}
-
-pub fn evaluate_release_for_title(
-    engine: &ScoringEngine,
-    profile: &PolicyQualityProfile,
-    title: &Title,
-    episodes: &[Episode],
-    release_title: &str,
-    size_bytes: Option<u64>,
-    original_language: Option<&str>,
-) -> Result<(rustarrr_domain::ParsedRelease, PolicyDecision), String> {
-    let effective = EffectiveQualityProfile::Legacy(profile.clone());
-    evaluate_release_for_title_with_context(
-        engine,
-        &effective,
-        title,
-        episodes,
-        &ReleaseEvalContext {
-            release_title,
-            size_bytes,
-            original_language,
-            existing: None,
-            wanted_seasons: &[],
-        },
-    )
 }
 
 pub fn default_profile_record() -> ProfileRecord {
