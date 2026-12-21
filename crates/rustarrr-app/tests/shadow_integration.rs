@@ -777,6 +777,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         rustarrr_decision: "rejected".to_owned(),
         legacy_action: "grabbed".to_owned(),
         divergence_kind: "legacy_grabbed_rustarrr_rejected".to_owned(),
+        improvement_reason: None,
         score: 0,
         matched_rules: Vec::new(),
         rejections: vec!["test".to_owned()],
@@ -836,6 +837,7 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         rustarrr_decision: "rejected".to_owned(),
         legacy_action: "grabbed".to_owned(),
         divergence_kind: "legacy_grabbed_rustarrr_rejected".to_owned(),
+        improvement_reason: None,
         score: 0,
         matched_rules: Vec::new(),
         rejections: vec!["stale".to_owned()],
@@ -996,4 +998,293 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
     for h in [h_torz, h_fail_torz, h_radarr, h_sonarr] {
         h.abort();
     }
+}
+
+#[tokio::test]
+async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations() {
+    let store = Store::connect_memory().await.expect("store");
+    let ctx = AppContext::from_store(Arc::new(store.clone()), false)
+        .await
+        .expect("ctx");
+    ctx.seed_native_defaults()
+        .await
+        .expect("seed native defaults");
+
+    let fixed_now = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+    let imported_earlier = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+
+    store
+        .upsert_title(&Title {
+            id: "movie-dv".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Probed Signal".to_owned(),
+            sort_name: "probed signal".to_owned(),
+            year: Some(2025),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: Some("native-media".to_owned()),
+            root_path: Some("/media/movies".to_owned()),
+            aired_episode_count: None,
+            added_at: imported_earlier,
+        })
+        .await
+        .expect("upsert movie");
+
+    store
+        .upsert_media_file(
+            &rustarrr_store::MediaTarget::Title {
+                id: "movie-dv".to_owned(),
+            },
+            &rustarrr_domain::MediaFile {
+                id: "mf-probed-signal".to_owned(),
+                path: "/media/movies/Probed Signal (2025)/Probed Signal (2025).mkv".to_owned(),
+                size_bytes: 20_000_000_000,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: rustarrr_domain::MediaProbeSummary {
+                    container: Some("matroska".to_owned()),
+                    video_codec: Some("hevc".to_owned()),
+                    width: Some(3840),
+                    height: Some(2160),
+                    hdr_format: Some("Dolby Vision".to_owned()),
+                    duration_secs: Some(7200),
+                    audio_streams: vec![rustarrr_domain::AudioStreamInfo {
+                        index: 1,
+                        codec: "truehd atmos".to_owned(),
+                        language: Some("eng".to_owned()),
+                        channels: Some(8),
+                    }],
+                    subtitle_streams: Vec::new(),
+                },
+                imported_at: imported_earlier,
+            },
+            &["en".to_owned()],
+            true,
+        )
+        .await
+        .expect("upsert probed file");
+
+    store
+        .upsert_title(&Title {
+            id: "anime-outcome".to_owned(),
+            kind: MediaKind::Anime,
+            name: "Skyline Knights".to_owned(),
+            sort_name: "skyline knights".to_owned(),
+            year: Some(2025),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: Some("native-anime".to_owned()),
+            root_path: Some("/media/anime".to_owned()),
+            aired_episode_count: Some(24),
+            added_at: imported_earlier,
+        })
+        .await
+        .expect("upsert anime");
+
+    for s in 1..=2u32 {
+        let sid = format!("anime-outcome-s{s:02}");
+        store
+            .upsert_season(&Season {
+                id: sid.clone(),
+                title_id: "anime-outcome".to_owned(),
+                season_number: s,
+                monitored: true,
+            })
+            .await
+            .expect("upsert season");
+        for ep in 1..=12u32 {
+            store
+                .upsert_episode(
+                    &sid,
+                    &Episode {
+                        id: format!("anime-outcome-s{s:02}e{ep:02}"),
+                        title_id: "anime-outcome".to_owned(),
+                        season_number: s,
+                        episode_number: ep,
+                        absolute_number: Some((s - 1) * 12 + ep),
+                        name: Some(format!("Ep {ep}")),
+                        air_date: NaiveDate::from_ymd_opt(2025, s, ep),
+                        monitored: true,
+                        canon_status: CanonStatus::Canon,
+                    },
+                )
+                .await
+                .expect("upsert ep");
+        }
+    }
+
+    let cycle = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-outcome-run".to_owned()),
+            app: ShadowAppScope::All,
+            use_stored_history: false,
+            feed_releases: vec![
+                IndexerRelease {
+                    guid: "rel-downgrade".to_owned(),
+                    indexer_id: "idx-1".to_owned(),
+                    title: "Probed.Signal.2025.1080p.WEB-DL.H264-GRP".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(4_000_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(fixed_now),
+                    categories: vec![2000],
+                },
+                IndexerRelease {
+                    guid: "rel-honest-src".to_owned(),
+                    indexer_id: "idx-1".to_owned(),
+                    title: "[RandomGroup] Skyline Knights - S01E01 (1080p).mkv".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(fixed_now),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "rel-clean-rego".to_owned(),
+                    indexer_id: "idx-1".to_owned(),
+                    title: "[SubsPlease] Skyline Knights - S01E02 (1080p) Japanese Sub.mkv"
+                        .to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(1_100_000_000),
+                    seeders: Some(20),
+                    leechers: Some(1),
+                    published_at: Some(fixed_now),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "rel-multi-season".to_owned(),
+                    indexer_id: "idx-1".to_owned(),
+                    title: "[SubsPlease] Skyline Knights S01-S02 (1080p)".to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: None,
+                    size_bytes: Some(24_000_000_000),
+                    seeders: Some(40),
+                    leechers: Some(2),
+                    published_at: Some(fixed_now),
+                    categories: vec![5070],
+                },
+            ],
+            legacy_decisions: vec![
+                LegacyDecision {
+                    app: "radarr".to_owned(),
+                    release_title: "Probed.Signal.2025.1080p.WEB-DL.H264-GRP".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("movie-dv".to_owned()),
+                    episode_id: None,
+                    custom_format_score: None,
+                    occurred_at: Some(fixed_now),
+                    event_id: Some("ev-1".to_owned()),
+                    size_bytes: Some(4_000_000_000),
+                    indexer_id: Some("idx-1".to_owned()),
+                },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[RandomGroup] Skyline Knights - S01E01 (1080p).mkv".to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("anime-outcome".to_owned()),
+                    episode_id: Some("anime-outcome-s01e01".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(fixed_now),
+                    event_id: Some("ev-2".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("idx-1".to_owned()),
+                },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Skyline Knights - S01E02 (1080p) Japanese Sub.mkv"
+                        .to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some("anime-outcome".to_owned()),
+                    episode_id: Some("anime-outcome-s01e02".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(fixed_now),
+                    event_id: Some("ev-3".to_owned()),
+                    size_bytes: Some(1_100_000_000),
+                    indexer_id: Some("idx-1".to_owned()),
+                },
+            ],
+            now: Some(fixed_now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("run outcome shadow cycle");
+
+    assert_eq!(cycle.evaluations.len(), 4);
+    assert_eq!(cycle.total_intentional_improvements, 4);
+    assert_eq!(cycle.total_regressions, 0);
+    assert_eq!(
+        cycle.by_improvement_reason.get("mediaprobe_ground_truth"),
+        Some(&1),
+        "reasons: {:?}",
+        cycle.by_improvement_reason
+    );
+    assert_eq!(
+        cycle.by_improvement_reason.get("honest_anime_source"),
+        Some(&1),
+        "reasons: {:?}",
+        cycle.by_improvement_reason
+    );
+    assert_eq!(
+        cycle.by_improvement_reason.get("clean_rego_rejection"),
+        Some(&1),
+        "reasons: {:?}",
+        cycle.by_improvement_reason
+    );
+    assert_eq!(
+        cycle.by_improvement_reason.get("multi_season_pack"),
+        Some(&1),
+        "reasons: {:?}",
+        cycle.by_improvement_reason
+    );
+
+    let report = rustarrr_app::shadow::build_shadow_diff_report(
+        &store,
+        Some("shadow-outcome-run"),
+        None,
+        None,
+    )
+    .await
+    .expect("build diff report");
+    assert_eq!(report.total_divergences, 4);
+    assert_eq!(report.total_intentional_improvements, 4);
+    assert_eq!(report.total_regressions, 0);
+    assert!(
+        report
+            .divergences
+            .iter()
+            .all(|d| d.improvement_reason.is_some()),
+        "persisted divergences must retain improvement_reason: {:?}",
+        report.divergences
+    );
+
+    let persisted_movie_evals = store
+        .list_releases_for_target(&rustarrr_store::MediaTarget::Title {
+            id: "movie-dv".to_owned(),
+        })
+        .await
+        .expect("list batched movie evaluations");
+    assert_eq!(persisted_movie_evals.len(), 1);
+    let persisted_pack_evals = store
+        .list_releases_for_target(&rustarrr_store::MediaTarget::Title {
+            id: "anime-outcome".to_owned(),
+        })
+        .await
+        .expect("list batched anime pack evaluations");
+    assert_eq!(persisted_pack_evals.len(), 1);
+
+    ctx.shutdown().await;
 }

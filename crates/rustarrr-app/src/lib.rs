@@ -21,8 +21,8 @@ pub use bus::{BusRecord, BusStream, DomainEvent, EventBus, EventEnvelope, StoreE
 pub use catalog::{build_app, build_forwarded_app, render_catalog};
 pub use importer::{AppEndpointConfig, ImportConfig, run_dry_run_import, run_import};
 pub use shadow::{
-    DivergenceKind, LegacyAction, LegacyDecision, ShadowAppScope, ShadowCycleConfig,
-    run_shadow_cycle,
+    DivergenceKind, ImprovementReason, LegacyAction, LegacyDecision, ShadowAppScope,
+    ShadowCycleConfig, run_shadow_cycle,
 };
 pub use state::{
     AppContext, AuthContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, TokenRegistry,

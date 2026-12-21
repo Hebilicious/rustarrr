@@ -10,7 +10,8 @@ pub use delete::{DeleteFailure, DeletePlace, DeleteReport, LibraryDeleter};
 pub use error::{ImportError, ImportResult};
 pub use importer::{
     FaultAction, FaultHook, FaultPoint, ImportOutcome, ImportRequest, ImportRoots, ImportRunner,
-    NoopFaultHook, RecoveryAction, RecoveryResult, crc32_file, stage_path_for,
+    NoopFaultHook, RecoveryAction, RecoveryResult, crc32_file, discover_importable_media_files,
+    stage_path_for,
 };
 pub use jellyfin::{JellyfinClient, JellyfinConfig, JellyfinUpdateType, SecretString};
 pub use machine::{

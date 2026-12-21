@@ -54,6 +54,8 @@ const SCHEMA_0003_DOWNLOAD_CHECKPOINTS: &str =
 const SCHEMA_0004_IMPORTER_AND_SHADOW: &str =
     include_str!("../schema/0004_importer_and_shadow.surql");
 const SCHEMA_0005_IMPORT_JOURNAL: &str = include_str!("../schema/0005_import_journal.surql");
+const SCHEMA_0006_SHADOW_IMPROVEMENT_REASON: &str =
+    include_str!("../schema/0006_shadow_improvement_reason.surql");
 
 fn metadata_cache_record_id(namespace: &str, cache_key: &str) -> String {
     format!("{}:{}:{}", namespace.len(), namespace, cache_key)
@@ -205,6 +207,9 @@ impl Store {
         db.query(SCHEMA_0003_DOWNLOAD_CHECKPOINTS).await?.check()?;
         db.query(SCHEMA_0004_IMPORTER_AND_SHADOW).await?.check()?;
         db.query(SCHEMA_0005_IMPORT_JOURNAL).await?.check()?;
+        db.query(SCHEMA_0006_SHADOW_IMPROVEMENT_REASON)
+            .await?
+            .check()?;
         Ok(Self {
             db,
             write_lock: Arc::new(Mutex::new(())),
@@ -2093,6 +2098,7 @@ impl Store {
             rustarrr_decision: String,
             legacy_action: String,
             divergence_kind: String,
+            improvement_reason: Option<String>,
             score: i64,
             matched_rules: Vec<RuleScoreRow>,
             rejections: Vec<String>,
@@ -2163,6 +2169,7 @@ impl Store {
                     rustarrr_decision: d.rustarrr_decision.clone(),
                     legacy_action: d.legacy_action.clone(),
                     divergence_kind: d.divergence_kind.clone(),
+                    improvement_reason: d.improvement_reason.clone(),
                     score: i64::from(d.score),
                     matched_rules: d
                         .matched_rules
@@ -2217,6 +2224,7 @@ impl Store {
                         rustarrr_decision = $d.rustarrr_decision, \
                         legacy_action = $d.legacy_action, \
                         divergence_kind = $d.divergence_kind, \
+                        improvement_reason = $d.improvement_reason, \
                         score = $d.score, \
                         matched_rules = $d.matched_rules, \
                         rejections = $d.rejections, \

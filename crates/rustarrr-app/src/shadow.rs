@@ -3,19 +3,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rustarrr_domain::{
-    Episode, EpisodeMetadata, IndexerRelease, MediaKind, PolicyDecision, RuleScore, Title,
-    TitleMetadata,
+    Episode, EpisodeMetadata, IndexerRelease, MediaKind, ParsedRelease, PolicyDecision,
+    QualitySource, ReleaseType, Resolution, RuleScore, Season, Title, TitleMetadata,
 };
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
 use rustarrr_meta::evaluate_aired_guard;
 use rustarrr_parse::parse_release;
-use rustarrr_policy::{
-    AppDialect, QualityProfile, QualityProfileItem, RegoModuleSource, ReleaseEvaluationInput,
-    ScoringEngine,
-};
+use rustarrr_policy::{AppDialect, QualityProfile, QualityProfileItem, ReleaseEvaluationInput};
 use rustarrr_store::{
-    HistoryEntryRecord, MediaTarget, ProfileRecord, RulePackRecord, ShadowDivergenceRecord,
-    ShadowRunRecord, Store, StoreError,
+    HistoryEntryRecord, MediaFileRecord, MediaTarget, ProfileRecord,
+    ReleaseEvaluationInput as StoreReleaseEvaluationInput, ShadowDivergenceRecord, ShadowRunRecord,
+    Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,6 +21,12 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
+use crate::engines::{
+    DerivedExistingRelease, EffectiveQualityProfile,
+    build_scoring_engine as build_app_scoring_engine, build_unified_scoring_engine,
+    compute_wanted_seasons, derive_existing_release, derive_existing_release_filename_only,
+    profile_record_to_effective_profile, select_existing_media_file_for_release,
+};
 use crate::importer::{
     AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex, redact_inline_urls,
 };
@@ -86,6 +90,7 @@ impl LegacyAction {
 #[serde(rename_all = "snake_case")]
 pub enum DivergenceKind {
     Match,
+    IntentionalImprovement,
     AiredGuardRejected,
     LegacyGrabbedRustarrrRejected,
     RustarrrAcceptedLegacyNotGrabbed,
@@ -97,11 +102,43 @@ impl DivergenceKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Match => "match",
+            Self::IntentionalImprovement => "intentional_improvement",
             Self::AiredGuardRejected => "aired_guard_rejected",
             Self::LegacyGrabbedRustarrrRejected => "legacy_grabbed_rustarrr_rejected",
             Self::RustarrrAcceptedLegacyNotGrabbed => "rustarrr_accepted_legacy_not_grabbed",
             Self::ScoreMismatch => "score_mismatch",
             Self::AmbiguousLegacyMatch => "ambiguous_legacy_match",
+        }
+    }
+
+    pub fn is_intentional_improvement(self) -> bool {
+        matches!(
+            self,
+            Self::IntentionalImprovement | Self::AiredGuardRejected
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImprovementReason {
+    HonestAnimeSource,
+    MultiSeasonPack,
+    MediaprobeGroundTruth,
+    CleanRegoRejection,
+    PayloadRejected,
+    AiredGuardRejected,
+}
+
+impl ImprovementReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HonestAnimeSource => "honest_anime_source",
+            Self::MultiSeasonPack => "multi_season_pack",
+            Self::MediaprobeGroundTruth => "mediaprobe_ground_truth",
+            Self::CleanRegoRejection => "clean_rego_rejection",
+            Self::PayloadRejected => "payload_rejected",
+            Self::AiredGuardRejected => "aired_guard_rejected",
         }
     }
 }
@@ -174,6 +211,8 @@ pub struct ShadowEvaluationItem {
     pub rustarrr_accepted: bool,
     pub legacy_action: LegacyAction,
     pub divergence_kind: DivergenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improvement_reason: Option<ImprovementReason>,
     pub score: i32,
     pub matched_rules: Vec<RuleScore>,
     pub rejections: Vec<String>,
@@ -186,6 +225,9 @@ pub struct ShadowCycleResult {
     pub evaluations: Vec<ShadowEvaluationItem>,
     pub divergences: Vec<ShadowDivergenceRecord>,
     pub by_kind: BTreeMap<String, u64>,
+    pub by_improvement_reason: BTreeMap<String, u64>,
+    pub total_intentional_improvements: u64,
+    pub total_regressions: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,12 +237,15 @@ pub struct ShadowDiffReport {
     pub total_evaluated: u64,
     pub total_matches: u64,
     pub total_divergences: u64,
+    pub total_intentional_improvements: u64,
+    pub total_regressions: u64,
     pub total_feed_evaluated: u64,
     pub total_history_replay_evaluated: u64,
     pub total_feed_indexers_ok: u64,
     pub total_feed_indexers_failed: u64,
     pub feed_errors: Vec<String>,
     pub by_kind: BTreeMap<String, u64>,
+    pub by_improvement_reason: BTreeMap<String, u64>,
     pub runs: Vec<ShadowRunRecord>,
     pub divergences: Vec<ShadowDivergenceRecord>,
 }
@@ -217,6 +262,10 @@ struct PerAppStats {
     evaluated: u64,
     matches: u64,
     divergences: u64,
+    #[serde(default)]
+    intentional_improvements: u64,
+    #[serde(default)]
+    regressions: u64,
     feed_evaluated: u64,
     history_replay_evaluated: u64,
 }
@@ -299,11 +348,19 @@ pub async fn run_shadow_cycle(
     let profiles = store.list_profiles().await?;
     let rule_packs = store.list_rule_packs().await?;
 
+    let mut seasons_by_title: HashMap<String, Vec<Season>> = HashMap::new();
     let mut episodes_by_title: HashMap<String, Vec<Episode>> = HashMap::new();
+    let mut media_files_by_title: HashMap<String, Vec<MediaFileRecord>> = HashMap::new();
     for title in &titles {
         if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
+            let seasons = store.list_seasons_for_title(&title.id).await?;
+            seasons_by_title.insert(title.id.clone(), seasons);
             let eps = store.list_episodes_for_title(&title.id).await?;
             episodes_by_title.insert(title.id.clone(), eps);
+        }
+        let files = store.list_media_files_for_title(&title.id).await?;
+        if !files.is_empty() {
+            media_files_by_title.insert(title.id.clone(), files);
         }
     }
 
@@ -311,8 +368,17 @@ pub async fn run_shadow_cycle(
     let profiles_by_id: HashMap<&str, &ProfileRecord> =
         profiles.iter().map(|p| (p.id.as_str(), p)).collect();
 
-    let radarr_engine = build_scoring_engine(AppDialect::Radarr, &rule_packs)?;
-    let sonarr_engine = build_scoring_engine(AppDialect::Sonarr, &rule_packs)?;
+    let has_legacy_imported = rule_packs.iter().any(|p| {
+        p.enabled && (p.id.starts_with("imported_radarr_") || p.id.starts_with("imported_sonarr_"))
+    });
+    let has_native_packs = rule_packs.iter().any(|p| {
+        p.enabled && !p.id.starts_with("imported_radarr_") && !p.id.starts_with("imported_sonarr_")
+    });
+    let unified_engine = build_unified_scoring_engine(&rule_packs).map_err(ShadowError::Policy)?;
+    let radarr_engine =
+        build_app_scoring_engine(AppDialect::Radarr, &rule_packs).map_err(ShadowError::Policy)?;
+    let sonarr_engine =
+        build_app_scoring_engine(AppDialect::Sonarr, &rule_packs).map_err(ShadowError::Policy)?;
 
     let mut unique_feed_releases = Vec::new();
     let mut seen_feed_keys = HashSet::new();
@@ -482,13 +548,22 @@ pub async fn run_shadow_cycle(
     }
 
     let mut evaluations = Vec::new();
+    let mut pending_release_evals: Vec<StoreReleaseEvaluationInput> =
+        Vec::with_capacity(candidates.len());
     let mut pending_divergences = Vec::new();
     let mut matches_count = 0u64;
     let mut divergences_count = 0u64;
+    let mut intentional_improvements_count = 0u64;
+    let mut regressions_count = 0u64;
     let mut feed_candidates_evaluated = 0u64;
     let mut history_replay_candidates_evaluated = 0u64;
     let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_improvement_reason: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_app: BTreeMap<String, PerAppStats> = BTreeMap::new();
+    let mut derived_existing_cache: HashMap<(String, String), DerivedExistingRelease> =
+        HashMap::new();
+    let mut derived_filename_cache: HashMap<(String, String), DerivedExistingRelease> =
+        HashMap::new();
 
     for (idx, candidate) in candidates.iter().enumerate() {
         let release = &candidate.release;
@@ -513,15 +588,24 @@ pub async fn run_shadow_cycle(
         let app_name = dialect.as_str().to_owned();
         let parsed = parse_release(&release.title, title.kind);
 
+        let title_seasons = seasons_by_title
+            .get(&title.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let title_episodes = episodes_by_title
+            .get(&title.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let title_media_files = media_files_by_title
+            .get(&title.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
         let matched_episode = if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
-            let eps = episodes_by_title
-                .get(&title.id)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
             legacy
                 .and_then(|d| d.episode_id.as_deref())
-                .and_then(|eid| eps.iter().find(|e| e.id == eid))
-                .or_else(|| match_parsed_episode(&parsed, eps))
+                .and_then(|eid| title_episodes.iter().find(|e| e.id == eid))
+                .or_else(|| match_parsed_episode(&parsed, title_episodes))
         } else {
             None
         };
@@ -539,11 +623,7 @@ pub async fn run_shadow_cycle(
 
         let aired_guard_rejections: Vec<String> =
             if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
-                let eps = episodes_by_title
-                    .get(&title.id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let meta = build_title_metadata(title, eps);
+                let meta = build_title_metadata(title, title_episodes);
                 let guard = evaluate_aired_guard(&parsed, &meta, None, started_at);
                 if guard.allowed {
                     Vec::new()
@@ -558,19 +638,106 @@ pub async fn run_shadow_cycle(
                 Vec::new()
             };
 
-        let policy_profile = resolve_policy_profile(title, &profiles_by_id, &profiles);
-        let engine = match dialect {
-            AppDialect::Radarr => &radarr_engine,
-            AppDialect::Sonarr => &sonarr_engine,
+        let (profile_key, effective_profile) =
+            resolve_effective_profile(title, &profiles_by_id, &profiles);
+        let engine = if !has_legacy_imported || (effective_profile.is_native() && has_native_packs)
+        {
+            &unified_engine
+        } else {
+            match dialect {
+                AppDialect::Radarr => &radarr_engine,
+                AppDialect::Sonarr => &sonarr_engine,
+            }
         };
+
+        let wanted_seasons = if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
+            compute_wanted_seasons(title_seasons, title_episodes, title_media_files, None)
+        } else {
+            Vec::new()
+        };
+
+        let existing_mf = select_existing_media_file_for_release(
+            title.kind,
+            &parsed,
+            &target,
+            title_episodes,
+            title_media_files,
+        )
+        .filter(|mf| {
+            candidate.source == CandidateSource::Feed
+                || legacy
+                    .and_then(|d| d.occurred_at)
+                    .is_none_or(|t| mf.file.imported_at < t)
+        });
+
+        let orig_lang = original_languages.get(&title.id).map(String::as_str);
+        let derived_existing = existing_mf.and_then(|mf| {
+            let cache_key = (mf.file.id.clone(), profile_key.clone());
+            if let Some(cached) = derived_existing_cache.get(&cache_key) {
+                return Some(cached.clone());
+            }
+            let derived = derive_existing_release(
+                engine,
+                &effective_profile,
+                title.kind,
+                &mf.file,
+                orig_lang,
+                None,
+            )
+            .ok()?;
+            derived_existing_cache.insert(cache_key, derived.clone());
+            Some(derived)
+        });
+
         let mut eval_input = ReleaseEvaluationInput::new(dialect, parsed.clone());
         eval_input.size_bytes = release.size_bytes;
         eval_input.original_language = original_languages.get(&title.id).cloned();
         eval_input.assume_original_language_if_unknown = true;
+        eval_input.wanted_seasons = wanted_seasons;
+        if let Some(ref ex) = derived_existing {
+            eval_input.existing = Some(ex.existing.clone());
+            eval_input.existing_release_group = ex.release_group.clone();
+        }
 
-        let policy_decision = engine
-            .evaluate(&policy_profile, &eval_input)
-            .map_err(|err| ShadowError::Policy(err.to_string()))?;
+        let policy_decision = effective_profile
+            .evaluate(engine, &eval_input)
+            .map_err(ShadowError::Policy)?;
+
+        let mediaprobe_changed_decision = if let (Some(mf), Some(ex)) =
+            (existing_mf, derived_existing.as_ref())
+            && ex.used_mediaprobe
+        {
+            let cache_key = (mf.file.id.clone(), profile_key.clone());
+            let filename_only = if let Some(cached) = derived_filename_cache.get(&cache_key) {
+                Some(cached.clone())
+            } else {
+                derive_existing_release_filename_only(
+                    engine,
+                    &effective_profile,
+                    title.kind,
+                    &mf.file,
+                    orig_lang,
+                    None,
+                )
+                .ok()
+                .inspect(|d| {
+                    derived_filename_cache.insert(cache_key, d.clone());
+                })
+            };
+            if let Some(fn_ex) = filename_only {
+                let mut fn_input = eval_input.clone();
+                fn_input.existing = Some(fn_ex.existing);
+                fn_input.existing_release_group = fn_ex.release_group;
+                effective_profile
+                    .evaluate(engine, &fn_input)
+                    .ok()
+                    .is_some_and(|fn_dec| fn_dec.accepted != policy_decision.accepted)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
 
         let mut combined_rejections = policy_decision.rejections.clone();
         combined_rejections.extend(aired_guard_rejections.iter().cloned());
@@ -601,30 +768,32 @@ pub async fn run_shadow_cycle(
             sanitized_release.indexer_id,
             fnv1a_64_hex(&rel_hash_input)
         );
-        store
-            .record_release_evaluation(
-                &release_id,
-                &sanitized_release,
-                Some(&parsed),
-                &target,
-                &final_decision,
-            )
-            .await?;
+        pending_release_evals.push(StoreReleaseEvaluationInput {
+            release_id: release_id.clone(),
+            release: sanitized_release,
+            parsed: Some(parsed.clone()),
+            target: target.clone(),
+            decision: final_decision.clone(),
+        });
 
         let legacy_action = legacy.map_or(LegacyAction::NotGrabbed, |d| d.action);
         let legacy_cf_score = legacy.and_then(|d| d.custom_format_score);
 
-        let divergence_kind = if candidate.ambiguous_match {
-            DivergenceKind::AmbiguousLegacyMatch
+        let (divergence_kind, improvement_reason) = if candidate.ambiguous_match {
+            (DivergenceKind::AmbiguousLegacyMatch, None)
         } else {
-            classify_divergence(
+            classify_divergence(&DivergenceObservation {
+                parsed: &parsed,
+                kind: title.kind,
                 final_accepted,
-                policy_decision.accepted,
-                !aired_guard_rejections.is_empty(),
-                final_decision.total_score,
+                policy_accepted: policy_decision.accepted,
+                aired_guard_rejected: !aired_guard_rejections.is_empty(),
+                mediaprobe_changed_decision,
+                policy_rejections: &policy_decision.rejections,
+                score: final_decision.total_score,
                 legacy_action,
                 legacy_cf_score,
-            )
+            })
         };
 
         let app_stats = by_app.entry(app_name.clone()).or_default();
@@ -643,6 +812,11 @@ pub async fn run_shadow_cycle(
         *by_kind
             .entry(divergence_kind.as_str().to_owned())
             .or_insert(0) += 1;
+        if let Some(reason) = improvement_reason {
+            *by_improvement_reason
+                .entry(reason.as_str().to_owned())
+                .or_insert(0) += 1;
+        }
 
         if divergence_kind == DivergenceKind::Match {
             matches_count += 1;
@@ -650,6 +824,13 @@ pub async fn run_shadow_cycle(
         } else {
             divergences_count += 1;
             app_stats.divergences += 1;
+            if divergence_kind.is_intentional_improvement() {
+                intentional_improvements_count += 1;
+                app_stats.intentional_improvements += 1;
+            } else {
+                regressions_count += 1;
+                app_stats.regressions += 1;
+            }
             let div_seed = format!(
                 "{idx}|{release_id}|{target_kind}|{:?}|{:?}|{}",
                 target_id,
@@ -672,6 +853,7 @@ pub async fn run_shadow_cycle(
                 },
                 legacy_action: legacy_action.as_str().to_owned(),
                 divergence_kind: divergence_kind.as_str().to_owned(),
+                improvement_reason: improvement_reason.map(|r| r.as_str().to_owned()),
                 score: final_decision.total_score,
                 matched_rules: final_decision.matched_rules.clone(),
                 rejections: final_decision.rejections.clone(),
@@ -689,11 +871,16 @@ pub async fn run_shadow_cycle(
             rustarrr_accepted: final_accepted,
             legacy_action,
             divergence_kind,
+            improvement_reason,
             score: final_decision.total_score,
             matched_rules: final_decision.matched_rules,
             rejections: final_decision.rejections,
         });
     }
+
+    store
+        .record_release_evaluations_batch(&pending_release_evals)
+        .await?;
 
     let completed_at = config.now.unwrap_or_else(Utc::now);
     let run_record = ShadowRunRecord {
@@ -712,6 +899,9 @@ pub async fn run_shadow_cycle(
         summary: json!({
             "grabs_issued": 0,
             "by_kind": by_kind,
+            "by_improvement_reason": by_improvement_reason,
+            "intentional_improvements": intentional_improvements_count,
+            "regressions": regressions_count,
             "by_app": by_app,
         }),
     };
@@ -724,6 +914,9 @@ pub async fn run_shadow_cycle(
         evaluations,
         divergences: persisted_divergences,
         by_kind,
+        by_improvement_reason,
+        total_intentional_improvements: intentional_improvements_count,
+        total_regressions: regressions_count,
     })
 }
 
@@ -787,8 +980,24 @@ pub async fn build_shadow_diff_report(
 
     let mut full_divergences = store.list_shadow_divergences(run_id, app, None).await?;
     let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_improvement_reason: BTreeMap<String, u64> = BTreeMap::new();
+    let mut total_intentional_improvements = 0u64;
     for div in &full_divergences {
         *by_kind.entry(div.divergence_kind.clone()).or_insert(0) += 1;
+        let is_improvement = div.divergence_kind == DivergenceKind::IntentionalImprovement.as_str()
+            || div.divergence_kind == DivergenceKind::AiredGuardRejected.as_str()
+            || div.improvement_reason.is_some();
+        if is_improvement {
+            total_intentional_improvements += 1;
+            let reason = div.improvement_reason.clone().unwrap_or_else(|| {
+                if div.divergence_kind == DivergenceKind::AiredGuardRejected.as_str() {
+                    ImprovementReason::AiredGuardRejected.as_str().to_owned()
+                } else {
+                    "unspecified".to_owned()
+                }
+            });
+            *by_improvement_reason.entry(reason).or_insert(0) += 1;
+        }
     }
 
     let total_divergences = if matching_runs.is_empty() {
@@ -796,6 +1005,7 @@ pub async fn build_shadow_diff_report(
     } else {
         total_divergences_from_runs
     };
+    let total_regressions = total_divergences.saturating_sub(total_intentional_improvements);
 
     if let Some(lim) = limit {
         full_divergences.truncate(lim);
@@ -806,12 +1016,15 @@ pub async fn build_shadow_diff_report(
         total_evaluated,
         total_matches,
         total_divergences,
+        total_intentional_improvements,
+        total_regressions,
         total_feed_evaluated,
         total_history_replay_evaluated,
         total_feed_indexers_ok,
         total_feed_indexers_failed,
         feed_errors,
         by_kind,
+        by_improvement_reason,
         runs: matching_runs,
         divergences: full_divergences,
     })
@@ -911,35 +1124,135 @@ fn sanitize_magnet_uri(raw: &str) -> String {
     }
 }
 
-fn classify_divergence(
+const BUILTIN_SCORING_REJECTIONS: &[&str] = &[
+    "quality_not_allowed",
+    "below_min_format_score",
+    "upgrades_not_allowed",
+    "not_an_upgrade_lower_quality",
+    "quality_cutoff_already_met",
+    "cf_score_cutoff_already_met",
+    "not_an_upgrade_cf_score",
+    "pack_no_wanted_seasons",
+    "pack_contains_unwanted_seasons",
+    "pack_missing_wanted_seasons",
+];
+
+fn has_clean_rego_custom_rejection(rejections: &[String]) -> bool {
+    rejections.iter().any(|r| {
+        !r.starts_with("aired_guard:")
+            && !r.starts_with("payload_rejected:")
+            && !r.starts_with("ambiguous_legacy_match:")
+            && !BUILTIN_SCORING_REJECTIONS.contains(&r.as_str())
+    })
+}
+
+fn is_multi_season_pack_policy_rejection(rejections: &[String]) -> bool {
+    rejections.iter().any(|r| {
+        matches!(
+            r.as_str(),
+            "pack_no_wanted_seasons"
+                | "pack_contains_unwanted_seasons"
+                | "pack_missing_wanted_seasons"
+        )
+    })
+}
+
+fn is_honest_anime_source_rejection(
+    parsed: &ParsedRelease,
+    kind: MediaKind,
+    rejections: &[String],
+) -> bool {
+    matches!(kind, MediaKind::Anime | MediaKind::Series)
+        && parsed.quality.source == QualitySource::Unknown
+        && parsed.quality.resolution != Resolution::Unknown
+        && rejections.len() == 1
+        && rejections[0] == "quality_not_allowed"
+}
+
+struct DivergenceObservation<'a> {
+    parsed: &'a ParsedRelease,
+    kind: MediaKind,
     final_accepted: bool,
     policy_accepted: bool,
     aired_guard_rejected: bool,
+    mediaprobe_changed_decision: bool,
+    policy_rejections: &'a [String],
     score: i32,
     legacy_action: LegacyAction,
     legacy_cf_score: Option<i32>,
-) -> DivergenceKind {
-    match (final_accepted, legacy_action) {
+}
+
+fn classify_divergence(
+    obs: &DivergenceObservation<'_>,
+) -> (DivergenceKind, Option<ImprovementReason>) {
+    match (obs.final_accepted, obs.legacy_action) {
         (true, LegacyAction::Grabbed) => {
-            if let Some(legacy_score) = legacy_cf_score
-                && legacy_score != score
+            if let Some(legacy_score) = obs.legacy_cf_score
+                && legacy_score != obs.score
             {
-                DivergenceKind::ScoreMismatch
+                (DivergenceKind::ScoreMismatch, None)
             } else {
-                DivergenceKind::Match
+                (DivergenceKind::Match, None)
             }
         }
         (false, LegacyAction::Grabbed) => {
-            if policy_accepted && aired_guard_rejected {
-                DivergenceKind::AiredGuardRejected
+            if obs
+                .policy_rejections
+                .iter()
+                .any(|r| r.starts_with("payload_rejected:"))
+            {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::PayloadRejected),
+                )
+            } else if obs.policy_accepted && obs.aired_guard_rejected {
+                (
+                    DivergenceKind::AiredGuardRejected,
+                    Some(ImprovementReason::AiredGuardRejected),
+                )
+            } else if obs.mediaprobe_changed_decision {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::MediaprobeGroundTruth),
+                )
+            } else if has_clean_rego_custom_rejection(obs.policy_rejections) {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::CleanRegoRejection),
+                )
+            } else if is_multi_season_pack_policy_rejection(obs.policy_rejections) {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::MultiSeasonPack),
+                )
+            } else if is_honest_anime_source_rejection(obs.parsed, obs.kind, obs.policy_rejections)
+            {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::HonestAnimeSource),
+                )
             } else {
-                DivergenceKind::LegacyGrabbedRustarrrRejected
+                (DivergenceKind::LegacyGrabbedRustarrrRejected, None)
             }
         }
         (true, LegacyAction::NotGrabbed | LegacyAction::Rejected) => {
-            DivergenceKind::RustarrrAcceptedLegacyNotGrabbed
+            if obs.mediaprobe_changed_decision {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::MediaprobeGroundTruth),
+                )
+            } else if obs.parsed.release_type == ReleaseType::SeasonPack
+                && obs.parsed.seasons.len() > 1
+            {
+                (
+                    DivergenceKind::IntentionalImprovement,
+                    Some(ImprovementReason::MultiSeasonPack),
+                )
+            } else {
+                (DivergenceKind::RustarrrAcceptedLegacyNotGrabbed, None)
+            }
         }
-        (false, LegacyAction::NotGrabbed | LegacyAction::Rejected) => DivergenceKind::Match,
+        (false, LegacyAction::NotGrabbed | LegacyAction::Rejected) => (DivergenceKind::Match, None),
     }
 }
 
@@ -980,30 +1293,11 @@ fn history_to_legacy_decisions(entries: &[HistoryEntryRecord]) -> Vec<LegacyDeci
         .collect()
 }
 
-fn build_scoring_engine(
-    dialect: AppDialect,
-    packs: &[RulePackRecord],
-) -> Result<ScoringEngine, ShadowError> {
-    let other_app = match dialect {
-        AppDialect::Radarr => "imported_sonarr_",
-        AppDialect::Sonarr => "imported_radarr_",
-    };
-    let modules: Vec<RegoModuleSource> = packs
-        .iter()
-        .filter(|p| p.enabled && !p.id.starts_with(other_app))
-        .map(|p| RegoModuleSource {
-            id: format!("pack_{}.rego", p.id),
-            content: p.rego_source.clone(),
-        })
-        .collect();
-    ScoringEngine::from_rego_modules(modules).map_err(|err| ShadowError::Policy(err.to_string()))
-}
-
-fn resolve_policy_profile(
+fn resolve_effective_profile(
     title: &Title,
     profiles_by_id: &HashMap<&str, &ProfileRecord>,
     all_profiles: &[ProfileRecord],
-) -> QualityProfile {
+) -> (String, EffectiveQualityProfile) {
     let record = title
         .profile_id
         .as_deref()
@@ -1012,15 +1306,16 @@ fn resolve_policy_profile(
         .or_else(|| all_profiles.first());
 
     if let Some(rec) = record {
-        if let Some(raw_profile) = rec.config.get("policy_profile")
-            && let Ok(parsed) = serde_json::from_value::<QualityProfile>(raw_profile.clone())
-        {
-            return parsed;
-        }
-        return default_permissive_profile(&rec.name, rec.cutoff_score, rec.upgrade_allowed);
+        return (
+            rec.id.clone(),
+            profile_record_to_effective_profile(rec, title.kind),
+        );
     }
 
-    default_permissive_profile("Default", 0, true)
+    (
+        "default-permissive".to_owned(),
+        EffectiveQualityProfile::Legacy(default_permissive_profile("Default", 0, true)),
+    )
 }
 
 fn default_permissive_profile(

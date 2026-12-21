@@ -20,6 +20,90 @@ use crate::probe::{ProbeConfig, ProbeOutput, probe_file_async};
 
 const IO_BUF_SIZE: usize = 64 * 1024;
 
+const IMPORTABLE_VIDEO_EXTENSIONS: &[&str] = &[
+    "mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mov", "wmv", "webm", "flv", "mpg", "mpeg",
+];
+
+const SAMPLE_PATH_MARKERS: &[&str] = &[
+    "sample",
+    "samples",
+    "trailer",
+    "trailers",
+    "featurette",
+    "featurettes",
+    "preview",
+    "previews",
+];
+
+const PROMO_CLIP_STEMS: &[&str] = &["rarbg", "rarbg.com", "rarbg.to", "rarbg_do_not_mirror"];
+
+fn is_importable_video_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let lower_ext = ext.to_ascii_lowercase();
+    if !IMPORTABLE_VIDEO_EXTENSIONS
+        .iter()
+        .any(|candidate| *candidate == lower_ext)
+    {
+        return false;
+    }
+    let normalized = path.to_string_lossy().to_ascii_lowercase();
+    let components: Vec<&str> = normalized
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty())
+        .collect();
+    let Some((filename, dirs)) = components.split_last() else {
+        return false;
+    };
+    for dir in dirs {
+        if dir
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| SAMPLE_PATH_MARKERS.contains(&token))
+        {
+            return false;
+        }
+    }
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+    if PROMO_CLIP_STEMS.contains(&stem) {
+        return false;
+    }
+    !stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| SAMPLE_PATH_MARKERS.contains(&token))
+}
+
+pub fn discover_importable_media_files(dir: &Path) -> ImportResult<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            // librqbit's FilesystemStorage::init pre-creates 0-byte placeholder files for unselected only_files entries.
+            if !meta.is_file() || meta.len() == 0 {
+                continue;
+            }
+            if is_importable_video_path(&path) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ImportRoots {
     pub library_roots: Vec<PathBuf>,
@@ -534,6 +618,20 @@ impl ImportRunner {
         let canonical_library_root = self.validate_library_root(&request.library_root)?;
         let canonical_source =
             ensure_contained_in_any_root(&self.roots.download_roots, &request.source_path)?;
+
+        let source_meta = std::fs::metadata(&canonical_source)?;
+        if !source_meta.is_file() {
+            return Err(ImportError::InvalidInput(format!(
+                "source path `{}` is not a regular file",
+                canonical_source.display()
+            )));
+        }
+        if source_meta.len() == 0 {
+            return Err(ImportError::InvalidInput(format!(
+                "source file `{}` is empty (0 bytes)",
+                canonical_source.display()
+            )));
+        }
 
         let ext = canonical_source
             .extension()

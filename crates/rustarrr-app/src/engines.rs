@@ -1,18 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rustarrr_domain::{
-    CanonStatus as DomainCanonStatus, DownloadProtocol as DomainProtocol,
+    AudioStreamInfo, CanonStatus as DomainCanonStatus, DownloadProtocol as DomainProtocol,
     DownloadState as DomainDownloadState, Episode, EpisodeMetadata, ExtensionError,
     ExternalIds as DomainExternalIds, HealthIssue as DomainHealthIssue,
     HealthSeverity as DomainHealthSeverity, Indexer, IndexerQuery, IndexerRelease, MediaFile,
-    MediaKind as DomainMediaKind, PolicyDecision, RuleScore as DomainRuleScore, SubtitleFile,
-    Title, TitleMetadata,
+    MediaKind as DomainMediaKind, MediaProbeSummary, ParsedRelease, PolicyDecision, QualitySource,
+    ReleaseType, Resolution, RuleScore as DomainRuleScore, Season, SubtitleFile, Title,
+    TitleMetadata,
 };
+use rustarrr_download::PayloadExpectation;
 use rustarrr_indexers::{
     BackoffPolicy, CardigannIndexer, CardigannOptions, DefinitionLoader, IndexerManager,
     KnabenConfig, KnabenIndexer, SubsPleaseConfig, SubsPleaseIndexer, TorznabConfig,
@@ -21,10 +24,13 @@ use rustarrr_indexers::{
 use rustarrr_meta::{MetadataRouter, evaluate_aired_guard};
 use rustarrr_parse::parse_release;
 use rustarrr_policy::{
-    AppDialect, PlaysCachePolicy, QualityProfile as PolicyQualityProfile, QualityProfileItem,
-    RegoModuleSource, ReleaseEvaluationInput, ScoringEngine,
+    AppDialect, ExistingRelease, MultiSeasonPolicy, NATIVE_SEADEX_ANIME_REGO, NATIVE_TRASH_REGO,
+    NativeQualityProfile, PlaysCachePolicy, ProperUpgradePolicy,
+    QualityProfile as PolicyQualityProfile, QualityProfileItem, RegoModuleSource,
+    ReleaseEvaluationInput, ScoringEngine, ScoringMode, native_anime_profile, native_media_profile,
+    native_seadex_anime_pack, native_trash_pack,
 };
-use rustarrr_store::{IndexerRecord, ProfileRecord, RulePackRecord};
+use rustarrr_store::{IndexerRecord, MediaFileRecord, MediaTarget, ProfileRecord, RulePackRecord};
 use serde_json::{Value, json};
 
 use crate::schema::{
@@ -198,6 +204,94 @@ impl IndexerRuntime {
     }
 }
 
+pub const TRUSTED_ANIME_WEB_SOURCE_REGO: &str = r#"package rustarrr.rules
+
+import rego.v1
+import data.rustarrr.cf_helpers as h
+
+source_overrides contains "web_dl" if {
+    input.release.source == "unknown"
+    h.is_known_web_anime_group
+}
+"#;
+
+pub fn resolve_builtin_policy_source(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "builtin:native_trash" | "native_trash" => Some(NATIVE_TRASH_REGO),
+        "builtin:native_seadex_anime" | "native_seadex_anime" => Some(NATIVE_SEADEX_ANIME_REGO),
+        _ => None,
+    }
+}
+
+pub fn native_trash_pack_record() -> RulePackRecord {
+    let pack = native_trash_pack();
+    RulePackRecord {
+        id: pack.id,
+        name: pack.name,
+        version: pack.version,
+        enabled: true,
+        rego_source: pack.rego_source,
+        updated_at: Utc::now(),
+    }
+}
+
+pub fn native_seadex_anime_pack_record() -> RulePackRecord {
+    let pack = native_seadex_anime_pack();
+    RulePackRecord {
+        id: pack.id,
+        name: pack.name,
+        version: pack.version,
+        enabled: true,
+        rego_source: pack.rego_source,
+        updated_at: Utc::now(),
+    }
+}
+
+pub fn default_native_rule_packs() -> Vec<RulePackRecord> {
+    vec![
+        native_trash_pack_record(),
+        native_seadex_anime_pack_record(),
+    ]
+}
+
+pub fn default_native_media_profile_record() -> ProfileRecord {
+    let native = native_media_profile();
+    ProfileRecord {
+        id: "native-media".to_owned(),
+        name: native.profile.name.clone(),
+        kind: DomainMediaKind::Movie,
+        cutoff_score: native.profile.cutoff_format_score,
+        upgrade_allowed: native.profile.upgrade_allowed,
+        required_subtitle_languages: vec!["en".to_owned()],
+        config: json!({
+            "cutoff": "Remux-2160p",
+            "min_format_score": native.profile.min_format_score,
+            "cutoff_format_score": native.profile.cutoff_format_score,
+            "min_upgrade_format_score": native.profile.min_upgrade_format_score,
+            "native_profile": native,
+        }),
+    }
+}
+
+pub fn default_native_anime_profile_record() -> ProfileRecord {
+    let native = native_anime_profile();
+    ProfileRecord {
+        id: "native-anime".to_owned(),
+        name: native.profile.name.clone(),
+        kind: DomainMediaKind::Anime,
+        cutoff_score: native.profile.cutoff_format_score,
+        upgrade_allowed: native.profile.upgrade_allowed,
+        required_subtitle_languages: vec!["en".to_owned()],
+        config: json!({
+            "cutoff": native.profile.cutoff_name.clone().unwrap_or_else(|| "Bluray-1080p".to_owned()),
+            "min_format_score": native.profile.min_format_score,
+            "cutoff_format_score": native.profile.cutoff_format_score,
+            "min_upgrade_format_score": native.profile.min_upgrade_format_score,
+            "native_profile": native,
+        }),
+    }
+}
+
 pub fn validate_policy_source(
     policy_id: &str,
     kind: PolicyKind,
@@ -223,6 +317,27 @@ pub fn validate_policy_source(
     }
 }
 
+pub fn build_unified_scoring_engine(packs: &[RulePackRecord]) -> Result<ScoringEngine, String> {
+    let mut modules: Vec<RegoModuleSource> = packs
+        .iter()
+        .filter(|pack| {
+            pack.enabled
+                && policy_kind_from_record(pack) == PolicyKind::Scoring
+                && !pack.id.starts_with("imported_radarr_")
+                && !pack.id.starts_with("imported_sonarr_")
+        })
+        .map(|pack| RegoModuleSource {
+            id: format!("pack_{}.rego", pack.id),
+            content: pack.rego_source.clone(),
+        })
+        .collect();
+    modules.push(RegoModuleSource {
+        id: "builtin_trusted_anime_web_source.rego".to_owned(),
+        content: TRUSTED_ANIME_WEB_SOURCE_REGO.to_owned(),
+    });
+    ScoringEngine::from_rego_modules(modules).map_err(|err| err.to_string())
+}
+
 pub fn build_scoring_engine(
     dialect: AppDialect,
     packs: &[RulePackRecord],
@@ -231,7 +346,7 @@ pub fn build_scoring_engine(
         AppDialect::Radarr => "imported_sonarr_",
         AppDialect::Sonarr => "imported_radarr_",
     };
-    let modules: Vec<RegoModuleSource> = packs
+    let mut modules: Vec<RegoModuleSource> = packs
         .iter()
         .filter(|pack| {
             pack.enabled
@@ -243,7 +358,49 @@ pub fn build_scoring_engine(
             content: pack.rego_source.clone(),
         })
         .collect();
+    modules.push(RegoModuleSource {
+        id: "builtin_trusted_anime_web_source.rego".to_owned(),
+        content: TRUSTED_ANIME_WEB_SOURCE_REGO.to_owned(),
+    });
     ScoringEngine::from_rego_modules(modules).map_err(|err| err.to_string())
+}
+
+pub fn build_scoring_engine_for_profile(
+    profile: &EffectiveQualityProfile,
+    kind: DomainMediaKind,
+    packs: &[RulePackRecord],
+) -> Result<ScoringEngine, String> {
+    let has_legacy_imported = packs.iter().any(|pack| {
+        pack.enabled
+            && (pack.id.starts_with("imported_radarr_") || pack.id.starts_with("imported_sonarr_"))
+    });
+    if !has_legacy_imported || profile.is_native() {
+        let mut modules: Vec<RegoModuleSource> = packs
+            .iter()
+            .filter(|pack| {
+                pack.enabled
+                    && policy_kind_from_record(pack) == PolicyKind::Scoring
+                    && !pack.id.starts_with("imported_radarr_")
+                    && !pack.id.starts_with("imported_sonarr_")
+            })
+            .map(|pack| RegoModuleSource {
+                id: format!("pack_{}.rego", pack.id),
+                content: pack.rego_source.clone(),
+            })
+            .collect();
+        if !modules.is_empty() || !has_legacy_imported {
+            modules.push(RegoModuleSource {
+                id: "builtin_trusted_anime_web_source.rego".to_owned(),
+                content: TRUSTED_ANIME_WEB_SOURCE_REGO.to_owned(),
+            });
+            return ScoringEngine::from_rego_modules(modules).map_err(|err| err.to_string());
+        }
+    }
+    let dialect = match kind {
+        DomainMediaKind::Movie => AppDialect::Radarr,
+        DomainMediaKind::Series | DomainMediaKind::Anime => AppDialect::Sonarr,
+    };
+    build_scoring_engine(dialect, packs)
 }
 
 pub fn normalize_cutoff_name(raw: &str, dialect: AppDialect) -> String {
@@ -368,27 +525,692 @@ pub fn profile_record_to_policy_profile(
     }
 }
 
-pub fn evaluate_release_for_title(
+#[derive(Clone, Debug)]
+pub enum EffectiveQualityProfile {
+    Legacy(PolicyQualityProfile),
+    Native(NativeQualityProfile),
+}
+
+impl EffectiveQualityProfile {
+    pub fn is_native(&self) -> bool {
+        matches!(self, Self::Native(_))
+    }
+
+    pub fn policy_profile(&self) -> &PolicyQualityProfile {
+        match self {
+            Self::Legacy(p) => p,
+            Self::Native(n) => &n.profile,
+        }
+    }
+
+    pub fn evaluate(
+        &self,
+        engine: &ScoringEngine,
+        input: &ReleaseEvaluationInput,
+    ) -> Result<PolicyDecision, String> {
+        match self {
+            Self::Legacy(profile) => engine.evaluate(profile, input).map_err(|e| e.to_string()),
+            Self::Native(profile) => engine
+                .evaluate_native(profile, input)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    pub fn effective_quality_name(&self, input: &ReleaseEvaluationInput) -> String {
+        match self {
+            Self::Legacy(_) => input.effective_quality_name(),
+            Self::Native(_) => input.effective_native_quality_name(),
+        }
+    }
+}
+
+pub fn profile_record_to_effective_profile(
+    record: &ProfileRecord,
+    kind: DomainMediaKind,
+) -> EffectiveQualityProfile {
+    if let Some(raw_native) = record.config.get("native_profile")
+        && let Ok(parsed) = serde_json::from_value::<NativeQualityProfile>(raw_native.clone())
+    {
+        return EffectiveQualityProfile::Native(parsed);
+    }
+
+    let has_native_fields = record.config.get("scoring_mode").is_some()
+        || record.config.get("proper_upgrade_policy").is_some()
+        || record.config.get("multi_season_policy").is_some()
+        || record.config.get("quality_weights").is_some();
+
+    if has_native_fields {
+        let base = profile_record_to_policy_profile(record, kind);
+        let scoring_mode = record
+            .config
+            .get("scoring_mode")
+            .and_then(|v| serde_json::from_value::<ScoringMode>(v.clone()).ok())
+            .unwrap_or(ScoringMode::NativeAttributeWeighted);
+        let proper_upgrade_policy = record
+            .config
+            .get("proper_upgrade_policy")
+            .and_then(|v| serde_json::from_value::<ProperUpgradePolicy>(v.clone()).ok())
+            .or_else(|| Some(ProperUpgradePolicy::default_for_mode(scoring_mode)));
+        let multi_season_policy = record
+            .config
+            .get("multi_season_policy")
+            .and_then(|v| serde_json::from_value::<MultiSeasonPolicy>(v.clone()).ok())
+            .unwrap_or(MultiSeasonPolicy::AllContainedWanted);
+        let quality_weights = record
+            .config
+            .get("quality_weights")
+            .and_then(|v| serde_json::from_value::<BTreeMap<String, i32>>(v.clone()).ok())
+            .unwrap_or_default();
+        return EffectiveQualityProfile::Native(NativeQualityProfile {
+            profile: base,
+            scoring_mode,
+            proper_upgrade_policy,
+            multi_season_policy,
+            quality_weights,
+        });
+    }
+
+    if let Some(raw_profile) = record.config.get("policy_profile")
+        && let Ok(parsed) = serde_json::from_value::<PolicyQualityProfile>(raw_profile.clone())
+    {
+        return EffectiveQualityProfile::Legacy(parsed);
+    }
+
+    EffectiveQualityProfile::Native(NativeQualityProfile {
+        profile: profile_record_to_policy_profile(record, kind),
+        scoring_mode: ScoringMode::QualityFirst,
+        proper_upgrade_policy: Some(ProperUpgradePolicy::SameGroupOrHigherScore),
+        multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
+        quality_weights: BTreeMap::new(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedExistingRelease {
+    pub existing: ExistingRelease,
+    pub release_group: Option<String>,
+    pub used_mediaprobe: bool,
+    pub embedded_subtitle_languages: Vec<String>,
+    pub parsed: ParsedRelease,
+}
+
+pub fn probe_has_ground_truth(probe: &MediaProbeSummary) -> bool {
+    probe.width.is_some()
+        || probe.height.is_some()
+        || probe.video_codec.is_some()
+        || probe.hdr_format.is_some()
+        || !probe.audio_streams.is_empty()
+        || !probe.subtitle_streams.is_empty()
+}
+
+pub fn resolution_from_dimensions(width: Option<u32>, height: Option<u32>) -> Resolution {
+    let w = width.unwrap_or(0);
+    let h = height.unwrap_or(0);
+    if w == 0 && h == 0 {
+        Resolution::Unknown
+    } else if h >= 1600 || w >= 3200 {
+        Resolution::Uhd2160
+    } else if h >= 800 || w >= 1600 {
+        Resolution::Fhd1080
+    } else if h >= 580 || w >= 1100 {
+        Resolution::Hd720
+    } else if h >= 520 {
+        Resolution::Sd576
+    } else {
+        Resolution::Sd480
+    }
+}
+
+fn normalize_probe_video_codec(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "hevc" | "h265" | "h.265" | "x265" => "H.265".to_owned(),
+        "h264" | "h.264" | "avc" | "x264" => "H.264".to_owned(),
+        "av1" => "AV1".to_owned(),
+        "vp9" => "VP9".to_owned(),
+        "mpeg2" | "mpeg2video" | "mpeg-2" => "MPEG-2".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn parse_probe_hdr_tags(raw: &str) -> Vec<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let mut tags = Vec::new();
+    if lower.contains("dolby vision") || lower.contains("dovi") || lower == "dv" {
+        tags.push("Dolby Vision".to_owned());
+    }
+    if lower.contains("hdr10+") || lower.contains("hdr10plus") {
+        tags.push("HDR10+".to_owned());
+    } else if lower.contains("hdr10") {
+        tags.push("HDR10".to_owned());
+    } else if lower.contains("hdr") {
+        tags.push("HDR".to_owned());
+    }
+    if lower.contains("hlg") {
+        tags.push("HLG".to_owned());
+    }
+    tags
+}
+
+fn normalize_probe_audio_codec(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("truehd") {
+        "TrueHD".to_owned()
+    } else if lower.contains("dts-hd ma")
+        || lower.contains("dts_hd_ma")
+        || lower.contains("dtshdma")
+    {
+        "DTS-HD MA".to_owned()
+    } else if lower.contains("dts-hd") || lower.contains("dts_hd") || lower.contains("dtshd") {
+        "DTS-HD".to_owned()
+    } else if lower.contains("dts") {
+        "DTS".to_owned()
+    } else if lower.contains("eac3") || lower.contains("e-ac-3") || lower.contains("ec-3") {
+        "EAC3".to_owned()
+    } else if lower.contains("ac3") || lower.contains("ac-3") {
+        "AC3".to_owned()
+    } else if lower.contains("flac") {
+        "FLAC".to_owned()
+    } else if lower.contains("opus") {
+        "Opus".to_owned()
+    } else if lower.contains("pcm") {
+        "PCM".to_owned()
+    } else if lower.contains("aac") {
+        "AAC".to_owned()
+    } else if lower.contains("mp3") {
+        "MP3".to_owned()
+    } else {
+        raw.trim().to_owned()
+    }
+}
+
+fn audio_codec_rank(codec: &str) -> u8 {
+    match normalize_probe_audio_codec(codec).as_str() {
+        "TrueHD" => 10,
+        "DTS-HD MA" => 9,
+        "DTS-HD" => 8,
+        "FLAC" | "PCM" => 7,
+        "EAC3" => 6,
+        "DTS" => 5,
+        "AC3" => 4,
+        "Opus" => 3,
+        "AAC" => 2,
+        "MP3" => 1,
+        _ => 0,
+    }
+}
+
+fn select_best_audio_stream(streams: &[AudioStreamInfo]) -> Option<&AudioStreamInfo> {
+    streams.iter().max_by_key(|s| {
+        let atmos = u8::from(s.codec.to_ascii_lowercase().contains("atmos"));
+        (audio_codec_rank(&s.codec), atmos, s.channels.unwrap_or(0))
+    })
+}
+
+fn normalize_probe_channels(
+    channels: Option<u8>,
+    codec: &str,
+    filename_channels: Option<&str>,
+) -> Option<String> {
+    let base = match channels {
+        Some(ch) if ch >= 8 => Some("7.1"),
+        Some(ch) if ch >= 6 => Some("5.1"),
+        Some(2) => Some("2.0"),
+        Some(1) => Some("1.0"),
+        _ => None,
+    };
+    let atmos = codec.to_ascii_lowercase().contains("atmos")
+        || filename_channels.is_some_and(|c| c.to_ascii_lowercase().contains("atmos"));
+    match (base, atmos) {
+        (Some(ch), true) => Some(format!("{ch} Atmos")),
+        (Some(ch), false) => Some(ch.to_owned()),
+        (None, true) => Some("Atmos".to_owned()),
+        (None, false) => None,
+    }
+}
+
+fn normalize_probe_language_name(raw: &str) -> Option<String> {
+    let code = raw.trim().to_ascii_lowercase();
+    if code.is_empty() || code == "und" || code == "unknown" {
+        return None;
+    }
+    let mapped = match code.as_str() {
+        "en" | "eng" | "english" => "English",
+        "ja" | "jpn" | "japanese" => "Japanese",
+        "th" | "tha" | "thai" => "Thai",
+        "fr" | "fra" | "fre" | "french" => "French",
+        "de" | "deu" | "ger" | "german" => "German",
+        "es" | "spa" | "spanish" => "Spanish",
+        "it" | "ita" | "italian" => "Italian",
+        "ko" | "kor" | "korean" => "Korean",
+        "zh" | "zho" | "chi" | "chinese" => "Chinese",
+        "pt" | "por" | "portuguese" => "Portuguese",
+        "ru" | "rus" | "russian" => "Russian",
+        _ => return Some(raw.trim().to_owned()),
+    };
+    Some(mapped.to_owned())
+}
+
+fn extract_embedded_subtitle_languages(probe: &MediaProbeSummary) -> Vec<String> {
+    let mut langs: Vec<String> = probe
+        .subtitle_streams
+        .iter()
+        .filter(|s| !s.forced)
+        .filter_map(|s| {
+            s.language
+                .as_deref()
+                .and_then(normalize_probe_language_name)
+        })
+        .collect();
+    langs.sort();
+    langs.dedup();
+    langs
+}
+
+fn infer_source_from_probe(
+    media_file: &MediaFile,
+    resolution: Resolution,
+    audio_codec: Option<&str>,
+) -> QualitySource {
+    let is_lossless_bd_audio = matches!(audio_codec, Some("TrueHD" | "DTS-HD MA" | "DTS-HD"));
+    let bitrate_mbps = media_file.probe.duration_secs.and_then(|secs| {
+        (secs >= 60 && media_file.size_bytes > 0)
+            .then(|| (media_file.size_bytes as f64 * 8.0) / (secs as f64 * 1_000_000.0))
+    });
+    if is_lossless_bd_audio {
+        let remux_threshold = match resolution {
+            Resolution::Uhd2160 => 45.0,
+            _ => 25.0,
+        };
+        if bitrate_mbps.is_some_and(|mbps| mbps >= remux_threshold) {
+            return QualitySource::BlurayRaw;
+        }
+        return QualitySource::Bluray;
+    }
+    if resolution != Resolution::Unknown {
+        QualitySource::WebDl
+    } else {
+        QualitySource::Unknown
+    }
+}
+
+fn filename_for_parse<'a>(
+    media_file: &'a MediaFile,
+    recorded_release_title: Option<&'a str>,
+) -> &'a str {
+    if let Some(title) = recorded_release_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return title;
+    }
+    Path::new(&media_file.path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&media_file.path)
+}
+
+pub fn derive_existing_release(
     engine: &ScoringEngine,
-    profile: &PolicyQualityProfile,
+    profile: &EffectiveQualityProfile,
+    kind: DomainMediaKind,
+    media_file: &MediaFile,
+    original_language: Option<&str>,
+    recorded_release_title: Option<&str>,
+) -> Result<DerivedExistingRelease, String> {
+    derive_existing_release_inner(
+        engine,
+        profile,
+        kind,
+        media_file,
+        original_language,
+        recorded_release_title,
+        true,
+    )
+}
+
+pub fn derive_existing_release_filename_only(
+    engine: &ScoringEngine,
+    profile: &EffectiveQualityProfile,
+    kind: DomainMediaKind,
+    media_file: &MediaFile,
+    original_language: Option<&str>,
+    recorded_release_title: Option<&str>,
+) -> Result<DerivedExistingRelease, String> {
+    derive_existing_release_inner(
+        engine,
+        profile,
+        kind,
+        media_file,
+        original_language,
+        recorded_release_title,
+        false,
+    )
+}
+
+fn derive_existing_release_inner(
+    engine: &ScoringEngine,
+    profile: &EffectiveQualityProfile,
+    kind: DomainMediaKind,
+    media_file: &MediaFile,
+    original_language: Option<&str>,
+    recorded_release_title: Option<&str>,
+    use_probe: bool,
+) -> Result<DerivedExistingRelease, String> {
+    let parse_source = filename_for_parse(media_file, recorded_release_title);
+    let mut parsed = parse_release(parse_source, kind);
+    let used_mediaprobe = use_probe && probe_has_ground_truth(&media_file.probe);
+    let embedded_subtitle_languages = if used_mediaprobe {
+        extract_embedded_subtitle_languages(&media_file.probe)
+    } else {
+        Vec::new()
+    };
+
+    if used_mediaprobe {
+        let probed_res =
+            resolution_from_dimensions(media_file.probe.width, media_file.probe.height);
+        if probed_res != Resolution::Unknown {
+            parsed.quality.resolution = probed_res;
+        }
+        if let Some(ref codec) = media_file.probe.video_codec {
+            parsed.video_codec = Some(normalize_probe_video_codec(codec));
+        }
+        if let Some(ref hdr) = media_file.probe.hdr_format {
+            parsed.hdr = parse_probe_hdr_tags(hdr);
+        } else if media_file.probe.video_codec.is_some()
+            || media_file.probe.width.is_some()
+            || media_file.probe.height.is_some()
+        {
+            parsed.hdr.clear();
+        }
+        if let Some(best_audio) = select_best_audio_stream(&media_file.probe.audio_streams) {
+            let norm_codec = normalize_probe_audio_codec(&best_audio.codec);
+            let prev_channels = parsed.audio_channels.clone();
+            parsed.audio_channels = normalize_probe_channels(
+                best_audio.channels,
+                &best_audio.codec,
+                prev_channels.as_deref(),
+            );
+            parsed.audio_codec = Some(norm_codec);
+        }
+        let mut probed_audio_langs: Vec<String> = media_file
+            .probe
+            .audio_streams
+            .iter()
+            .filter_map(|s| {
+                s.language
+                    .as_deref()
+                    .and_then(normalize_probe_language_name)
+            })
+            .collect();
+        probed_audio_langs.sort();
+        probed_audio_langs.dedup();
+        if !probed_audio_langs.is_empty() {
+            parsed.languages = probed_audio_langs;
+        }
+        if parsed.quality.source == QualitySource::Unknown
+            && parsed.quality.resolution != Resolution::Unknown
+        {
+            parsed.quality.source = infer_source_from_probe(
+                media_file,
+                parsed.quality.resolution,
+                parsed.audio_codec.as_deref(),
+            );
+        }
+    }
+
+    let dialect = match kind {
+        DomainMediaKind::Movie => AppDialect::Radarr,
+        DomainMediaKind::Series | DomainMediaKind::Anime => AppDialect::Sonarr,
+    };
+    let mut eval_input = ReleaseEvaluationInput::new(dialect, parsed.clone());
+    eval_input.size_bytes = Some(media_file.size_bytes);
+    eval_input.original_language = original_language.map(str::to_owned);
+    eval_input.assume_original_language_if_unknown = true;
+
+    let decision = profile.evaluate(engine, &eval_input)?;
+    let quality_name = profile.effective_quality_name(&eval_input);
+    let existing = ExistingRelease {
+        quality_name,
+        cf_score: decision.total_score,
+        proper: parsed.quality.proper,
+        repack: parsed.quality.repack,
+        real: parsed.quality.real,
+    };
+    let release_group = parsed.release_group.clone();
+
+    Ok(DerivedExistingRelease {
+        existing,
+        release_group,
+        used_mediaprobe,
+        embedded_subtitle_languages,
+        parsed,
+    })
+}
+
+pub fn select_existing_media_file_for_release<'a>(
+    title_kind: DomainMediaKind,
+    parsed: &ParsedRelease,
+    target: &MediaTarget,
+    episodes: &[Episode],
+    media_files: &'a [MediaFileRecord],
+) -> Option<&'a MediaFileRecord> {
+    if media_files.is_empty() {
+        return None;
+    }
+    match title_kind {
+        DomainMediaKind::Movie => media_files
+            .iter()
+            .filter(|rec| rec.episode_id.is_none())
+            .max_by_key(|rec| rec.file.imported_at)
+            .or_else(|| media_files.iter().max_by_key(|rec| rec.file.imported_at)),
+        DomainMediaKind::Series | DomainMediaKind::Anime => {
+            if let MediaTarget::Episode { id } = target {
+                return media_files
+                    .iter()
+                    .filter(|rec| rec.episode_id.as_deref() == Some(id.as_str()))
+                    .max_by_key(|rec| rec.file.imported_at);
+            }
+            let by_ep: HashMap<&str, &MediaFileRecord> = media_files
+                .iter()
+                .filter_map(|rec| rec.episode_id.as_deref().map(|eid| (eid, rec)))
+                .collect();
+            match parsed.release_type {
+                ReleaseType::SingleEpisode => {
+                    let matched_ep = if let (Some(season), Some(&ep_num)) =
+                        (parsed.season, parsed.episodes.first())
+                    {
+                        episodes
+                            .iter()
+                            .find(|e| e.season_number == season && e.episode_number == ep_num)
+                    } else if let Some(&abs) = parsed.absolute_episodes.first() {
+                        episodes.iter().find(|e| e.absolute_number == Some(abs))
+                    } else {
+                        None
+                    };
+                    matched_ep.and_then(|ep| by_ep.get(ep.id.as_str()).copied())
+                }
+                ReleaseType::MultiEpisode => {
+                    let mut matched_files = Vec::new();
+                    if let Some(season) = parsed.season
+                        && !parsed.episodes.is_empty()
+                    {
+                        for &ep_num in &parsed.episodes {
+                            let ep = episodes.iter().find(|e| {
+                                e.season_number == season && e.episode_number == ep_num
+                            })?;
+                            let &mf = by_ep.get(ep.id.as_str())?;
+                            matched_files.push(mf);
+                        }
+                    } else if !parsed.absolute_episodes.is_empty() {
+                        for &abs in &parsed.absolute_episodes {
+                            let ep = episodes.iter().find(|e| e.absolute_number == Some(abs))?;
+                            let &mf = by_ep.get(ep.id.as_str())?;
+                            matched_files.push(mf);
+                        }
+                    }
+                    matched_files
+                        .into_iter()
+                        .min_by_key(|rec| rec.file.size_bytes)
+                }
+                ReleaseType::SeasonPack => {
+                    let pack_seasons: Vec<u32> = if !parsed.seasons.is_empty() {
+                        parsed.seasons.clone()
+                    } else {
+                        parsed.season.into_iter().collect()
+                    };
+                    if pack_seasons.is_empty() {
+                        return None;
+                    }
+                    let target_eps: Vec<&Episode> = episodes
+                        .iter()
+                        .filter(|e| e.monitored && pack_seasons.contains(&e.season_number))
+                        .collect();
+                    if target_eps.is_empty() {
+                        return None;
+                    }
+                    let mut owned = Vec::with_capacity(target_eps.len());
+                    for ep in target_eps {
+                        let &mf = by_ep.get(ep.id.as_str())?;
+                        owned.push(mf);
+                    }
+                    owned.into_iter().min_by_key(|rec| rec.file.size_bytes)
+                }
+                ReleaseType::Movie | ReleaseType::Unknown => None,
+            }
+        }
+    }
+}
+
+pub fn compute_wanted_seasons(
+    seasons: &[Season],
+    episodes: &[Episode],
+    media_files: &[MediaFileRecord],
+    explicit_season: Option<u32>,
+) -> Vec<u32> {
+    if let Some(season_num) = explicit_season {
+        return vec![season_num];
+    }
+    let owned_ep_ids: HashSet<&str> = media_files
+        .iter()
+        .filter_map(|mf| mf.episode_id.as_deref())
+        .collect();
+
+    let mut missing_seasons: BTreeSet<u32> = BTreeSet::new();
+    let mut monitored_seasons: BTreeSet<u32> = BTreeSet::new();
+    let mut seasons_with_episodes: HashSet<u32> = HashSet::new();
+
+    for ep in episodes {
+        if ep.season_number == 0 {
+            continue;
+        }
+        seasons_with_episodes.insert(ep.season_number);
+        if ep.monitored {
+            monitored_seasons.insert(ep.season_number);
+            if !owned_ep_ids.contains(ep.id.as_str()) {
+                missing_seasons.insert(ep.season_number);
+            }
+        }
+    }
+
+    for season in seasons {
+        if season.season_number == 0 || !season.monitored {
+            continue;
+        }
+        monitored_seasons.insert(season.season_number);
+        if !seasons_with_episodes.contains(&season.season_number) {
+            missing_seasons.insert(season.season_number);
+        }
+    }
+
+    if !missing_seasons.is_empty() {
+        missing_seasons.into_iter().collect()
+    } else {
+        monitored_seasons.into_iter().collect()
+    }
+}
+
+pub fn payload_expectation_for_release(
+    kind: DomainMediaKind,
+    parsed: &ParsedRelease,
+    episodes: &[Episode],
+    target: &MediaTarget,
+    now: DateTime<Utc>,
+) -> PayloadExpectation {
+    if kind == DomainMediaKind::Movie {
+        return PayloadExpectation::SingleMedia;
+    }
+    match parsed.release_type {
+        ReleaseType::SeasonPack => {
+            let pack_seasons: Vec<u32> = if !parsed.seasons.is_empty() {
+                parsed.seasons.clone()
+            } else {
+                parsed.season.into_iter().collect()
+            };
+            let today = now.date_naive();
+            let matching_eps: Vec<&Episode> = episodes
+                .iter()
+                .filter(|ep| {
+                    if pack_seasons.is_empty() {
+                        ep.season_number > 0
+                    } else {
+                        pack_seasons.contains(&ep.season_number)
+                    }
+                })
+                .collect();
+            let aired_count = matching_eps
+                .iter()
+                .filter(|ep| ep.air_date.is_none_or(|d| d <= today))
+                .count();
+            let min_episodes = if aired_count > 0 {
+                aired_count
+            } else if !matching_eps.is_empty() {
+                matching_eps.len()
+            } else {
+                2
+            };
+            PayloadExpectation::SeasonPack { min_episodes }
+        }
+        ReleaseType::SingleEpisode => PayloadExpectation::SingleMedia,
+        ReleaseType::MultiEpisode => PayloadExpectation::AnyVideo,
+        ReleaseType::Movie => PayloadExpectation::SingleMedia,
+        ReleaseType::Unknown => match target {
+            MediaTarget::Episode { .. } => PayloadExpectation::SingleMedia,
+            MediaTarget::Title { .. } => PayloadExpectation::AnyVideo,
+        },
+    }
+}
+
+pub struct ReleaseEvalContext<'a> {
+    pub release_title: &'a str,
+    pub size_bytes: Option<u64>,
+    pub original_language: Option<&'a str>,
+    pub existing: Option<&'a DerivedExistingRelease>,
+    pub wanted_seasons: &'a [u32],
+}
+
+pub fn evaluate_release_for_title_with_context(
+    engine: &ScoringEngine,
+    profile: &EffectiveQualityProfile,
     title: &Title,
     episodes: &[Episode],
-    release_title: &str,
-    size_bytes: Option<u64>,
-    original_language: Option<&str>,
-) -> Result<(rustarrr_domain::ParsedRelease, PolicyDecision), String> {
+    ctx: &ReleaseEvalContext<'_>,
+) -> Result<(ParsedRelease, PolicyDecision), String> {
     let dialect = match title.kind {
         DomainMediaKind::Movie => AppDialect::Radarr,
         DomainMediaKind::Series | DomainMediaKind::Anime => AppDialect::Sonarr,
     };
-    let parsed = parse_release(release_title, title.kind);
+    let parsed = parse_release(ctx.release_title, title.kind);
     let mut eval_input = ReleaseEvaluationInput::new(dialect, parsed.clone());
-    eval_input.size_bytes = size_bytes;
-    eval_input.original_language = original_language.map(str::to_owned);
+    eval_input.size_bytes = ctx.size_bytes;
+    eval_input.original_language = ctx.original_language.map(str::to_owned);
     eval_input.assume_original_language_if_unknown = true;
-    let mut decision = engine
-        .evaluate(profile, &eval_input)
-        .map_err(|err| err.to_string())?;
+    eval_input.wanted_seasons = ctx.wanted_seasons.to_vec();
+    if let Some(ex) = ctx.existing {
+        eval_input.existing = Some(ex.existing.clone());
+        eval_input.existing_release_group = ex.release_group.clone();
+    }
+    let mut decision = profile.evaluate(engine, &eval_input)?;
 
     if matches!(title.kind, DomainMediaKind::Series | DomainMediaKind::Anime)
         && (title.aired_episode_count.is_some() || !episodes.is_empty())
@@ -424,6 +1246,31 @@ pub fn evaluate_release_for_title(
     Ok((parsed, decision))
 }
 
+pub fn evaluate_release_for_title(
+    engine: &ScoringEngine,
+    profile: &PolicyQualityProfile,
+    title: &Title,
+    episodes: &[Episode],
+    release_title: &str,
+    size_bytes: Option<u64>,
+    original_language: Option<&str>,
+) -> Result<(rustarrr_domain::ParsedRelease, PolicyDecision), String> {
+    let effective = EffectiveQualityProfile::Legacy(profile.clone());
+    evaluate_release_for_title_with_context(
+        engine,
+        &effective,
+        title,
+        episodes,
+        &ReleaseEvalContext {
+            release_title,
+            size_bytes,
+            original_language,
+            existing: None,
+            wanted_seasons: &[],
+        },
+    )
+}
+
 pub fn default_profile_record() -> ProfileRecord {
     ProfileRecord {
         id: "default-1080p".to_owned(),
@@ -442,7 +1289,10 @@ pub fn default_profile_record() -> ProfileRecord {
 }
 
 pub fn profile_record_to_schema(record: &ProfileRecord) -> QualityProfile {
-    let embedded = record.config.get("policy_profile");
+    let embedded = record
+        .config
+        .get("native_profile")
+        .or_else(|| record.config.get("policy_profile"));
     let cutoff = record
         .config
         .get("cutoff")
@@ -682,19 +1532,34 @@ pub fn external_match_title_id(
     year: Option<u16>,
     ids: &DomainExternalIds,
 ) -> String {
-    if matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime)
-        && let Some(tvdb) = ids.tvdb
-    {
-        return format!("tvdb:{tvdb}");
+    match kind {
+        DomainMediaKind::Anime => {
+            if let Some(anilist) = ids.anilist {
+                return format!("anilist:{anilist}");
+            }
+            if let Some(tvdb) = ids.tvdb {
+                return format!("tvdb:{tvdb}");
+            }
+        }
+        DomainMediaKind::Series => {
+            if let Some(tvdb) = ids.tvdb {
+                return format!("tvdb:{tvdb}");
+            }
+        }
+        DomainMediaKind::Movie => {
+            if let Some(tmdb) = ids.tmdb {
+                return format!("tmdb:{tmdb}");
+            }
+        }
     }
     if let Some(tmdb) = ids.tmdb {
         format!("tmdb:{tmdb}")
     } else if let Some(tvdb) = ids.tvdb {
         format!("tvdb:{tvdb}")
-    } else if let Some(anidb) = ids.anidb {
-        format!("anidb:{anidb}")
     } else if let Some(anilist) = ids.anilist {
         format!("anilist:{anilist}")
+    } else if let Some(anidb) = ids.anidb {
+        format!("anidb:{anidb}")
     } else if let Some(mal) = ids.mal {
         format!("mal:{mal}")
     } else if let Some(imdb) = ids.imdb.as_deref().filter(|s| !s.is_empty()) {

@@ -1546,3 +1546,681 @@ async fn title_find_prefers_tvdb_for_series_and_anime() {
 
     ctx.shutdown().await;
 }
+
+fn build_single_file_torrent(name: &str, len: usize) -> Vec<u8> {
+    let mut out = format!(
+        "d4:infod6:lengthi{len}e4:name{}:{name}12:piece lengthi16384e6:pieces20:",
+        name.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(&[0u8; 20]);
+    out.extend_from_slice(b"ee");
+    out
+}
+
+fn build_multi_file_torrent(dir_name: &str, files: &[(&str, usize)]) -> Vec<u8> {
+    let mut out = b"d4:infod5:filesl".to_vec();
+    for (path, len) in files {
+        out.extend_from_slice(format!("d6:lengthi{len}e4:pathl").as_bytes());
+        for comp in path.split('/') {
+            out.extend_from_slice(format!("{}:{comp}", comp.len()).as_bytes());
+        }
+        out.extend_from_slice(b"ee");
+    }
+    out.extend_from_slice(
+        format!(
+            "e4:name{}:{dir_name}12:piece lengthi16384e6:pieces20:",
+            dir_name.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(&[0u8; 20]);
+    out.extend_from_slice(b"ee");
+    out
+}
+
+#[tokio::test]
+async fn mediaprobe_ground_truth_drives_existing_release_upgrades_in_releases_and_grab() {
+    let ctx = Arc::new(AppContext::in_memory().await.expect("mem ctx"));
+    ctx.seed_native_defaults()
+        .await
+        .expect("seed native defaults");
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "movie-probed-dv".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Probed Horizon".to_owned(),
+        year: Some(2025),
+        profile_id: Some("native-media".to_owned()),
+        seasons: None,
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add probed dv movie");
+
+    ctx.store()
+        .upsert_media_file(
+            &MediaTarget::Title {
+                id: "movie-probed-dv".to_owned(),
+            },
+            &rustarrr_domain::MediaFile {
+                id: "mf-probed-dv".to_owned(),
+                path: "/media/movies/Probed Horizon (2025)/Probed Horizon (2025).mkv".to_owned(),
+                size_bytes: 18_000_000_000,
+                crc32: Some(12345),
+                jellyfin_item_id: None,
+                probe: rustarrr_domain::MediaProbeSummary {
+                    container: Some("matroska".to_owned()),
+                    video_codec: Some("hevc".to_owned()),
+                    width: Some(3840),
+                    height: Some(2160),
+                    hdr_format: Some("Dolby Vision".to_owned()),
+                    duration_secs: Some(7200),
+                    audio_streams: vec![rustarrr_domain::AudioStreamInfo {
+                        index: 1,
+                        codec: "truehd atmos".to_owned(),
+                        language: Some("eng".to_owned()),
+                        channels: Some(8),
+                    }],
+                    subtitle_streams: vec![rustarrr_domain::SubtitleStreamInfo {
+                        index: 2,
+                        codec: "subrip".to_owned(),
+                        language: Some("eng".to_owned()),
+                        title: Some("English".to_owned()),
+                        forced: false,
+                        default: true,
+                    }],
+                },
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned()],
+            false,
+        )
+        .await
+        .expect("persist probed dv media file");
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "movie-fake-4k".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Mislabeled File".to_owned(),
+        year: Some(2025),
+        profile_id: Some("native-media".to_owned()),
+        seasons: None,
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add mislabeled movie");
+
+    ctx.store()
+        .upsert_media_file(
+            &MediaTarget::Title {
+                id: "movie-fake-4k".to_owned(),
+            },
+            &rustarrr_domain::MediaFile {
+                id: "mf-fake-4k".to_owned(),
+                path: "/media/movies/Mislabeled.File.2025.2160p.WEB-DL.HDR-GRP.mkv".to_owned(),
+                size_bytes: 3_000_000_000,
+                crc32: None,
+                jellyfin_item_id: None,
+                probe: rustarrr_domain::MediaProbeSummary {
+                    container: Some("matroska".to_owned()),
+                    video_codec: Some("h264".to_owned()),
+                    width: Some(1920),
+                    height: Some(1080),
+                    hdr_format: None,
+                    duration_secs: Some(5400),
+                    audio_streams: vec![rustarrr_domain::AudioStreamInfo {
+                        index: 1,
+                        codec: "aac".to_owned(),
+                        language: Some("eng".to_owned()),
+                        channels: Some(2),
+                    }],
+                    subtitle_streams: Vec::new(),
+                },
+                imported_at: Utc::now(),
+            },
+            &["en".to_owned()],
+            false,
+        )
+        .await
+        .expect("persist mislabeled probed file");
+
+    let fail = Arc::new(AtomicBool::new(false));
+    ctx.register_indexer(Arc::new(MockIndexer {
+        id: "idx-probe".to_owned(),
+        releases: vec![
+            IndexerRelease {
+                guid: "rel-1080p-downgrade".to_owned(),
+                indexer_id: "idx-probe".to_owned(),
+                title: "Probed.Horizon.2025.1080p.WEB-DL.H264-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(4_000_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![2000],
+            },
+            IndexerRelease {
+                guid: "rel-2160p-sdr".to_owned(),
+                indexer_id: "idx-probe".to_owned(),
+                title: "Probed.Horizon.2025.2160p.WEB-DL.H265-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(14_000_000_000),
+                seeders: Some(30),
+                leechers: Some(2),
+                published_at: Some(Utc::now()),
+                categories: vec![2000],
+            },
+            IndexerRelease {
+                guid: "rel-2160p-remux-dv".to_owned(),
+                indexer_id: "idx-probe".to_owned(),
+                title: "Probed.Horizon.2025.2160p.BluRay.REMUX.DV.TrueHD.7.1.Atmos-FraMeSToR"
+                    .to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(65_000_000_000),
+                seeders: Some(50),
+                leechers: Some(5),
+                published_at: Some(Utc::now()),
+                categories: vec![2000],
+            },
+            IndexerRelease {
+                guid: "rel-fake-4k-upgrade".to_owned(),
+                indexer_id: "idx-probe".to_owned(),
+                title: "Mislabeled.File.2025.2160p.WEB-DL.H265-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(14_000_000_000),
+                seeders: Some(30),
+                leechers: Some(2),
+                published_at: Some(Utc::now()),
+                categories: vec![2000],
+            },
+        ],
+        fail: Arc::clone(&fail),
+    }))
+    .await;
+
+    let listed = ctx
+        .download_releases(DownloadReleasesInput {
+            title_id: "movie-probed-dv".to_owned(),
+            season: None,
+            episode: None,
+            include_rejected: Some(true),
+        })
+        .await
+        .expect("download_releases probed dv");
+
+    let downgrade = listed
+        .releases
+        .iter()
+        .find(|r| r.release_guid == "rel-1080p-downgrade")
+        .expect("1080p candidate");
+    assert!(
+        !downgrade.decision.accepted,
+        "mediaprobe 2160p DV TrueHD Atmos file must reject 1080p downgrade: {:?}",
+        downgrade.decision
+    );
+    let sdr = listed
+        .releases
+        .iter()
+        .find(|r| r.release_guid == "rel-2160p-sdr")
+        .expect("2160p sdr candidate");
+    assert!(
+        !sdr.decision.accepted,
+        "mediaprobe 2160p DV TrueHD Atmos file must reject 2160p SDR non-upgrade: {:?}",
+        sdr.decision
+    );
+    let remux_dv = listed
+        .releases
+        .iter()
+        .find(|r| r.release_guid == "rel-2160p-remux-dv")
+        .expect("remux dv candidate");
+    assert!(
+        remux_dv.decision.accepted,
+        "higher-scoring Remux Tier 01 DV Atmos must upgrade over probed Bluray-2160p: {:?}",
+        remux_dv.decision
+    );
+
+    let grab_rejected = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "movie-probed-dv".to_owned(),
+            release_guid: "rel-2160p-sdr".to_owned(),
+            protocol: None,
+            force: Some(false),
+        })
+        .await;
+    assert!(
+        matches!(
+            grab_rejected,
+            Err(DownloadGrabFailure::RejectedByPolicy { .. })
+        ),
+        "download.grab must also enforce mediaprobe existing release upgrade rejection: {grab_rejected:?}"
+    );
+
+    let fake_listed = ctx
+        .download_releases(DownloadReleasesInput {
+            title_id: "movie-fake-4k".to_owned(),
+            season: None,
+            episode: None,
+            include_rejected: Some(true),
+        })
+        .await
+        .expect("download_releases mislabeled 4k");
+    let fake_upgrade = fake_listed
+        .releases
+        .iter()
+        .find(|r| r.release_guid == "rel-fake-4k-upgrade")
+        .expect("2160p candidate for fake 4k");
+    assert!(
+        fake_upgrade.decision.accepted,
+        "file mislabeled 2160p HDR that mediaprobe reveals is 1080p SDR must accept 2160p upgrade: {:?}",
+        fake_upgrade.decision
+    );
+
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn multi_season_packs_native_anime_and_payload_verification_wire_end_to_end() {
+    let tmp = TempDir::new().expect("tempdir");
+    let lib_root = tmp.path().join("library");
+    let dl_root = tmp.path().join("downloads");
+    let bt_dir = tmp.path().join("bt");
+    std::fs::create_dir_all(&lib_root).expect("lib");
+    std::fs::create_dir_all(&dl_root).expect("dl");
+    std::fs::create_dir_all(&bt_dir).expect("bt");
+
+    let malware_bytes = build_multi_file_torrent(
+        "Fake.Release",
+        &[("Movie.2026.mkv", 1_000_000), ("CodecSetup.exe", 4096)],
+    );
+    let bad_pack_bytes = build_single_file_torrent("Only.One.Episode.mkv", 500_000_000);
+
+    let rd_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rd_hits_srv = Arc::clone(&rd_hits);
+    let malware_srv = malware_bytes.clone();
+    let bad_pack_srv = bad_pack_bytes.clone();
+    let router = Router::new()
+        .route(
+            "/malware.torrent",
+            get(move || {
+                let bytes = malware_srv.clone();
+                async move { (StatusCode::OK, bytes) }
+            }),
+        )
+        .route(
+            "/bad-pack.torrent",
+            get(move || {
+                let bytes = bad_pack_srv.clone();
+                async move { (StatusCode::OK, bytes) }
+            }),
+        )
+        .route(
+            "/torrents/addTorrent",
+            axum::routing::put(move || {
+                let hits = Arc::clone(&rd_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "id": "rd-unexpected", "uri": "" })),
+                    )
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().expect("addr");
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let rd_client = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("test-token", &dl_root)
+                .with_base_url(format!("http://{addr}"))
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .expect("rd client"),
+    );
+    let bt_client = Arc::new(
+        rustarrr_download::BitTorrentClient::new(
+            rustarrr_download::BitTorrentConfig::new(&bt_dir)
+                .with_disable_dht(true)
+                .with_disable_trackers(true)
+                .with_disable_lsd(true),
+        )
+        .await
+        .expect("bt client"),
+    );
+    let orch = Arc::new(
+        DownloadOrchestrator::new((*store).clone(), &dl_root)
+            .with_real_debrid(Arc::clone(&rd_client))
+            .with_bittorrent(Arc::clone(&bt_client)),
+    );
+    let mut clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
+    clients.insert(DomainProtocol::RealDebrid, rd_client);
+    clients.insert(DomainProtocol::BitTorrent, bt_client);
+
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_import_roots(ImportRoots::new(
+                vec![lib_root.clone()],
+                vec![dl_root.clone()],
+            ))
+            .with_download_backend(Arc::clone(&orch), clients),
+    );
+    ctx.seed_native_defaults()
+        .await
+        .expect("seed native defaults");
+
+    ctx.policy_set(PolicySetInput {
+        policy_id: "native_seadex_anime".to_owned(),
+        name: "Native SeaDex Anime".to_owned(),
+        kind: PolicyKind::Scoring,
+        rego_source: "builtin:native_seadex_anime".to_owned(),
+        enabled: true,
+    })
+    .await
+    .expect("policy.set builtin preset");
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "anime-multi".to_owned(),
+        kind: MediaKind::Anime,
+        name: "Chronicle Blade".to_owned(),
+        year: Some(2025),
+        profile_id: Some("native-anime".to_owned()),
+        seasons: Some(vec![1, 2, 3]),
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add anime");
+
+    for s in 1..=3u32 {
+        let season_id = format!("anime-multi-s{s:02}");
+        for ep in 1..=4u32 {
+            let ep_id = format!("anime-multi-s{s:02}e{ep:02}");
+            store
+                .upsert_episode(
+                    &season_id,
+                    &Episode {
+                        id: ep_id.clone(),
+                        title_id: "anime-multi".to_owned(),
+                        season_number: s,
+                        episode_number: ep,
+                        absolute_number: Some((s - 1) * 4 + ep),
+                        name: Some(format!("Ep {ep}")),
+                        air_date: chrono::NaiveDate::from_ymd_opt(2025, s, ep),
+                        monitored: true,
+                        canon_status: DomainCanonStatus::Canon,
+                    },
+                )
+                .await
+                .expect("upsert ep");
+            if s == 1 {
+                store
+                    .upsert_media_file(
+                        &MediaTarget::Episode { id: ep_id.clone() },
+                        &rustarrr_domain::MediaFile {
+                            id: format!("mf-{ep_id}"),
+                            path: format!("/media/anime/Chronicle Blade/Season 01/S01E{ep:02}.mkv"),
+                            size_bytes: 1_200_000_000,
+                            crc32: None,
+                            jellyfin_item_id: None,
+                            probe: Default::default(),
+                            imported_at: Utc::now(),
+                        },
+                        &["en".to_owned()],
+                        true,
+                    )
+                    .await
+                    .expect("mark s1 owned");
+            }
+        }
+    }
+
+    let fail = Arc::new(AtomicBool::new(false));
+    ctx.register_indexer(Arc::new(MockIndexer {
+        id: "idx-anime".to_owned(),
+        releases: vec![
+            IndexerRelease {
+                guid: "pack-s2-s3".to_owned(),
+                indexer_id: "idx-anime".to_owned(),
+                title: "[SubsPlease] Chronicle Blade S02-S03 (1080p)".to_owned(),
+                download_url: Some(format!("http://{addr}/bad-pack.torrent")),
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(12_000_000_000),
+                seeders: Some(40),
+                leechers: Some(2),
+                published_at: Some(Utc::now()),
+                categories: vec![5070],
+            },
+            IndexerRelease {
+                guid: "pack-s1-s3-unwanted".to_owned(),
+                indexer_id: "idx-anime".to_owned(),
+                title: "[SubsPlease] Chronicle Blade S01-S03 (1080p)".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(18_000_000_000),
+                seeders: Some(40),
+                leechers: Some(2),
+                published_at: Some(Utc::now()),
+                categories: vec![5070],
+            },
+            IndexerRelease {
+                guid: "unknown-src-ep".to_owned(),
+                indexer_id: "idx-anime".to_owned(),
+                title: "[RandomGroup] Chronicle Blade - S02E01 (1080p).mkv".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(1_000_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![5070],
+            },
+            IndexerRelease {
+                guid: "jpsub-ep".to_owned(),
+                indexer_id: "idx-anime".to_owned(),
+                title: "[SubsPlease] Chronicle Blade - S02E01 (1080p) Japanese Sub.mkv".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(1_000_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![5070],
+            },
+            IndexerRelease {
+                guid: "malware-ep".to_owned(),
+                indexer_id: "idx-anime".to_owned(),
+                title: "[SubsPlease] Chronicle Blade - S02E01 (1080p).mkv".to_owned(),
+                download_url: Some(format!("http://{addr}/malware.torrent")),
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(1_000_000_000),
+                seeders: Some(50),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![5070],
+            },
+        ],
+        fail,
+    }))
+    .await;
+
+    let listed = ctx
+        .download_releases(DownloadReleasesInput {
+            title_id: "anime-multi".to_owned(),
+            season: None,
+            episode: None,
+            include_rejected: Some(true),
+        })
+        .await
+        .expect("list anime releases");
+
+    let by_guid = |guid: &str| {
+        listed
+            .releases
+            .iter()
+            .find(|r| r.release_guid == guid)
+            .unwrap_or_else(|| panic!("missing {guid}"))
+    };
+    assert!(
+        by_guid("pack-s2-s3").decision.accepted,
+        "S02-S03 pack should match wanted seasons [2, 3]: {:?}",
+        by_guid("pack-s2-s3").decision
+    );
+    assert!(
+        by_guid("pack-s1-s3-unwanted")
+            .decision
+            .rejections
+            .contains(&"pack_contains_unwanted_seasons".to_owned()),
+        "S01-S03 pack must reject because S01 is already owned: {:?}",
+        by_guid("pack-s1-s3-unwanted").decision
+    );
+    assert!(
+        by_guid("unknown-src-ep")
+            .decision
+            .rejections
+            .contains(&"quality_not_allowed".to_owned()),
+        "untrusted resolution-only anime group must stay unknown: {:?}",
+        by_guid("unknown-src-ep").decision
+    );
+    assert!(
+        by_guid("jpsub-ep")
+            .decision
+            .rejections
+            .contains(&"japanese_sub_only".to_owned()),
+        "Japanese Sub release must be rejected by clean Rego custom_rejections: {:?}",
+        by_guid("jpsub-ep").decision
+    );
+
+    let malware_grab = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "anime-multi".to_owned(),
+            release_guid: "malware-ep".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: None,
+        })
+        .await
+        .expect("grab returns failed state on InvalidPayload");
+    assert_eq!(
+        malware_grab.state,
+        rustarrr_app::schema::DownloadState::Failed
+    );
+    assert_eq!(
+        malware_grab.protocol,
+        DownloadProtocol::RealDebrid,
+        "InvalidPayload must never reroute RD -> BitTorrent"
+    );
+
+    let bad_pack_grab = ctx
+        .download_grab(DownloadGrabInput {
+            title_id: "anime-multi".to_owned(),
+            release_guid: "pack-s2-s3".to_owned(),
+            protocol: Some(DownloadProtocol::RealDebrid),
+            force: None,
+        })
+        .await
+        .expect("grab returns failed state on season pack mismatch");
+    assert_eq!(
+        bad_pack_grab.state,
+        rustarrr_app::schema::DownloadState::Failed
+    );
+    assert_eq!(bad_pack_grab.protocol, DownloadProtocol::RealDebrid);
+    assert_eq!(
+        rd_hits.load(Ordering::SeqCst),
+        0,
+        "invalid payloads must be rejected pre-download before submitting to Real-Debrid"
+    );
+
+    let multifile_dir = dl_root.join("Chronicle.Blade.S02E02.1080p");
+    std::fs::create_dir_all(multifile_dir.join("Sample")).expect("sample dir");
+    std::fs::write(multifile_dir.join("Sample/sample.mkv"), b"").expect("0-byte sample");
+    std::fs::write(multifile_dir.join("README.nfo"), b"").expect("0-byte nfo");
+    std::fs::write(
+        multifile_dir.join("Chronicle.Blade.S02E02.1080p.WEB-DL.mkv"),
+        build_test_mkv(),
+    )
+    .expect("real mkv");
+
+    let imported = ctx
+        .library_import(LibraryImportInput {
+            title_id: "anime-multi".to_owned(),
+            source_path: multifile_dir.to_string_lossy().into_owned(),
+            season: Some(2),
+            episode: Some(2),
+            hardlink: Some(false),
+        })
+        .await
+        .expect("library.import must resolve non-zero video inside multi-file BT folder");
+    assert!(imported.crc32.is_some());
+    assert!(imported.destination_path.contains("Season 02"));
+
+    srv_handle.abort();
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn anilist_first_anime_title_find_prefers_anilist_id_and_preserves_cross_ids() {
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let meta_source = Arc::new(MockMetadataSource {
+        matches: vec![MetadataMatch {
+            kind: DomainMediaKind::Anime,
+            name: "Frieren: Beyond Journey's End".to_owned(),
+            year: Some(2023),
+            overview: None,
+            external_ids: ExternalIds {
+                anilist: Some(154587),
+                mal: Some(52991),
+                tvdb: Some(424536),
+                tmdb: Some(209867),
+                ..ExternalIds::default()
+            },
+        }],
+    });
+    let cache = Arc::new(SurrealMetadataCache::new((*store).clone()));
+    let router = MetadataRouter::new(
+        MetadataRouterConfig::empty().with_sources_for(DomainMediaKind::Anime, vec![meta_source]),
+        cache,
+    );
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_metadata_router(Arc::new(router)),
+    );
+
+    let hits = ctx
+        .title_find(TitleFindInput {
+            query: "Frieren".to_owned(),
+            kind: Some(MediaKind::Anime),
+            year: None,
+            limit: Some(5),
+        })
+        .await
+        .expect("anime find");
+    assert_eq!(hits.items[0].title_id, "anilist:154587");
+    assert_eq!(hits.items[0].external_ids.anilist, Some(154587));
+    assert_eq!(hits.items[0].external_ids.tvdb, Some(424536));
+    assert_eq!(hits.items[0].external_ids.mal, Some(52991));
+
+    ctx.shutdown().await;
+}

@@ -438,6 +438,8 @@ pub struct ShadowDivergenceRecord {
     pub rustarrr_decision: String,
     pub legacy_action: String,
     pub divergence_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improvement_reason: Option<String>,
     pub score: i32,
     pub matched_rules: Vec<RuleScore>,
     pub rejections: Vec<String>,
