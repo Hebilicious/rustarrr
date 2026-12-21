@@ -436,9 +436,13 @@ fn compare_fields(
     actual: &ParsedRelease,
 ) -> Vec<FieldDiff> {
     let mut diffs = Vec::new();
-    let is_multi_season_pack_deviation = actual.release_type == ReleaseType::SeasonPack
-        && actual.seasons.len() > 1
-        && expected.release_type != ReleaseType::SeasonPack;
+    let multi_season_range = detect_multi_season_range_in_title(raw_title);
+    let is_multi_season_pack_deviation = multi_season_range.is_some_and(|(start, end)| {
+        actual.release_type == ReleaseType::SeasonPack
+            && expected.release_type != ReleaseType::SeasonPack
+            && actual.seasons.len() == usize::try_from(end - start + 1).unwrap_or(0)
+            && actual.seasons.iter().copied().eq(start..=end)
+    });
 
     if !eq_ci_trimmed(&expected.title, &actual.title) {
         let category = if actual.title.trim().is_empty() && !expected.title.trim().is_empty() {
@@ -448,12 +452,9 @@ fn compare_fields(
         } else {
             "title_mismatch".to_owned()
         };
-        let exp_lower = expected.title.trim().to_ascii_lowercase();
-        let act_lower = actual.title.trim().to_ascii_lowercase();
         let intentional_deviation = if is_multi_season_pack_deviation
-            && !act_lower.is_empty()
-            && exp_lower.starts_with(&act_lower)
-            && exp_lower.ends_with("season")
+            && strip_trailing_legacy_season_fragment(&expected.title)
+                .is_some_and(|stripped| eq_ci_trimmed(stripped, &actual.title))
         {
             Some(IntentionalDeviationKind::MultiSeasonPackClassification)
         } else {
@@ -508,8 +509,7 @@ fn compare_fields(
         };
         let intentional_deviation = if is_multi_season_pack_deviation
             && act_eps.is_empty()
-            && exp_eps.len() == 1
-            && actual.seasons.get(1).copied() == exp_eps.first().copied()
+            && multi_season_range.is_some_and(|(_, end)| exp_eps == [end])
         {
             Some(IntentionalDeviationKind::MultiSeasonPackClassification)
         } else {
@@ -695,6 +695,76 @@ fn has_explicit_resolution_token(raw_title: &str) -> bool {
                     | "640x480"
             )
         })
+}
+
+fn strip_trailing_legacy_season_fragment(title: &str) -> Option<&str> {
+    let trimmed = title.trim();
+    if trimmed.len() < 6 {
+        return None;
+    }
+    let split = trimmed.len() - 6;
+    if !trimmed.is_char_boundary(split) || !trimmed[split..].eq_ignore_ascii_case("season") {
+        return None;
+    }
+    let before = trimmed[..split].trim_end_matches([' ', '(', '[', '-', '.', '_']);
+    (!before.is_empty()).then_some(before)
+}
+
+fn detect_multi_season_range_in_title(raw_title: &str) -> Option<(u32, u32)> {
+    let bytes = raw_title.as_bytes();
+    let is_delim =
+        |idx: usize| -> bool { bytes.get(idx).is_none_or(|b| !b.is_ascii_alphanumeric()) };
+    let parse_two_digits = |pos: usize| -> Option<(u32, usize)> {
+        let mut end = pos;
+        while end < bytes.len() && bytes[end].is_ascii_digit() && end - pos < 2 {
+            end += 1;
+        }
+        if end == pos {
+            return None;
+        }
+        let val = raw_title[pos..end].parse::<u32>().ok()?;
+        Some((val, end))
+    };
+
+    for i in 0..bytes.len() {
+        if i > 0 && !is_delim(i - 1) {
+            continue;
+        }
+        if bytes[i].eq_ignore_ascii_case(&b's') {
+            if let Some((start, after_start)) = parse_two_digits(i + 1)
+                && bytes.get(after_start) == Some(&b'-')
+            {
+                let next_pos = if bytes
+                    .get(after_start + 1)
+                    .is_some_and(|b| b.eq_ignore_ascii_case(&b's'))
+                {
+                    after_start + 2
+                } else {
+                    after_start + 1
+                };
+                if let Some((end, after_end)) = parse_two_digits(next_pos)
+                    && is_delim(after_end)
+                    && end > start
+                {
+                    return Some((start, end));
+                }
+            }
+            if raw_title
+                .get(i..i + 6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("season"))
+                && let Some(&sep) = bytes.get(i + 6)
+                && matches!(sep, b' ' | b'.' | b'_')
+                && let Some((start, after_start)) = parse_two_digits(i + 7)
+                && bytes.get(after_start) == Some(&b'-')
+                && let Some((end, after_end)) = parse_two_digits(after_start + 1)
+                && is_delim(after_end)
+                && end > start
+            {
+                return Some((start, end));
+            }
+        }
+    }
+    None
 }
 
 fn eq_ci_trimmed(a: &str, b: &str) -> bool {

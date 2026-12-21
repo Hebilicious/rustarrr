@@ -59,8 +59,10 @@ pub fn parse_quality(meta: &str, kind: MediaKind, anime_version: u8) -> Quality 
     let explicit_res = detect_resolution(meta);
     let is_movie = matches!(kind, MediaKind::Movie);
 
-    let (source, resolution) = if RE_BR_DISK.is_match(meta) {
+    let (source, resolution) = if is_movie && RE_BR_DISK.is_match(meta) {
         (QualitySource::BrDisk, Resolution::Fhd1080)
+    } else if RE_BR_DISK.is_match(meta) {
+        (QualitySource::BrDisk, explicit_res)
     } else if is_movie && RE_CAM.is_match(meta) {
         (QualitySource::Cam, Resolution::Unknown)
     } else if is_movie && RE_WORKPRINT.is_match(meta) {

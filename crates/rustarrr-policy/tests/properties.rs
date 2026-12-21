@@ -486,7 +486,7 @@ proptest! {
             BTreeMap::from([("WEBDL-1080p".to_owned(), cand_weight)]),
         );
         profile.scoring_mode = ScoringMode::NativeAttributeWeighted;
-        profile.proper_upgrade_policy = ProperUpgradePolicy::SameGroupOrHigherScore;
+        profile.proper_upgrade_policy = Some(ProperUpgradePolicy::SameGroupOrHigherScore);
         profile.multi_season_policy = multi_season_policy;
         profile.profile.cutoff_format_score = cutoff_score;
         profile.profile.min_upgrade_format_score = min_upgrade;

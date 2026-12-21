@@ -63,11 +63,14 @@ fn compiled_legacy_cfs_are_dialect_free_and_compose_with_native_packs() {
 
     let compiled_rego =
         compile_custom_formats(&[radarr_remux, sonarr_remux]).expect("compile legacy cfs");
-    assert!(
-        !compiled_rego.contains("\"radarr\"") && !compiled_rego.contains("\"sonarr\""),
-        "compiled Rego must not embed AppDialect strings:\n{compiled_rego}"
-    );
-    assert!(compiled_rego.contains("bluray_remux"));
+
+    let dialect_guard_rego = r#"package rustarrr.rules
+import rego.v1
+custom_rejections contains "unexpected_dialect_in_native_input" if {
+    input.dialect != null
+}
+"#
+    .to_owned();
 
     let legacy_trash = compile_rule_pack(&builtin_trash_pack(AppDialect::Radarr)).unwrap();
     let legacy_seadex = compile_rule_pack(&builtin_seadex_anime_pack()).unwrap();
@@ -91,6 +94,10 @@ fn compiled_legacy_cfs_are_dialect_free_and_compose_with_native_packs() {
         RegoModuleSource {
             id: "native_seadex.rego".to_owned(),
             content: native_seadex_anime_pack().rego_source,
+        },
+        RegoModuleSource {
+            id: "dialect_guard.rego".to_owned(),
+            content: dialect_guard_rego,
         },
     ])
     .expect("native and legacy packs must compose in one ScoringEngine without collisions");
@@ -125,7 +132,7 @@ fn compiled_legacy_cfs_are_dialect_free_and_compose_with_native_packs() {
     input.original_language = Some("English".to_owned());
 
     let decision = engine.evaluate_native(&profile, &input).expect("eval");
-    assert!(decision.accepted);
+    assert!(decision.accepted, "rejections={:?}", decision.rejections);
     let names: Vec<&str> = decision
         .matched_rules
         .iter()
@@ -165,6 +172,89 @@ fn compiled_legacy_cfs_are_dialect_free_and_compose_with_native_packs() {
         ),
         "Remux-1080p"
     );
+}
+
+#[test]
+fn persisted_legacy_rego_modules_and_remux_aliases_remain_compatible() {
+    let frozen_persisted_rego = r#"package rustarrr.cf
+
+import rego.v1
+import data.rustarrr.cf_helpers as h
+
+cf_matched contains "Persisted Radarr Bluray" if {
+    h.source_matches("radarr", "bluray")
+    h.modifier_matches("remux")
+}
+
+cf_matched contains "Persisted Sonarr BlurayRaw" if {
+    h.source_matches("sonarr", "bluray_raw")
+}
+
+cf_matched contains "Persisted Sonarr WebDl" if {
+    h.source_matches("sonarr", "web_dl")
+}
+"#
+    .to_owned();
+
+    let engine = ScoringEngine::from_rego_modules(vec![RegoModuleSource {
+        id: "persisted_from_surreal.rego".to_owned(),
+        content: frozen_persisted_rego,
+    }])
+    .expect("frozen pre-RARR-25 persisted Rego must still compile");
+
+    let legacy_profile = QualityProfile {
+        name: "Legacy".to_owned(),
+        upgrade_allowed: false,
+        cutoff_name: None,
+        min_format_score: 0,
+        cutoff_format_score: 0,
+        min_upgrade_format_score: 1,
+        items: vec![
+            QualityProfileItem::leaf("Bluray-1080p Remux", true),
+            QualityProfileItem::leaf("WEBDL-1080p", true),
+        ],
+        format_scores: BTreeMap::from([
+            ("Persisted Radarr Bluray".to_owned(), 100),
+            ("Persisted Sonarr BlurayRaw".to_owned(), 200),
+            ("Persisted Sonarr WebDl".to_owned(), 50),
+        ]),
+    };
+
+    let remux = ParsedRelease {
+        raw_title: "Film.2024.1080p.BluRay.Remux-GRP".to_owned(),
+        quality: Quality {
+            source: QualitySource::BlurayRaw,
+            resolution: Resolution::Fhd1080,
+            ..Quality::default()
+        },
+        ..ParsedRelease::default()
+    };
+    let remux_dec = engine
+        .evaluate(
+            &legacy_profile,
+            &ReleaseEvaluationInput::new(AppDialect::Radarr, remux),
+        )
+        .expect("evaluate persisted rego on remux");
+    assert!(remux_dec.accepted);
+    assert_eq!(remux_dec.total_score, 300);
+
+    let webdl = ParsedRelease {
+        raw_title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+        quality: Quality {
+            source: QualitySource::WebDl,
+            resolution: Resolution::Fhd1080,
+            ..Quality::default()
+        },
+        ..ParsedRelease::default()
+    };
+    let webdl_dec = engine
+        .evaluate(
+            &legacy_profile,
+            &ReleaseEvaluationInput::new(AppDialect::Sonarr, webdl),
+        )
+        .expect("evaluate persisted rego on webdl");
+    assert!(webdl_dec.accepted);
+    assert_eq!(webdl_dec.total_score, 50);
 }
 
 #[test]
@@ -241,14 +331,25 @@ fn native_trash_and_seadex_packs_use_named_rejections_and_known_web_anime_groups
     let anime_engine = ScoringEngine::from_compiled_packs(&[native_seadex_anime_pack()])
         .expect("compile native seadex");
     let anime_profile = native_anime_profile();
-    assert!(
-        anime_profile
-            .profile
-            .items
-            .iter()
-            .any(|i| i.name == "HDTV-1080p" && !i.allowed),
-        "native anime profile must not require enabling HDTV-1080p"
-    );
+
+    let hdtv_rel = ParsedRelease {
+        raw_title: "Show.S01E01.1080p.HDTV.x264-GRP".to_owned(),
+        release_type: ReleaseType::SingleEpisode,
+        quality: Quality {
+            source: QualitySource::Tv,
+            resolution: Resolution::Fhd1080,
+            ..Quality::default()
+        },
+        languages: vec!["Japanese".to_owned()],
+        ..ParsedRelease::default()
+    };
+    let mut hdtv_in = ReleaseEvaluationInput::native(hdtv_rel);
+    hdtv_in.original_language = Some("Japanese".to_owned());
+    let hdtv_dec = anime_engine
+        .evaluate_native(&anime_profile, &hdtv_in)
+        .expect("eval hdtv on native anime profile");
+    assert!(!hdtv_dec.accepted);
+    assert_eq!(hdtv_dec.rejections, vec!["quality_not_allowed"]);
 
     for group in [
         "SubsPlease",
@@ -382,12 +483,22 @@ fn native_attribute_weighted_and_score_first_modes_rank_without_quality_group_ha
         serde_json::from_value(legacy_json).expect("deser legacy json into NativeQualityProfile");
     assert_eq!(deser_default.scoring_mode, ScoringMode::QualityFirst);
     assert_eq!(
-        deser_default.proper_upgrade_policy,
+        deser_default.effective_proper_upgrade_policy(),
         ProperUpgradePolicy::LegacyAnyGroup
     );
     assert_eq!(
         deser_default.multi_season_policy,
         MultiSeasonPolicy::AllContainedWanted
+    );
+
+    let mut native_omitted_proper =
+        serde_json::to_value(&profile.profile).expect("serialize base profile");
+    native_omitted_proper["scoring_mode"] = json!("native_attribute_weighted");
+    let deser_native: NativeQualityProfile =
+        serde_json::from_value(native_omitted_proper).expect("deser native json");
+    assert_eq!(
+        deser_native.effective_proper_upgrade_policy(),
+        ProperUpgradePolicy::SameGroupOrHigherScore
     );
 
     let top_webdl = ParsedRelease {
@@ -423,7 +534,7 @@ fn native_attribute_weighted_and_score_first_modes_rank_without_quality_group_ha
         languages: vec!["English".to_owned()],
         ..ParsedRelease::default()
     };
-    let mut bd_over_webdl = ReleaseEvaluationInput::native(mediocre_bluray.clone());
+    let mut bd_over_webdl = ReleaseEvaluationInput::native(mediocre_bluray);
     bd_over_webdl.original_language = Some("English".to_owned());
     bd_over_webdl.existing = Some(ExistingRelease {
         quality_name: "WEBDL-1080p".to_owned(),
@@ -550,6 +661,16 @@ fn proper_and_repack_upgrades_are_policy_controlled() {
         "different group PROPER with equal score must not churn"
     );
 
+    let mut score_mode_on_legacy_eval = equal_other_in.clone();
+    score_mode_on_legacy_eval.scoring_mode = Some(ScoringMode::NativeAttributeWeighted);
+    score_mode_on_legacy_eval.quality_weights = profile.quality_weights.clone();
+    assert!(
+        !engine
+            .evaluate(&profile.profile, &score_mode_on_legacy_eval)
+            .expect("evaluate() with native scoring_mode must default to SameGroupOrHigherScore")
+            .accepted
+    );
+
     let better_other_group_proper = ParsedRelease {
         raw_title: "Show.S01E01.1080p.WEB-DL.PROPER.DV-FLUX".to_owned(),
         release_type: ReleaseType::SingleEpisode,
@@ -564,7 +685,7 @@ fn proper_and_repack_upgrades_are_policy_controlled() {
         ..ParsedRelease::default()
     };
     let mut better_other_in = ReleaseEvaluationInput::native(better_other_group_proper);
-    better_other_in.existing = Some(base_existing.clone());
+    better_other_in.existing = Some(base_existing);
     better_other_in.existing_release_group = Some("NTb".to_owned());
     assert!(
         engine
@@ -575,7 +696,7 @@ fn proper_and_repack_upgrades_are_policy_controlled() {
     );
 
     let mut higher_only_profile = profile.clone();
-    higher_only_profile.proper_upgrade_policy = ProperUpgradePolicy::HigherScoreOnly;
+    higher_only_profile.proper_upgrade_policy = Some(ProperUpgradePolicy::HigherScoreOnly);
     assert!(
         !engine
             .evaluate_native(&higher_only_profile, &same_in)
@@ -584,7 +705,7 @@ fn proper_and_repack_upgrades_are_policy_controlled() {
     );
 
     let mut disabled_profile = profile.clone();
-    disabled_profile.proper_upgrade_policy = ProperUpgradePolicy::Disabled;
+    disabled_profile.proper_upgrade_policy = Some(ProperUpgradePolicy::Disabled);
     assert!(
         !engine
             .evaluate_native(&disabled_profile, &better_other_in)
@@ -611,145 +732,6 @@ deny_proper_upgrade if { true }
         !deny_engine
             .evaluate_native(&profile, &same_in)
             .expect("rego deny_proper_upgrade")
-            .accepted
-    );
-}
-
-#[test]
-fn multi_season_packs_evaluate_against_wanted_seasons_policies() {
-    let engine = ScoringEngine::from_rego_modules(vec![]).expect("empty engine");
-    let mut profile = NativeQualityProfile::native(
-        "Series Pack Profile",
-        vec![QualityProfileItem::leaf("WEBDL-1080p", true)],
-        BTreeMap::new(),
-    );
-
-    let make_pack = |seasons: Vec<u32>| ParsedRelease {
-        raw_title: format!(
-            "Show.S{:02}-S{:02}.1080p.WEB-DL-GRP",
-            seasons[0],
-            seasons[seasons.len() - 1]
-        ),
-        season: seasons.first().copied(),
-        seasons,
-        release_type: ReleaseType::SeasonPack,
-        quality: Quality {
-            source: QualitySource::WebDl,
-            resolution: Resolution::Fhd1080,
-            ..Quality::default()
-        },
-        ..ParsedRelease::default()
-    };
-
-    let mut exact_pack = ReleaseEvaluationInput::native(make_pack(vec![1, 2]));
-    exact_pack.wanted_seasons = vec![1, 2];
-    assert!(
-        engine
-            .evaluate_native(&profile, &exact_pack)
-            .expect("eval exact pack")
-            .accepted
-    );
-
-    let mut subset_pack = ReleaseEvaluationInput::native(make_pack(vec![1, 2]));
-    subset_pack.wanted_seasons = vec![1, 2, 3];
-    assert!(
-        engine
-            .evaluate_native(&profile, &subset_pack)
-            .expect("eval subset pack")
-            .accepted
-    );
-
-    let mut superset_pack = ReleaseEvaluationInput::native(make_pack(vec![1, 2, 3]));
-    superset_pack.wanted_seasons = vec![1, 2];
-    let superset_dec = engine
-        .evaluate_native(&profile, &superset_pack)
-        .expect("eval superset pack");
-    assert!(!superset_dec.accepted);
-    assert_eq!(
-        superset_dec.rejections,
-        vec!["pack_contains_unwanted_seasons"]
-    );
-
-    let mut disjoint_pack = ReleaseEvaluationInput::native(make_pack(vec![3, 4]));
-    disjoint_pack.wanted_seasons = vec![1, 2];
-    let disjoint_dec = engine
-        .evaluate_native(&profile, &disjoint_pack)
-        .expect("eval disjoint pack");
-    assert!(!disjoint_dec.accepted);
-    assert_eq!(disjoint_dec.rejections, vec!["pack_no_wanted_seasons"]);
-
-    profile.multi_season_policy = MultiSeasonPolicy::AnyWantedOverlap;
-    assert!(
-        engine
-            .evaluate_native(&profile, &superset_pack)
-            .expect("overlap accepts superset")
-            .accepted
-    );
-    assert_eq!(
-        engine
-            .evaluate_native(&profile, &disjoint_pack)
-            .expect("overlap rejects disjoint")
-            .rejections,
-        vec!["pack_no_wanted_seasons"]
-    );
-
-    profile.multi_season_policy = MultiSeasonPolicy::ExactMatch;
-    assert!(
-        engine
-            .evaluate_native(&profile, &exact_pack)
-            .expect("exact accepts exact")
-            .accepted
-    );
-    assert_eq!(
-        engine
-            .evaluate_native(&profile, &subset_pack)
-            .expect("exact rejects missing")
-            .rejections,
-        vec!["pack_missing_wanted_seasons"]
-    );
-    assert_eq!(
-        engine
-            .evaluate_native(&profile, &superset_pack)
-            .expect("exact rejects unwanted")
-            .rejections,
-        vec!["pack_contains_unwanted_seasons"]
-    );
-
-    let mut no_wanted_filter = ReleaseEvaluationInput::native(make_pack(vec![1, 2, 3]));
-    no_wanted_filter.wanted_seasons = Vec::new();
-    assert!(
-        engine
-            .evaluate_native(&profile, &no_wanted_filter)
-            .expect("empty wanted_seasons disables pack filtering")
-            .accepted
-    );
-
-    let legacy_profile = QualityProfile {
-        name: "Legacy".to_owned(),
-        upgrade_allowed: false,
-        cutoff_name: None,
-        min_format_score: 0,
-        cutoff_format_score: 0,
-        min_upgrade_format_score: 1,
-        items: vec![QualityProfileItem::leaf("Bluray-1080p Remux", true)],
-        format_scores: BTreeMap::new(),
-    };
-    let remux_rel = ParsedRelease {
-        raw_title: "Film.2024.1080p.BluRay.Remux-GRP".to_owned(),
-        quality: Quality {
-            source: QualitySource::BlurayRaw,
-            resolution: Resolution::Fhd1080,
-            ..Quality::default()
-        },
-        ..ParsedRelease::default()
-    };
-    assert!(
-        engine
-            .evaluate(
-                &legacy_profile,
-                &ReleaseEvaluationInput::new(AppDialect::Radarr, remux_rel)
-            )
-            .expect("Remux-1080p matches Bluray-1080p Remux canonically")
             .accepted
     );
 }

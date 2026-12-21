@@ -368,32 +368,61 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
         .map(|c| ((c.raw_title.as_str(), c.media_kind), &c.expected))
         .collect();
 
-    let broken_hdtv = diff_corpus(&sonarr, 15, 3, |title, kind| {
+    let dropped_explicit_tv = diff_corpus(&sonarr, 15, 3, |title, kind| {
         let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
         if title.to_ascii_lowercase().contains("hdtv") {
             parsed.quality.source = QualitySource::Unknown;
-            parsed.quality.resolution = Resolution::Unknown;
         }
         parsed
     });
-
     assert!(
-        broken_hdtv.intentional_deviations.is_empty(),
-        "dropping explicit HDTV/resolution tokens must never classify as intentional deviation: {:?}",
-        broken_hdtv.intentional_deviations
+        dropped_explicit_tv.intentional_deviations.is_empty(),
+        "dropping explicit HDTV while preserving resolution must never classify as intentional deviation: {:?}",
+        dropped_explicit_tv.intentional_deviations
     );
     assert!(
-        broken_hdtv
+        dropped_explicit_tv
             .top_mismatches
             .iter()
             .any(|b| b.field == DiffField::QualitySource && b.category == "Tv->Unknown"),
         "explicit HDTV dropped to Unknown must be reported as a regression"
     );
+
+    let dropped_explicit_res = diff_corpus(&sonarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
+        if title.to_ascii_lowercase().contains("1080p") {
+            parsed.quality.resolution = Resolution::Unknown;
+        }
+        parsed
+    });
     assert!(
-        broken_hdtv
+        dropped_explicit_res.intentional_deviations.is_empty(),
+        "dropping explicit 1080p while preserving source must never classify as intentional deviation: {:?}",
+        dropped_explicit_res.intentional_deviations
+    );
+    assert!(
+        dropped_explicit_res
             .top_mismatches
             .iter()
-            .any(|b| b.field == DiffField::Resolution),
-        "explicit resolution dropped to Unknown must be reported as a regression"
+            .any(|b| b.field == DiffField::Resolution && b.category == "Fhd1080->Unknown"),
+        "explicit 1080p dropped to Unknown must be reported as a regression"
+    );
+
+    let truncated_pack_title = diff_corpus(&sonarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
+        if title.contains("(Season 1-2)") {
+            parsed.title = "白".to_owned();
+            parsed.seasons = vec![1, 2];
+            parsed.episodes.clear();
+            parsed.release_type = rustarrr_domain::ReleaseType::SeasonPack;
+        }
+        parsed
+    });
+    assert!(
+        truncated_pack_title
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::Title && b.category == "title_mismatch"),
+        "truncated multi-season title must be reported as a title regression"
     );
 }

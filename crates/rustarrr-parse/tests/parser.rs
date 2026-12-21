@@ -191,6 +191,14 @@ fn parses_honest_quality_and_disambiguation_traps() {
     assert_eq!(br_disk.quality.source, QualitySource::BrDisk);
     assert_eq!(br_disk.quality.resolution, Resolution::Fhd1080);
 
+    let series_uhd_bdmv = parse_release("Show.S01.2160p.BluRay.BDMV-GRP", MediaKind::Series);
+    assert_eq!(series_uhd_bdmv.quality.source, QualitySource::BrDisk);
+    assert_eq!(series_uhd_bdmv.quality.resolution, Resolution::Uhd2160);
+
+    let series_bare_bdmv = parse_release("Show.S01.BDMV-GRP", MediaKind::Series);
+    assert_eq!(series_bare_bdmv.quality.source, QualitySource::BrDisk);
+    assert_eq!(series_bare_bdmv.quality.resolution, Resolution::Unknown);
+
     let disambig = parse_release(
         "Doctor.Who.2005.S01E01.1080p.BluRay.x264-SHORTBREHD",
         MediaKind::Series,

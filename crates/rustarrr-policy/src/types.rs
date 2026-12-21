@@ -138,6 +138,15 @@ pub enum ProperUpgradePolicy {
 }
 
 impl ProperUpgradePolicy {
+    pub fn default_for_mode(mode: ScoringMode) -> Self {
+        match mode {
+            ScoringMode::QualityFirst => Self::LegacyAnyGroup,
+            ScoringMode::NativeAttributeWeighted | ScoringMode::ScoreFirst => {
+                Self::SameGroupOrHigherScore
+            }
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::LegacyAnyGroup => "legacy_any_group",
@@ -187,7 +196,7 @@ pub struct NativeQualityProfile {
     #[serde(default)]
     pub scoring_mode: ScoringMode,
     #[serde(default)]
-    pub proper_upgrade_policy: ProperUpgradePolicy,
+    pub proper_upgrade_policy: Option<ProperUpgradePolicy>,
     #[serde(default)]
     pub multi_season_policy: MultiSeasonPolicy,
     #[serde(default)]
@@ -199,7 +208,7 @@ impl NativeQualityProfile {
         Self {
             profile,
             scoring_mode: ScoringMode::QualityFirst,
-            proper_upgrade_policy: ProperUpgradePolicy::LegacyAnyGroup,
+            proper_upgrade_policy: None,
             multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
             quality_weights: BTreeMap::new(),
         }
@@ -222,10 +231,15 @@ impl NativeQualityProfile {
                 format_scores: BTreeMap::new(),
             },
             scoring_mode: ScoringMode::NativeAttributeWeighted,
-            proper_upgrade_policy: ProperUpgradePolicy::SameGroupOrHigherScore,
+            proper_upgrade_policy: Some(ProperUpgradePolicy::SameGroupOrHigherScore),
             multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
             quality_weights,
         }
+    }
+
+    pub fn effective_proper_upgrade_policy(&self) -> ProperUpgradePolicy {
+        self.proper_upgrade_policy
+            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(self.scoring_mode))
     }
 }
 

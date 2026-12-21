@@ -181,7 +181,7 @@ pub fn native_anime_profile() -> NativeQualityProfile {
             format_scores: BTreeMap::new(),
         },
         scoring_mode: ScoringMode::NativeAttributeWeighted,
-        proper_upgrade_policy: ProperUpgradePolicy::SameGroupOrHigherScore,
+        proper_upgrade_policy: Some(ProperUpgradePolicy::SameGroupOrHigherScore),
         multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
         quality_weights: BTreeMap::from([
             ("WEBRip-1080p".to_owned(), 900),
@@ -213,7 +213,7 @@ pub fn native_media_profile() -> NativeQualityProfile {
             format_scores: BTreeMap::new(),
         },
         scoring_mode: ScoringMode::NativeAttributeWeighted,
-        proper_upgrade_policy: ProperUpgradePolicy::SameGroupOrHigherScore,
+        proper_upgrade_policy: Some(ProperUpgradePolicy::SameGroupOrHigherScore),
         multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
         quality_weights: BTreeMap::from([
             ("WEBRip-1080p".to_owned(), 900),

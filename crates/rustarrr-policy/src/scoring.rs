@@ -486,17 +486,18 @@ impl ScoringEngine {
         let scoring_mode = input.scoring_mode.unwrap_or(ScoringMode::QualityFirst);
         let proper_upgrade_policy = input
             .proper_upgrade_policy
-            .unwrap_or(ProperUpgradePolicy::LegacyAnyGroup);
+            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(scoring_mode));
         let multi_season_policy = input
             .multi_season_policy
             .unwrap_or(MultiSeasonPolicy::AllContainedWanted);
+        let use_canonical = scoring_mode != ScoringMode::QualityFirst;
         let wire = build_wire_input(
             profile,
             scoring_mode,
             proper_upgrade_policy,
             multi_season_policy,
             &input.quality_weights,
-            scoring_mode != ScoringMode::QualityFirst,
+            use_canonical,
             input,
         );
         self.eval_wire(&wire)
@@ -510,7 +511,8 @@ impl ScoringEngine {
         let scoring_mode = input.scoring_mode.unwrap_or(profile.scoring_mode);
         let proper_upgrade_policy = input
             .proper_upgrade_policy
-            .unwrap_or(profile.proper_upgrade_policy);
+            .or(profile.proper_upgrade_policy)
+            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(scoring_mode));
         let multi_season_policy = input
             .multi_season_policy
             .unwrap_or(profile.multi_season_policy);
@@ -549,7 +551,7 @@ impl ScoringEngine {
 
 #[derive(Serialize)]
 struct WireEvalInput {
-    dialect: &'static str,
+    dialect: Option<&'static str>,
     release: WireRelease,
     languages: Vec<String>,
     original_language: Option<String>,
@@ -700,7 +702,7 @@ fn build_wire_input(
     wanted_seasons.dedup();
 
     WireEvalInput {
-        dialect: input.dialect.as_str(),
+        dialect: (!use_canonical_quality_name).then_some(input.dialect.as_str()),
         release: WireRelease {
             raw_title: input.release.raw_title.clone(),
             release_group: input.release.release_group.clone(),

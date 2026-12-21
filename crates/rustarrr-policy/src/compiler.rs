@@ -59,6 +59,32 @@ edition_matches(pattern) if {
     regex.match(pattern, input.release.edition)
 }
 
+source_matches("radarr", "bluray") if {
+    input.release.source in {"bluray", "bluray_remux", "br_disk"}
+}
+
+source_matches("radarr", "tv") if {
+    input.release.source in {"tv", "tv_raw"}
+}
+
+source_matches(_, "bluray_raw") if {
+    input.release.source == "bluray_remux"
+}
+
+source_matches(_, "tv_raw") if {
+    input.release.source == "tv_raw"
+}
+
+source_matches("radarr", target) if {
+    not target in {"bluray", "tv", "tv_raw", "bluray_raw"}
+    input.release.source == target
+}
+
+source_matches("sonarr", target) if {
+    not target in {"tv_raw", "bluray_raw"}
+    input.release.source == target
+}
+
 resolution_matches(target_px) if {
     input.release.resolution_px == target_px
 }
