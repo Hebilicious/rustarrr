@@ -17,20 +17,13 @@ use crate::http::{
     magnet_from_infohash, parse_retry_after, progress_bps, redact_url, sanitize_reqwest_error,
     validate_http_base_url,
 };
+use crate::payload::{
+    DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, PayloadRejection, TorrentFileEntry,
+    VerifiedPayload, inspect_torrent_bytes, inspect_torrent_files,
+};
 
 pub const DEFAULT_REAL_DEBRID_BASE_URL: &str = "https://api.real-debrid.com/rest/1.0";
 const DEFAULT_USER_AGENT: &str = "rustarrr/0.1 (+https://github.com/Hebilicious/rustarrr)";
-
-const VIDEO_EXTENSIONS: &[&str] = &[
-    "mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mov", "wmv", "webm", "flv", "mpg", "mpeg",
-];
-
-const JUNK_EXTENSIONS: &[&str] = &[
-    "txt", "nfo", "jpg", "jpeg", "png", "gif", "bmp", "sfv", "exe", "url", "html", "htm", "md5",
-    "sha1", "zip", "rar", "7z", "par2", "nzb", "srt", "sub", "idx", "ass", "ssa",
-];
-
-const SAMPLE_MARKERS: &[&str] = &["sample", "trailer", "featurette", "preview", "rarbg"];
 
 #[derive(Clone)]
 pub struct RealDebridConfig {
@@ -58,7 +51,7 @@ impl RealDebridConfig {
             read_idle_timeout: Duration::from_secs(60),
             allow_insecure_http_for_tests: false,
             max_magnet_conversion_polls: 10,
-            min_video_bytes_for_large_pack: 25 * 1024 * 1024,
+            min_video_bytes_for_large_pack: DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
         }
     }
 
@@ -267,93 +260,30 @@ pub fn is_infringing_signal(
     false
 }
 
+pub fn inspect_rd_files(
+    files: &[RdTorrentFile],
+    expectation: PayloadExpectation,
+    min_large_pack_video_bytes: u64,
+) -> Result<VerifiedPayload, PayloadRejection> {
+    let entries: Vec<TorrentFileEntry> = files
+        .iter()
+        .map(|f| TorrentFileEntry {
+            id: f.id,
+            path: f.path.clone(),
+            bytes: f.bytes,
+        })
+        .collect();
+    inspect_torrent_files(&entries, expectation, min_large_pack_video_bytes)
+}
+
 pub fn select_video_file_ids(files: &[RdTorrentFile], min_large_pack_video_bytes: u64) -> Vec<u64> {
-    if files.is_empty() {
-        return Vec::new();
-    }
-
-    let video_files: Vec<&RdTorrentFile> = files
-        .iter()
-        .filter(|f| has_extension(&f.path, VIDEO_EXTENSIONS))
-        .collect();
-
-    if video_files.is_empty() {
-        let non_junk: Vec<&RdTorrentFile> = files
-            .iter()
-            .filter(|f| !has_extension(&f.path, JUNK_EXTENSIONS))
-            .collect();
-        let pool = if non_junk.is_empty() {
-            files.iter().collect::<Vec<_>>()
-        } else {
-            non_junk
-        };
-        return pool
-            .into_iter()
-            .max_by_key(|f| f.bytes)
-            .map(|f| vec![f.id])
-            .unwrap_or_default();
-    }
-
-    let non_sample: Vec<&RdTorrentFile> = video_files
-        .iter()
-        .copied()
-        .filter(|f| !is_sample_path(&f.path))
-        .collect();
-    let candidates = if non_sample.is_empty() {
-        video_files
-    } else {
-        non_sample
-    };
-
-    let max_bytes = candidates.iter().map(|f| f.bytes).max().unwrap_or(0);
-    let filtered: Vec<&RdTorrentFile> =
-        if candidates.len() > 1 && max_bytes >= min_large_pack_video_bytes * 2 {
-            let floor = min_large_pack_video_bytes.min(max_bytes / 10);
-            let kept: Vec<&RdTorrentFile> = candidates
-                .iter()
-                .copied()
-                .filter(|f| f.bytes >= floor)
-                .collect();
-            if kept.is_empty() { candidates } else { kept }
-        } else {
-            let non_empty: Vec<&RdTorrentFile> =
-                candidates.iter().copied().filter(|f| f.bytes > 0).collect();
-            if non_empty.is_empty() {
-                candidates
-            } else {
-                non_empty
-            }
-        };
-
-    filtered.into_iter().map(|f| f.id).collect()
-}
-
-fn has_extension(path: &str, allowed: &[&str]) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    allowed
-        .iter()
-        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
-}
-
-fn is_sample_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    for component in lower.split(['/', '\\']) {
-        if component.is_empty() {
-            continue;
-        }
-        let stem = Path::new(component)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(component);
-        for token in stem.split(|c: char| !c.is_ascii_alphanumeric()) {
-            if SAMPLE_MARKERS.contains(&token) {
-                return true;
-            }
-        }
-    }
-    false
+    inspect_rd_files(
+        files,
+        PayloadExpectation::AnyVideo,
+        min_large_pack_video_bytes,
+    )
+    .map(|verified| verified.selected_file_ids)
+    .unwrap_or_default()
 }
 
 #[derive(Clone)]
@@ -584,15 +514,16 @@ impl RealDebridClient {
         id: &str,
         file_ids: &[u64],
     ) -> Result<(), DownloadFailureCause> {
-        let selection = if file_ids.is_empty() {
-            "all".to_owned()
-        } else {
-            file_ids
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        };
+        if file_ids.is_empty() {
+            return Err(DownloadFailureCause::InvalidPayload {
+                reason: "refusing to select empty file list on real-debrid".to_owned(),
+            });
+        }
+        let selection = file_ids
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         let _ = self
             .send_api(
                 Method::POST,
@@ -756,6 +687,17 @@ impl DownloadClient for RealDebridClient {
                 .fetch_torrent_url(torrent_url)
                 .await
                 .map_err(DownloadFailureCause::into_extension_error)?;
+            inspect_torrent_bytes(
+                &bytes,
+                PayloadExpectation::AnyVideo,
+                self.config.min_video_bytes_for_large_pack,
+            )
+            .map_err(|rej| {
+                DownloadFailureCause::InvalidPayload {
+                    reason: rej.to_string(),
+                }
+                .into_extension_error()
+            })?;
             self.add_torrent_bytes(bytes)
                 .await
                 .map_err(DownloadFailureCause::into_extension_error)?
@@ -778,9 +720,21 @@ impl DownloadClient for RealDebridClient {
         match classify_rd_info(&info) {
             RdTorrentPhase::Failed(cause) => Err(cause.into_extension_error()),
             RdTorrentPhase::WaitingFilesSelection => {
-                let ids =
-                    select_video_file_ids(&info.files, self.config.min_video_bytes_for_large_pack);
-                self.select_files(&added.id, &ids)
+                let verified = match inspect_rd_files(
+                    &info.files,
+                    PayloadExpectation::AnyVideo,
+                    self.config.min_video_bytes_for_large_pack,
+                ) {
+                    Ok(v) => v,
+                    Err(rej) => {
+                        let _ = self.delete_torrent(&added.id).await;
+                        return Err(DownloadFailureCause::InvalidPayload {
+                            reason: rej.to_string(),
+                        }
+                        .into_extension_error());
+                    }
+                };
+                self.select_files(&added.id, &verified.selected_file_ids)
                     .await
                     .map_err(DownloadFailureCause::into_extension_error)?;
                 let refreshed = self

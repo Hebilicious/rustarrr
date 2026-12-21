@@ -149,6 +149,13 @@ fn count_aired_in_season(map: &AnimeEpisodeMap, season: u32, today: NaiveDate) -
         .count() as u32
 }
 
+fn count_aired_in_scene_season(map: &AnimeEpisodeMap, season: u32, today: NaiveDate) -> u32 {
+    map.scene_season_episodes(season)
+        .into_iter()
+        .filter(|ep| ep.air_date.is_some_and(|d| d <= today))
+        .count() as u32
+}
+
 pub fn infer_episode_list_completeness(
     map: &AnimeEpisodeMap,
     title: &TitleMetadata,
@@ -162,6 +169,17 @@ pub fn infer_episode_list_completeness(
         .is_some_and(|authoritative| authoritative > regular_total)
     {
         return EpisodeListCompleteness::Partial;
+    }
+    if map.is_single_cour() {
+        let mut cour_eps: Vec<u32> = map
+            .regular_episodes()
+            .filter_map(|ep| ep.cour_episode)
+            .collect();
+        cour_eps.sort_unstable();
+        if cour_eps.first() != Some(&1) || cour_eps.last() != Some(&(cour_eps.len() as u32)) {
+            return EpisodeListCompleteness::Partial;
+        }
+        return EpisodeListCompleteness::Complete;
     }
     for season in map.season_numbers().into_iter().filter(|&s| s > 0) {
         let eps = map.season_episodes(season);
@@ -206,6 +224,9 @@ fn episode_rank(
     ep: &MappedEpisode,
     completeness: EpisodeListCompleteness,
 ) -> Option<u32> {
+    if map.is_single_cour() {
+        return ep.cour_episode;
+    }
     match completeness {
         EpisodeListCompleteness::Complete => map.regular_ordinal(ep.tvdb_season, ep.tvdb_episode),
         EpisodeListCompleteness::Partial => ep.tvdb_absolute.or(Some(ep.tvdb_episode)),
@@ -319,9 +340,9 @@ pub fn evaluate_aired_guard_with_completeness(
 
     if !pack_seasons.is_empty() {
         let aired_seasons: Vec<u32> = map
-            .season_numbers()
+            .scene_season_numbers()
             .into_iter()
-            .filter(|&s| s > 0 && count_aired_in_season(map, s, today) > 0)
+            .filter(|&s| s > 0 && count_aired_in_scene_season(map, s, today) > 0)
             .collect();
 
         for season in pack_seasons {
@@ -334,7 +355,7 @@ pub fn evaluate_aired_guard_with_completeness(
                 }
                 continue;
             }
-            let eps = map.season_episodes(season);
+            let eps = map.scene_season_episodes(season);
             if eps.is_empty() {
                 if completeness == EpisodeListCompleteness::Complete || total_aired == Some(0) {
                     rejections.push(AiredGuardRejection::SeasonNotFound {
@@ -344,7 +365,7 @@ pub fn evaluate_aired_guard_with_completeness(
                 }
                 continue;
             }
-            let season_aired = count_aired_in_season(map, season, today);
+            let season_aired = count_aired_in_scene_season(map, season, today);
             let total_in_season = eps.len() as u32;
             let cap_violation = if season > 0
                 && let Some(cap) = total_aired

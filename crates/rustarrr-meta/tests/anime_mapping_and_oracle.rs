@@ -980,3 +980,204 @@ fn sparse_ongoing_schedule_with_future_row_and_specials_only_pack_are_guarded() 
         }]
     );
 }
+
+#[tokio::test]
+async fn anilist_ongoing_cour_and_xem_multi_season_packs_are_guarded_accurately() {
+    use axum::routing::post;
+    use rustarrr_domain::MetadataSource;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/anilist",
+        post(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "data": {
+                        "Media": {
+                            "id": 200001,
+                            "idMal": 60001,
+                            "title": { "english": "Ongoing Cour Anime" },
+                            "synonyms": [],
+                            "startDate": { "year": 2026 },
+                            "status": "RELEASING",
+                            "episodes": 12,
+                            "nextAiringEpisode": { "episode": 5, "airingAt": 1_777_000_000i64 },
+                            "airingSchedule": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": [
+                                    { "episode": 1, "airingAt": 1_774_580_000i64 },
+                                    { "episode": 2, "airingAt": 1_775_184_800i64 },
+                                    { "episode": 3, "airingAt": 1_775_789_600i64 },
+                                    { "episode": 4, "airingAt": 1_776_394_400i64 }
+                                ]
+                            }
+                        }
+                    }
+                })),
+            )
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let anilist = AniListProvider::new(AniListConfig::with_endpoint(format!(
+        "http://{addr}/anilist"
+    )))
+    .unwrap();
+    let ongoing = anilist
+        .fetch_title(
+            &ExternalIds {
+                anilist: Some(200001),
+                ..ExternalIds::default()
+            },
+            MediaKind::Anime,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ongoing.aired_episode_count, Some(4));
+
+    let now = Utc.with_ymd_and_hms(2026, 4, 20, 0, 0, 0).unwrap();
+    let ep4 = parse_release(
+        "[SubsPlease] Ongoing Cour Anime - 04 (1080p).mkv",
+        MediaKind::Anime,
+    );
+    let ep5 = parse_release(
+        "[SubsPlease] Ongoing Cour Anime - 05 (1080p).mkv",
+        MediaKind::Anime,
+    );
+    let s01_pack = parse_release("Ongoing.Cour.Anime.S01.1080p.WEB-DL", MediaKind::Series);
+    let s1_2_pack = parse_release(
+        "Ongoing.Cour.Anime.Season.1-2.1080p.BluRay",
+        MediaKind::Series,
+    );
+
+    assert!(evaluate_aired_guard(&ep4, &ongoing, None, now).allowed);
+    let d_ep5 = evaluate_aired_guard(&ep5, &ongoing, None, now);
+    assert!(!d_ep5.allowed);
+    assert!(matches!(
+        d_ep5.rejections.as_slice(),
+        [AiredGuardRejection::EpisodeNotYetAired {
+            episode: 5,
+            aired_count: 4,
+            ..
+        }]
+    ));
+    let d_pack = evaluate_aired_guard(&s01_pack, &ongoing, None, now);
+    assert!(!d_pack.allowed);
+    assert!(matches!(
+        d_pack.rejections.as_slice(),
+        [AiredGuardRejection::SeasonNotFullyAired {
+            season: 1,
+            total_episodes: 5,
+            aired_count: 4
+        }]
+    ));
+    let d_multi_on_single = evaluate_aired_guard(&s1_2_pack, &ongoing, None, now);
+    assert!(!d_multi_on_single.allowed);
+    assert!(
+        d_multi_on_single
+            .rejections
+            .iter()
+            .any(|r| matches!(r, AiredGuardRejection::SeasonNotFound { season: 2, .. }))
+    );
+
+    let s1_start = NaiveDate::from_ymd_opt(2025, 1, 5).unwrap();
+    let s2_start = NaiveDate::from_ymd_opt(2026, 4, 5).unwrap();
+    let mut merged_tvdb_episodes = Vec::new();
+    let mut xem_rows = Vec::new();
+    for ep in 1..=12u32 {
+        merged_tvdb_episodes.push(EpisodeMetadata {
+            season_number: 1,
+            episode_number: ep,
+            absolute_number: Some(ep),
+            name: Some(format!("Cour 1 Ep {ep}")),
+            air_date: Some(s1_start + chrono::Days::new(u64::from(ep - 1) * 7)),
+            canon_status: CanonStatus::Canon,
+        });
+        xem_rows.push(XemRow {
+            tvdb: Some(XemCoordinate {
+                season: 1,
+                episode: ep,
+                absolute: Some(ep),
+            }),
+            scene: Some(XemCoordinate {
+                season: 1,
+                episode: ep,
+                absolute: Some(ep),
+            }),
+            anidb: None,
+        });
+    }
+    for ep in 1..=12u32 {
+        let tvdb_ep = 12 + ep;
+        merged_tvdb_episodes.push(EpisodeMetadata {
+            season_number: 1,
+            episode_number: tvdb_ep,
+            absolute_number: Some(tvdb_ep),
+            name: Some(format!("Cour 2 Ep {ep}")),
+            air_date: Some(s2_start + chrono::Days::new(u64::from(ep - 1) * 7)),
+            canon_status: CanonStatus::Canon,
+        });
+        xem_rows.push(XemRow {
+            tvdb: Some(XemCoordinate {
+                season: 1,
+                episode: tvdb_ep,
+                absolute: Some(tvdb_ep),
+            }),
+            scene: Some(XemCoordinate {
+                season: 2,
+                episode: ep,
+                absolute: Some(tvdb_ep),
+            }),
+            anidb: None,
+        });
+    }
+
+    let merged_title = TitleMetadata {
+        name: "Split Cour Pack Show".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2025),
+        aliases: Vec::new(),
+        external_ids: ExternalIds {
+            tvdb: Some(555000),
+            ..ExternalIds::default()
+        },
+        aired_episode_count: None,
+        episodes: merged_tvdb_episodes,
+    };
+    let xem = XemMapping {
+        origin: "tvdb".to_owned(),
+        origin_id: 555000,
+        rows: xem_rows,
+    };
+    let map = AnimeEpisodeMap::build(&merged_title.episodes, Some(&xem), &[], None);
+
+    let pack_s1 = parse_release("Split.Cour.Pack.Show.S01.1080p.BluRay", MediaKind::Series);
+    let pack_s1_2 = parse_release(
+        "Split.Cour.Pack.Show.Season.1-2.1080p.BluRay",
+        MediaKind::Series,
+    );
+
+    let resolved_s1_2 = map.resolve_release(&pack_s1_2);
+    assert!(resolved_s1_2.unmatched.is_empty());
+    assert_eq!(resolved_s1_2.episodes.len(), 24);
+
+    let mid_cour2 = Utc.with_ymd_and_hms(2026, 5, 11, 0, 0, 0).unwrap();
+    assert!(evaluate_aired_guard(&pack_s1, &merged_title, Some(&map), mid_cour2).allowed);
+    let d_mid = evaluate_aired_guard(&pack_s1_2, &merged_title, Some(&map), mid_cour2);
+    assert!(!d_mid.allowed);
+    assert!(matches!(
+        d_mid.rejections.as_slice(),
+        [AiredGuardRejection::SeasonNotFullyAired {
+            season: 2,
+            total_episodes: 12,
+            aired_count: 6,
+        }]
+    ));
+
+    let after_cour2 = Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).unwrap();
+    assert!(evaluate_aired_guard(&pack_s1_2, &merged_title, Some(&map), after_cour2).allowed);
+}

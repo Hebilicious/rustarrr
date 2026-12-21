@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::machine::OrchestratorState;
+use crate::payload::PayloadRejection;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "_tag", rename_all = "snake_case")]
@@ -12,6 +13,9 @@ pub enum DownloadFailureCause {
     Infringing {
         code: Option<i32>,
         detail: String,
+    },
+    InvalidPayload {
+        reason: String,
     },
     MagnetConversionStalled {
         detail: String,
@@ -44,12 +48,16 @@ impl DownloadFailureCause {
             | Self::Unauthorized { detail }
             | Self::ClientError { detail }
             | Self::Cancelled { detail } => detail,
+            Self::InvalidPayload { reason } => reason,
         }
     }
 
     pub fn into_extension_error(self) -> ExtensionError {
         match self {
             Self::Infringing { detail, .. } => ExtensionError::DmcaInfringing { message: detail },
+            Self::InvalidPayload { reason } => ExtensionError::InvalidInput {
+                message: format!("invalid payload: {reason}"),
+            },
             Self::MagnetConversionStalled { detail } => ExtensionError::Unavailable {
                 message: format!("magnet_conversion stalled: {detail}"),
             },
@@ -102,6 +110,7 @@ impl fmt::Display for DownloadFailureCause {
                 write!(f, "infringing (code {c}): {detail}")
             }
             Self::Infringing { code: None, detail } => write!(f, "infringing: {detail}"),
+            Self::InvalidPayload { reason } => write!(f, "invalid_payload: {reason}"),
             Self::MagnetConversionStalled { detail } => {
                 write!(f, "magnet_conversion_stalled: {detail}")
             }
@@ -133,6 +142,8 @@ pub enum DownloadError {
     ClientNotConfigured(DownloadProtocol),
     #[error("invalid configuration: {0}")]
     InvalidConfig(String),
+    #[error("invalid payload: {0}")]
+    InvalidPayload(#[from] PayloadRejection),
     #[error("store error: {0}")]
     Store(#[from] rustarrr_store::StoreError),
     #[error("policy error: {0}")]

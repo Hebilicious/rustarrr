@@ -31,6 +31,7 @@ enum StepAction {
     },
     MarkImported,
     FailInfringing,
+    FailInvalidPayload,
     FailMagnetConversionStalled,
     FailRateLimited,
     FailUnauthorized,
@@ -58,6 +59,7 @@ fn arb_action() -> impl Strategy<Value = StepAction> {
         }),
         Just(StepAction::MarkImported),
         Just(StepAction::FailInfringing),
+        Just(StepAction::FailInvalidPayload),
         Just(StepAction::FailMagnetConversionStalled),
         Just(StepAction::FailRateLimited),
         Just(StepAction::FailUnauthorized),
@@ -129,6 +131,11 @@ fn to_event(action: &StepAction, idx: usize) -> OrchestratorEvent {
             cause: DownloadFailureCause::Infringing {
                 code: Some(35),
                 detail: "infringing_file".to_owned(),
+            },
+        },
+        StepAction::FailInvalidPayload => OrchestratorEvent::ClientFailure {
+            cause: DownloadFailureCause::InvalidPayload {
+                reason: "malware trap .exe".to_owned(),
             },
         },
         StepAction::FailMagnetConversionStalled => OrchestratorEvent::ClientFailure {
@@ -373,6 +380,23 @@ impl IndependentModel {
                 | OrchestratorState::Downloading
                 | OrchestratorState::Rerouted
                 | OrchestratorState::Seeding,
+                StepAction::FailInvalidPayload,
+            ) => {
+                if self.protocol == DownloadProtocol::RealDebrid && self.has_ext_id {
+                    out.expect_cleanup_rd = true;
+                    self.has_ext_id = false;
+                }
+                self.state = OrchestratorState::Failed;
+                out.accepted = true;
+            }
+            (
+                OrchestratorState::Queued
+                | OrchestratorState::Submitting
+                | OrchestratorState::Active
+                | OrchestratorState::WaitingCache
+                | OrchestratorState::Downloading
+                | OrchestratorState::Rerouted
+                | OrchestratorState::Seeding,
                 StepAction::FailMagnetConversionStalled
                 | StepAction::FailRateLimited
                 | StepAction::FailUnauthorized
@@ -458,7 +482,10 @@ proptest! {
                     prop_assert!(submitted_fb);
                 }
 
-                if matches!(action, StepAction::FailMagnetConversionStalled) {
+                if matches!(
+                    action,
+                    StepAction::FailMagnetConversionStalled | StepAction::FailInvalidPayload
+                ) {
                     prop_assert_eq!(machine.state(), OrchestratorState::Failed);
                     let submitted = effects
                         .iter()

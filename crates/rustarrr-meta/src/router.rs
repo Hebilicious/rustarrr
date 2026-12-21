@@ -18,7 +18,7 @@ use crate::anime::{
     AnimeEpisodeMap, CanonFillerMap, FribbClient, FribbEntry, FribbIndex, XemClient, XemMapping,
 };
 use crate::cache::{CachedValue, MetadataCache};
-use crate::providers::{RadarrProxyProvider, SkyHookProvider};
+use crate::providers::{AniListProvider, RadarrProxyProvider, SkyHookProvider};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
@@ -94,11 +94,12 @@ impl MetadataRouterConfig {
     pub fn default_proxy() -> Result<Self, ExtensionError> {
         let radarr = Arc::new(RadarrProxyProvider::default_provider()?);
         let skyhook = Arc::new(SkyHookProvider::default_provider()?);
+        let anilist = Arc::new(AniListProvider::default_provider()?);
         Ok(Self {
             id: "metadata-router".to_owned(),
             movie_sources: vec![radarr],
             series_sources: vec![Arc::clone(&skyhook) as Arc<dyn MetadataSource>],
-            anime_sources: vec![skyhook],
+            anime_sources: vec![anilist, skyhook],
             fribb_client: Some(FribbClient::default_client()?),
             xem_client: Some(XemClient::default_client()?),
             ttls: CacheTtls::default(),
@@ -244,6 +245,11 @@ impl MetadataRouter {
             .unwrap_or_else(|| ids.clone());
 
         let mut title = self.fetch_title(&lookup_ids, MediaKind::Anime).await?;
+        let is_cour_scoped = title.external_ids.tvdb.is_none()
+            && title.external_ids.tmdb.is_none()
+            && (title.external_ids.anilist.is_some()
+                || title.external_ids.anidb.is_some()
+                || title.external_ids.mal.is_some());
         title.external_ids = merge_external_ids(&title.external_ids, &lookup_ids);
         if let Some(ref idx) = fribb_index {
             title.external_ids = idx.enrich_external_ids(&title.external_ids);
@@ -275,8 +281,42 @@ impl MetadataRouter {
             cf.apply_to_title(&mut title);
         }
 
-        let episode_map =
-            AnimeEpisodeMap::build(&title.episodes, xem.as_ref(), &fribb_cours, canon_filler);
+        let episode_map = if is_cour_scoped {
+            let active_cour = fribb_cours
+                .iter()
+                .find(|c| {
+                    title
+                        .external_ids
+                        .anilist
+                        .is_some_and(|id| c.anilist_id == Some(id))
+                        || title
+                            .external_ids
+                            .anidb
+                            .is_some_and(|id| c.anidb_id == Some(id))
+                        || title
+                            .external_ids
+                            .mal
+                            .is_some_and(|id| c.mal_id == Some(id))
+                })
+                .cloned()
+                .unwrap_or_else(|| FribbEntry {
+                    tvdb_id: title.external_ids.tvdb,
+                    themoviedb_id: title.external_ids.tmdb,
+                    imdb_id: title.external_ids.imdb.iter().cloned().collect(),
+                    anidb_id: title.external_ids.anidb,
+                    anilist_id: title.external_ids.anilist,
+                    mal_id: title.external_ids.mal,
+                    ..FribbEntry::default()
+                });
+            AnimeEpisodeMap::build_for_cour(
+                &title.episodes,
+                &active_cour,
+                xem.as_ref(),
+                canon_filler,
+            )
+        } else {
+            AnimeEpisodeMap::build(&title.episodes, xem.as_ref(), &fribb_cours, canon_filler)
+        };
         let episodes_complete = infer_episode_list_completeness(&episode_map, &title)
             == EpisodeListCompleteness::Complete;
 
@@ -350,13 +390,20 @@ impl MetadataRouter {
             });
         }
         let mut last_err = None;
+        let mut had_empty_ok = false;
         for source in sources {
             match source.search(query).await {
-                Ok(results) => return Ok(results),
+                Ok(results) if !results.is_empty() => return Ok(results),
+                Ok(_) => {
+                    had_empty_ok = true;
+                }
                 Err(err) => {
                     last_err = Some(err);
                 }
             }
+        }
+        if had_empty_ok {
+            return Ok(Vec::new());
         }
         Err(last_err.unwrap_or_else(|| ExtensionError::Unavailable {
             message: format!("all metadata sources failed for {kind_label}"),

@@ -17,10 +17,11 @@ use crate::bittorrent::BitTorrentClient;
 use crate::error::{DownloadError, DownloadFailureCause, DownloadResult};
 use crate::http::{disambiguate_filename, extract_infohash_from_magnet, magnet_from_infohash};
 use crate::machine::{DownloadMachine, MachineEffect, OrchestratorEvent, OrchestratorState};
-use crate::qbittorrent::{QBittorrentClient, is_qbit_completed};
-use crate::real_debrid::{
-    RdTorrentPhase, RealDebridClient, classify_rd_info, select_video_file_ids,
+use crate::payload::{
+    DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, inspect_torrent_bytes,
 };
+use crate::qbittorrent::{QBittorrentClient, is_qbit_completed};
+use crate::real_debrid::{RdTorrentPhase, RealDebridClient, classify_rd_info, inspect_rd_files};
 use crate::seeding::SeedingPolicy;
 
 #[derive(Debug, Clone)]
@@ -30,6 +31,7 @@ pub struct StartDownloadSpec {
     pub request: DownloadRequest,
     pub torrent_bytes: Option<Vec<u8>>,
     pub seeding_policy: Option<SeedingPolicy>,
+    pub payload_expectation: PayloadExpectation,
     pub release_id: Option<String>,
     pub target: Option<MediaTarget>,
 }
@@ -46,6 +48,7 @@ impl StartDownloadSpec {
             request,
             torrent_bytes: None,
             seeding_policy: None,
+            payload_expectation: PayloadExpectation::AnyVideo,
             release_id: None,
             target: None,
         }
@@ -58,6 +61,11 @@ impl StartDownloadSpec {
 
     pub fn with_seeding_policy(mut self, policy: SeedingPolicy) -> Self {
         self.seeding_policy = Some(policy);
+        self
+    }
+
+    pub fn with_payload_expectation(mut self, expectation: PayloadExpectation) -> Self {
+        self.payload_expectation = expectation;
         self
     }
 
@@ -74,6 +82,8 @@ struct PersistedJobEnvelope {
     #[serde(default)]
     torrent_bytes_b64: Option<String>,
     seeding_policy: SeedingPolicy,
+    #[serde(default)]
+    payload_expectation: PayloadExpectation,
     #[serde(default)]
     magnet_conversion_polls: u32,
 }
@@ -98,6 +108,7 @@ struct ManagedJob {
     download_id: String,
     request: DownloadRequest,
     torrent_bytes: Option<Vec<u8>>,
+    payload_expectation: PayloadExpectation,
     magnet_conversion_polls: u32,
     machine: DownloadMachine,
 }
@@ -145,6 +156,7 @@ impl ManagedJob {
             request: self.request.clone(),
             torrent_bytes_b64: self.torrent_bytes.as_ref().map(|b| BASE64.encode(b)),
             seeding_policy: self.machine.seeding_policy(),
+            payload_expectation: self.payload_expectation,
             magnet_conversion_polls: self.magnet_conversion_polls,
         };
         let request_json = serde_json::to_value(&envelope)
@@ -190,39 +202,42 @@ impl ManagedJob {
             .transpose()
             .map_err(|e| DownloadError::Serialization(format!("invalid persisted request: {e}")))?;
 
-        let (request, torrent_bytes, seeding_policy, magnet_conversion_polls) = match envelope {
-            Some(env) => {
-                let bytes = env
-                    .torrent_bytes_b64
-                    .map(|s| BASE64.decode(s))
-                    .transpose()
-                    .map_err(|e| {
-                        DownloadError::Serialization(format!(
-                            "invalid persisted torrent_bytes: {e}"
-                        ))
-                    })?;
-                (
-                    env.request,
-                    bytes,
-                    env.seeding_policy,
-                    env.magnet_conversion_polls,
-                )
-            }
-            None => (
-                DownloadRequest {
-                    release_guid: cp.item.id.clone(),
-                    title: cp.item.name.clone(),
-                    magnet_uri: None,
-                    torrent_url: None,
-                    info_hash: None,
-                    save_dir: None,
-                    sequential: false,
-                },
-                None,
-                default_seeding_policy,
-                0,
-            ),
-        };
+        let (request, torrent_bytes, seeding_policy, payload_expectation, magnet_conversion_polls) =
+            match envelope {
+                Some(env) => {
+                    let bytes = env
+                        .torrent_bytes_b64
+                        .map(|s| BASE64.decode(s))
+                        .transpose()
+                        .map_err(|e| {
+                            DownloadError::Serialization(format!(
+                                "invalid persisted torrent_bytes: {e}"
+                            ))
+                        })?;
+                    (
+                        env.request,
+                        bytes,
+                        env.seeding_policy,
+                        env.payload_expectation,
+                        env.magnet_conversion_polls,
+                    )
+                }
+                None => (
+                    DownloadRequest {
+                        release_guid: cp.item.id.clone(),
+                        title: cp.item.name.clone(),
+                        magnet_uri: None,
+                        torrent_url: None,
+                        info_hash: None,
+                        save_dir: None,
+                        sequential: false,
+                    },
+                    None,
+                    default_seeding_policy,
+                    PayloadExpectation::AnyVideo,
+                    0,
+                ),
+            };
 
         let failure_cause: Option<DownloadFailureCause> = cp
             .failure_cause
@@ -257,6 +272,7 @@ impl ManagedJob {
             download_id: cp.item.id,
             request,
             torrent_bytes,
+            payload_expectation,
             magnet_conversion_polls,
             machine,
         })
@@ -433,6 +449,7 @@ impl DownloadOrchestrator {
             download_id: spec.download_id.clone(),
             request: spec.request,
             torrent_bytes: spec.torrent_bytes,
+            payload_expectation: spec.payload_expectation,
             magnet_conversion_polls: 0,
             machine,
         };
@@ -701,6 +718,20 @@ impl DownloadOrchestrator {
             return Ok(false);
         }
 
+        if let Some(bytes) = job.torrent_bytes.as_deref() {
+            let min_bytes = self.min_large_pack_video_bytes(job.machine.protocol());
+            if let Err(rej) = inspect_torrent_bytes(bytes, job.payload_expectation, min_bytes) {
+                return self
+                    .record_client_failure(
+                        job,
+                        DownloadFailureCause::InvalidPayload {
+                            reason: rej.to_string(),
+                        },
+                    )
+                    .await;
+            }
+        }
+
         match job.machine.protocol() {
             DownloadProtocol::RealDebrid => {
                 let rd = self
@@ -716,8 +747,18 @@ impl DownloadOrchestrator {
                 } else if let Some(url) = &job.request.torrent_url {
                     match rd.fetch_torrent_url(url).await {
                         Ok(bytes) => {
-                            job.torrent_bytes = Some(bytes.clone());
-                            rd.add_torrent_bytes(bytes).await
+                            if let Err(rej) = inspect_torrent_bytes(
+                                &bytes,
+                                job.payload_expectation,
+                                rd.config().min_video_bytes_for_large_pack,
+                            ) {
+                                Err(DownloadFailureCause::InvalidPayload {
+                                    reason: rej.to_string(),
+                                })
+                            } else {
+                                job.torrent_bytes = Some(bytes.clone());
+                                rd.add_torrent_bytes(bytes).await
+                            }
                         }
                         Err(cause) => Err(cause),
                     }
@@ -783,6 +824,11 @@ impl DownloadOrchestrator {
                     }
                     Err(err) => {
                         let cause = match &err {
+                            DownloadError::InvalidPayload(rej) => {
+                                DownloadFailureCause::InvalidPayload {
+                                    reason: rej.to_string(),
+                                }
+                            }
                             DownloadError::Extension(ext) => {
                                 DownloadFailureCause::from_extension_error(ext)
                             }
@@ -824,6 +870,11 @@ impl DownloadOrchestrator {
                     }
                     Err(err) => {
                         let cause = match &err {
+                            DownloadError::InvalidPayload(rej) => {
+                                DownloadFailureCause::InvalidPayload {
+                                    reason: rej.to_string(),
+                                }
+                            }
                             DownloadError::Extension(ext) => {
                                 DownloadFailureCause::from_extension_error(ext)
                             }
@@ -838,6 +889,24 @@ impl DownloadOrchestrator {
         }
     }
 
+    fn min_large_pack_video_bytes(&self, protocol: DownloadProtocol) -> u64 {
+        match protocol {
+            DownloadProtocol::RealDebrid => self
+                .real_debrid
+                .as_ref()
+                .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
+                    rd.config().min_video_bytes_for_large_pack
+                }),
+            DownloadProtocol::BitTorrent => self
+                .bittorrent
+                .as_ref()
+                .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |bt| {
+                    bt.config().min_video_bytes_for_large_pack
+                }),
+            DownloadProtocol::QBittorrent => DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+        }
+    }
+
     async fn submit_to_bittorrent(
         &self,
         bt: &BitTorrentClient,
@@ -845,20 +914,63 @@ impl DownloadOrchestrator {
     ) -> DownloadResult<DownloadItem> {
         let save_dir = job.request.save_dir.as_deref();
         if let Some(bytes) = &job.torrent_bytes {
-            return Ok(bt
-                .submit_torrent_bytes(Bytes::from(bytes.clone()), save_dir, None)
-                .await?);
+            return bt
+                .submit_torrent_bytes_verified(
+                    Bytes::from(bytes.clone()),
+                    save_dir,
+                    None,
+                    job.payload_expectation,
+                )
+                .await;
         }
         if let Some(magnet) = &job.request.magnet_uri {
-            return Ok(bt.submit_magnet(magnet, save_dir, None).await?);
+            return bt
+                .submit_magnet_verified(magnet, save_dir, None, job.payload_expectation)
+                .await;
         }
-        if job.request.torrent_url.is_some() {
-            return Ok(bt.submit(&job.request).await?);
+        if let Some(torrent_url) = &job.request.torrent_url {
+            if let Some(local_path) = torrent_url.strip_prefix("file://") {
+                let bytes = tokio::fs::read(local_path).await.map_err(|e| {
+                    DownloadError::Io(format!("failed reading local torrent file: {e}"))
+                })?;
+                return bt
+                    .submit_torrent_bytes_verified(
+                        Bytes::from(bytes),
+                        save_dir,
+                        None,
+                        job.payload_expectation,
+                    )
+                    .await;
+            }
+            if !torrent_url.starts_with("http://")
+                && !torrent_url.starts_with("https://")
+                && std::path::Path::new(torrent_url).exists()
+            {
+                let bytes = tokio::fs::read(torrent_url).await.map_err(|e| {
+                    DownloadError::Io(format!("failed reading local torrent path: {e}"))
+                })?;
+                return bt
+                    .submit_torrent_bytes_verified(
+                        Bytes::from(bytes),
+                        save_dir,
+                        None,
+                        job.payload_expectation,
+                    )
+                    .await;
+            }
+            return bt
+                .submit_magnet_verified(torrent_url, save_dir, None, job.payload_expectation)
+                .await;
         }
         if let Some(hash) = &job.request.info_hash {
-            return Ok(bt
-                .submit_magnet(&magnet_from_infohash(hash), save_dir, None)
-                .await?);
+            return bt
+                .submit_magnet_verified(
+                    &magnet_from_infohash(hash),
+                    save_dir,
+                    None,
+                    job.payload_expectation,
+                )
+                .await;
         }
         Err(DownloadError::InvalidConfig(
             "no torrent source available for BitTorrent submission".to_owned(),
@@ -1035,9 +1147,24 @@ impl DownloadOrchestrator {
                 }
             }
             RdTorrentPhase::WaitingFilesSelection => {
-                let ids =
-                    select_video_file_ids(&info.files, rd.config().min_video_bytes_for_large_pack);
-                if let Err(cause) = rd.select_files(&ext_id, &ids).await {
+                let verified = match inspect_rd_files(
+                    &info.files,
+                    job.payload_expectation,
+                    rd.config().min_video_bytes_for_large_pack,
+                ) {
+                    Ok(v) => v,
+                    Err(rej) => {
+                        self.handle_client_failure(
+                            job,
+                            DownloadFailureCause::InvalidPayload {
+                                reason: rej.to_string(),
+                            },
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                };
+                if let Err(cause) = rd.select_files(&ext_id, &verified.selected_file_ids).await {
                     self.handle_client_failure(job, cause).await?;
                     return Ok(());
                 }

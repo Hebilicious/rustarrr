@@ -539,6 +539,8 @@ pub struct AnimeEpisodeMap {
     by_unique_scene_abs: HashMap<u32, usize>,
     by_cour: HashMap<(CourId, u32), usize>,
     seasons: BTreeMap<u32, Vec<usize>>,
+    #[serde(default)]
+    scene_seasons: BTreeMap<u32, Vec<usize>>,
 }
 
 pub(crate) fn requested_pack_seasons(release: &ParsedRelease) -> Vec<u32> {
@@ -577,6 +579,90 @@ impl AnimeEpisodeMap {
     ) -> Self {
         Self::build_internal(episodes, xem, fribb_cours, canon_filler, false)
             .expect("non-strict AnimeEpisodeMap::build never fails")
+    }
+
+    pub fn build_for_cour(
+        episodes: &[EpisodeMetadata],
+        cour: &FribbEntry,
+        xem: Option<&XemMapping>,
+        canon_filler: Option<&CanonFillerMap>,
+    ) -> Self {
+        let mut sorted: Vec<&EpisodeMetadata> = episodes.iter().collect();
+        sorted.sort_by_key(|e| (e.season_number, e.episode_number));
+
+        let mut xem_by_tvdb: HashMap<(u32, u32), &XemRow> = HashMap::new();
+        if let Some(mapping) = xem {
+            for row in &mapping.rows {
+                if let Some(tvdb) = row.tvdb {
+                    xem_by_tvdb.insert((tvdb.season, tvdb.episode), row);
+                }
+            }
+        }
+
+        let target_season = cour.tvdb_season().unwrap_or(1);
+        let offset = cour.tvdb_episode_offset();
+
+        let mut seen_se: HashSet<(u32, u32)> = HashSet::with_capacity(sorted.len());
+        let mut mapped = Vec::with_capacity(sorted.len());
+
+        for ep in sorted {
+            let (tvdb_season, tvdb_episode, cour_episode) = if ep.season_number == 0 {
+                (0, ep.episode_number, None)
+            } else {
+                let cour_ep = ep.episode_number;
+                (target_season, offset.saturating_add(cour_ep), Some(cour_ep))
+            };
+            if !seen_se.insert((tvdb_season, tvdb_episode)) {
+                continue;
+            }
+
+            let xem_row = xem_by_tvdb.get(&(tvdb_season, tvdb_episode));
+            let tvdb_abs = if tvdb_season > 0 {
+                xem_row
+                    .and_then(|r| r.tvdb)
+                    .and_then(|c| c.absolute)
+                    .or(ep.absolute_number)
+                    .or(cour_episode)
+            } else {
+                None
+            };
+            let scene_coord = xem_row.and_then(|r| r.scene);
+            let (scene_season, scene_episode, scene_absolute) = if tvdb_season > 0 {
+                (
+                    scene_coord.map(|c| c.season).or(Some(1)),
+                    scene_coord.map(|c| c.episode).or(cour_episode),
+                    scene_coord.and_then(|c| c.absolute).or(cour_episode),
+                )
+            } else {
+                (
+                    scene_coord.map(|c| c.season),
+                    scene_coord.map(|c| c.episode),
+                    scene_coord.and_then(|c| c.absolute),
+                )
+            };
+
+            let canon_status = canon_filler
+                .and_then(|cf| cf.classify(tvdb_season, tvdb_episode, tvdb_abs))
+                .unwrap_or(ep.canon_status);
+
+            mapped.push(MappedEpisode {
+                tvdb_season,
+                tvdb_episode,
+                tvdb_absolute: tvdb_abs,
+                scene_season,
+                scene_episode,
+                scene_absolute,
+                anidb_id: cour_episode.and(cour.anidb_id),
+                anilist_id: cour_episode.and(cour.anilist_id),
+                mal_id: cour_episode.and(cour.mal_id),
+                cour_episode,
+                name: ep.name.clone(),
+                air_date: ep.air_date,
+                canon_status,
+            });
+        }
+
+        Self::from_mapped(mapped)
     }
 
     fn build_internal(
@@ -708,6 +794,10 @@ impl AnimeEpisodeMap {
             });
         }
 
+        Ok(Self::from_mapped(mapped))
+    }
+
+    fn from_mapped(mapped: Vec<MappedEpisode>) -> Self {
         let mut by_tvdb_se = HashMap::new();
         let mut by_tvdb_abs = HashMap::new();
         let mut by_scene_se = HashMap::new();
@@ -715,6 +805,7 @@ impl AnimeEpisodeMap {
         let mut scene_abs_counts: HashMap<u32, usize> = HashMap::new();
         let mut by_cour = HashMap::new();
         let mut seasons: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut scene_seasons: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
 
         for (idx, ep) in mapped.iter().enumerate() {
             by_tvdb_se.insert((ep.tvdb_season, ep.tvdb_episode), idx);
@@ -723,6 +814,9 @@ impl AnimeEpisodeMap {
             }
             if let (Some(ss), Some(se)) = (ep.scene_season, ep.scene_episode) {
                 by_scene_se.insert((ss, se), idx);
+            }
+            if let Some(ss) = ep.scene_season {
+                scene_seasons.entry(ss).or_default().push(idx);
             }
             if let Some(sabs) = ep.scene_absolute {
                 *scene_abs_counts.entry(sabs).or_insert(0) += 1;
@@ -753,7 +847,7 @@ impl AnimeEpisodeMap {
             }
         }
 
-        Ok(Self {
+        Self {
             episodes: mapped,
             by_tvdb_se,
             by_tvdb_abs,
@@ -762,7 +856,8 @@ impl AnimeEpisodeMap {
             by_unique_scene_abs,
             by_cour,
             seasons,
-        })
+            scene_seasons,
+        }
     }
 
     pub fn from_title(title: &TitleMetadata) -> Self {
@@ -795,11 +890,48 @@ impl AnimeEpisodeMap {
         self.seasons.keys().copied().collect()
     }
 
+    pub fn scene_season_numbers(&self) -> Vec<u32> {
+        let mut all: BTreeMap<u32, ()> = BTreeMap::new();
+        for &s in self.seasons.keys() {
+            all.insert(s, ());
+        }
+        for &s in self.scene_seasons.keys() {
+            all.insert(s, ());
+        }
+        all.into_keys().collect()
+    }
+
     pub fn season_episodes(&self, season: u32) -> Vec<&MappedEpisode> {
         self.seasons
             .get(&season)
             .map(|indices| indices.iter().map(|&i| &self.episodes[i]).collect())
             .unwrap_or_default()
+    }
+
+    pub fn scene_season_episodes(&self, season: u32) -> Vec<&MappedEpisode> {
+        self.scene_seasons
+            .get(&season)
+            .or_else(|| self.seasons.get(&season))
+            .map(|indices| indices.iter().map(|&i| &self.episodes[i]).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn is_single_cour(&self) -> bool {
+        let mut cour_key: Option<(Option<u64>, Option<u64>, Option<u64>)> = None;
+        for ep in self.regular_episodes() {
+            if ep.cour_episode.is_none()
+                || (ep.anidb_id.is_none() && ep.anilist_id.is_none() && ep.mal_id.is_none())
+            {
+                return false;
+            }
+            let key = (ep.anidb_id, ep.anilist_id, ep.mal_id);
+            match cour_key {
+                None => cour_key = Some(key),
+                Some(prev) if prev == key => {}
+                Some(_) => return false,
+            }
+        }
+        cour_key.is_some()
     }
 
     pub fn absolute_to_seasonal(&self, absolute: u32) -> Option<&MappedEpisode> {
@@ -847,9 +979,15 @@ impl AnimeEpisodeMap {
         if let Some(&idx) = self.by_tvdb_abs.get(&absolute) {
             return Some(&self.episodes[idx]);
         }
-        self.by_unique_scene_abs
-            .get(&absolute)
-            .map(|&idx| &self.episodes[idx])
+        if let Some(&idx) = self.by_unique_scene_abs.get(&absolute) {
+            return Some(&self.episodes[idx]);
+        }
+        if self.is_single_cour() {
+            return self
+                .regular_episodes()
+                .find(|ep| ep.cour_episode == Some(absolute));
+        }
+        None
     }
 
     pub fn cour_to_tvdb(&self, cour: CourId, cour_episode: u32) -> Option<&MappedEpisode> {
@@ -877,12 +1015,17 @@ impl AnimeEpisodeMap {
 
         let pack_seasons = requested_pack_seasons(release);
         if !pack_seasons.is_empty() {
+            let mut seen = HashSet::new();
             for season in pack_seasons {
-                let eps = self.season_episodes(season);
+                let eps = self.scene_season_episodes(season);
                 if eps.is_empty() {
                     out.unmatched.push(UnmatchedEpisodeRef::Season { season });
                 } else {
-                    out.episodes.extend(eps.into_iter().cloned());
+                    for ep in eps {
+                        if seen.insert((ep.tvdb_season, ep.tvdb_episode)) {
+                            out.episodes.push(ep.clone());
+                        }
+                    }
                 }
             }
             return out;
