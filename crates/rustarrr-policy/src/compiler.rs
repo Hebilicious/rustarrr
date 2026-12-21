@@ -63,7 +63,7 @@ source_matches("radarr", "bluray") if {
     input.release.source in {"bluray", "bluray_remux", "br_disk"}
 }
 
-source_matches("radarr", "tv") if {
+source_matches(_, "tv") if {
     input.release.source in {"tv", "tv_raw"}
 }
 
@@ -81,7 +81,7 @@ source_matches("radarr", target) if {
 }
 
 source_matches("sonarr", target) if {
-    not target in {"tv_raw", "bluray_raw"}
+    not target in {"tv", "tv_raw", "bluray_raw"}
     input.release.source == target
 }
 

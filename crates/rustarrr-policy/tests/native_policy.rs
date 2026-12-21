@@ -193,6 +193,10 @@ cf_matched contains "Persisted Sonarr BlurayRaw" if {
 cf_matched contains "Persisted Sonarr WebDl" if {
     h.source_matches("sonarr", "web_dl")
 }
+
+cf_matched contains "Persisted Sonarr Tv" if {
+    h.source_matches("sonarr", "tv")
+}
 "#
     .to_owned();
 
@@ -212,11 +216,13 @@ cf_matched contains "Persisted Sonarr WebDl" if {
         items: vec![
             QualityProfileItem::leaf("Bluray-1080p Remux", true),
             QualityProfileItem::leaf("WEBDL-1080p", true),
+            QualityProfileItem::leaf("Raw-HD", true),
         ],
         format_scores: BTreeMap::from([
             ("Persisted Radarr Bluray".to_owned(), 100),
             ("Persisted Sonarr BlurayRaw".to_owned(), 200),
             ("Persisted Sonarr WebDl".to_owned(), 50),
+            ("Persisted Sonarr Tv".to_owned(), 25),
         ]),
     };
 
@@ -255,6 +261,23 @@ cf_matched contains "Persisted Sonarr WebDl" if {
         .expect("evaluate persisted rego on webdl");
     assert!(webdl_dec.accepted);
     assert_eq!(webdl_dec.total_score, 50);
+
+    let raw_hd = ParsedRelease {
+        raw_title: "Show.S01E01.1080i.HDTV.MPEG2-GRP".to_owned(),
+        quality: Quality {
+            source: QualitySource::Tv,
+            resolution: Resolution::Fhd1080,
+            ..Quality::default()
+        },
+        ..ParsedRelease::default()
+    };
+    let mut raw_hd_in = ReleaseEvaluationInput::new(AppDialect::Sonarr, raw_hd);
+    raw_hd_in.quality_modifier = Some(QualityModifier::RawHd);
+    let raw_hd_dec = engine
+        .evaluate(&legacy_profile, &raw_hd_in)
+        .expect("evaluate persisted rego on raw_hd");
+    assert!(raw_hd_dec.accepted);
+    assert_eq!(raw_hd_dec.total_score, 25);
 }
 
 #[test]
