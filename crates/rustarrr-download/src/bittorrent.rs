@@ -580,22 +580,40 @@ impl BitTorrentClient {
             }
         };
 
+        let (progress_bps, downloaded_bytes) = reported_download_progress(
+            stats.state,
+            stats.finished,
+            stats.progress_bytes,
+            stats.total_bytes,
+        );
+
         DownloadItem {
             id: info_hash,
             protocol: DownloadProtocol::BitTorrent,
             name,
             state,
-            progress_bps: if stats.finished {
-                10_000
-            } else {
-                progress_bps(stats.progress_bytes, stats.total_bytes)
-            },
+            progress_bps,
             total_bytes: stats.total_bytes,
-            downloaded_bytes: stats.progress_bytes,
+            downloaded_bytes,
             output_path,
             error: stats.error,
         }
     }
+}
+
+fn reported_download_progress(
+    stats_state: TorrentStatsState,
+    finished: bool,
+    progress_bytes: u64,
+    total_bytes: u64,
+) -> (u16, u64) {
+    if finished {
+        return (10_000, progress_bytes);
+    }
+    if matches!(stats_state, TorrentStatsState::Initializing { .. }) {
+        return (0, 0);
+    }
+    (progress_bps(progress_bytes, total_bytes), progress_bytes)
 }
 
 #[async_trait]
@@ -664,5 +682,27 @@ impl DownloadClient for BitTorrentClient {
 
     async fn cancel(&self, id: &str, delete_files: bool) -> Result<(), ExtensionError> {
         self.remove_torrent(id, delete_files).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initializing_torrent_does_not_report_scan_progress_as_downloaded_bytes() {
+        let (bps, bytes) = reported_download_progress(
+            TorrentStatsState::Initializing { paused: false },
+            false,
+            276_445_467,
+            276_445_467,
+        );
+        assert_eq!(bps, 0);
+        assert_eq!(bytes, 0);
+
+        let (live_bps, live_bytes) =
+            reported_download_progress(TorrentStatsState::Live, false, 512, 1024);
+        assert_eq!(live_bps, 5_000);
+        assert_eq!(live_bytes, 512);
     }
 }

@@ -1601,8 +1601,7 @@ impl AppContext {
             .store
             .get_title_original_language(&title.id)
             .await
-            .ok()
-            .flatten();
+            .map_err(|err| format!("failed loading original language for '{}': {err}", title.id))?;
         Ok((engine, profile, original_language))
     }
 

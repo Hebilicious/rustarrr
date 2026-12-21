@@ -161,7 +161,15 @@ pub fn build_synthetic_tx3g_mp4_with_flags(
     cues: &[(u32, &str)],
     stsz_count_override: Option<u32>,
 ) -> Vec<u8> {
-    build_synthetic_tx3g_mp4_with_udta(lang, display_flags, cues, stsz_count_override, None, None)
+    build_synthetic_tx3g_mp4_with_udta(
+        lang,
+        display_flags,
+        cues,
+        stsz_count_override,
+        None,
+        None,
+        None,
+    )
 }
 
 pub fn build_synthetic_tx3g_mp4_with_udta(
@@ -169,6 +177,7 @@ pub fn build_synthetic_tx3g_mp4_with_udta(
     display_flags: u32,
     cues: &[(u32, &str)],
     stsz_count_override: Option<u32>,
+    hdlr_name: Option<&str>,
     udta_name: Option<&str>,
     udta_kind_value: Option<&str>,
 ) -> Vec<u8> {
@@ -206,7 +215,8 @@ pub fn build_synthetic_tx3g_mp4_with_udta(
 
     let mut hdlr_body = vec![0u8; 24];
     hdlr_body[8..12].copy_from_slice(b"sbtl");
-    hdlr_body.extend_from_slice(b"Full Dialogue\0");
+    hdlr_body.extend_from_slice(hdlr_name.unwrap_or("Full Dialogue").as_bytes());
+    hdlr_body.push(0);
     let hdlr = mp4_box(b"hdlr", &hdlr_body);
 
     let mut stsd_body = Vec::new();

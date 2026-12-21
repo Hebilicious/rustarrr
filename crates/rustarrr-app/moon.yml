@@ -29,3 +29,13 @@ tasks:
       - "/Cargo.toml"
       - "/catalog/rustarrr.acidcat.json"
       - "/skills/rustarrr/**/*"
+  build-verify:
+    command: "cargo build -p rustarrr-app --bin rustarrr --example live_verify"
+    inputs:
+      - "@globs(sources)"
+      - "@globs(tests)"
+      - "/Cargo.toml"
+      - "/catalog/rustarrr.acidcat.json"
+      - "/skills/rustarrr/**/*"
+    options:
+      cache: false

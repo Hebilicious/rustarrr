@@ -1472,6 +1472,18 @@ async fn title_find_prefers_tvdb_for_series_and_anime() {
                 },
             },
             MetadataMatch {
+                kind: DomainMediaKind::Anime,
+                name: "Starlight Chronicles".to_owned(),
+                year: Some(2025),
+                overview: None,
+                external_ids: ExternalIds {
+                    tmdb: Some(55555),
+                    tvdb: Some(66666),
+                    anidb: Some(77777),
+                    ..ExternalIds::default()
+                },
+            },
+            MetadataMatch {
                 kind: DomainMediaKind::Movie,
                 name: "Starlight Protocol Film".to_owned(),
                 year: Some(2025),
@@ -1488,6 +1500,7 @@ async fn title_find_prefers_tvdb_for_series_and_anime() {
     let router = MetadataRouter::new(
         MetadataRouterConfig::empty()
             .with_sources_for(DomainMediaKind::Series, vec![meta_source.clone()])
+            .with_sources_for(DomainMediaKind::Anime, vec![meta_source.clone()])
             .with_sources_for(DomainMediaKind::Movie, vec![meta_source]),
         cache,
     );
@@ -1508,6 +1521,17 @@ async fn title_find_prefers_tvdb_for_series_and_anime() {
         .await
         .expect("series title.find");
     assert_eq!(series_hits.items[0].title_id, "tvdb:22222");
+
+    let anime_hits = ctx
+        .title_find(TitleFindInput {
+            query: "Starlight".to_owned(),
+            kind: Some(MediaKind::Anime),
+            year: None,
+            limit: Some(5),
+        })
+        .await
+        .expect("anime title.find");
+    assert_eq!(anime_hits.items[0].title_id, "tvdb:66666");
 
     let movie_hits = ctx
         .title_find(TitleFindInput {

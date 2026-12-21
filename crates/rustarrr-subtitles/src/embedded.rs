@@ -585,7 +585,15 @@ fn parse_mp4_subtitle_tracks(moov: &[u8]) -> Vec<Mp4TrackSampleTable> {
         if codec.is_empty() {
             continue;
         }
-        let effective_name = udta_name.or(name);
+        let effective_name = match (udta_name, name) {
+            (Some(u), Some(h))
+                if !is_disallowed_track_name(Some(&u)) && is_disallowed_track_name(Some(&h)) =>
+            {
+                Some(h)
+            }
+            (Some(u), _) => Some(u),
+            (None, h) => h,
+        };
         tracks.push(Mp4TrackSampleTable {
             info: EmbeddedTrackInfo {
                 track_number: track_id,

@@ -12,6 +12,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{NaiveDate, Utc};
 use reqwest::Client;
+use rustarrr_app::engines::{build_scoring_engine, profile_record_to_policy_profile};
 use rustarrr_app::schema::{
     LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind, ProfileSetInput,
     SubtitleCheckInput, SubtitleGetInput, SubtitleSyncInput, SubtitleSyncMode,
@@ -19,8 +20,8 @@ use rustarrr_app::schema::{
 use rustarrr_app::shadow::{ShadowAppScope, ShadowCycleConfig, build_shadow_diff_report};
 use rustarrr_app::surfaces::{TARGET_API, run_daemon_serve};
 use rustarrr_app::{
-    AppContext, AppEndpointConfig, AuthContext, DomainEvent, SCOPE_ADMIN, SCOPE_MEDIA_READ,
-    SCOPE_MEDIA_WRITE, build_app, run_shadow_cycle,
+    AppContext, AppEndpointConfig, AuthContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE,
+    build_app, run_shadow_cycle,
 };
 use rustarrr_domain::{
     CanonStatus, DownloadClient, DownloadProtocol as DomainProtocol, DownloadRequest,
@@ -34,13 +35,11 @@ use rustarrr_import::{ImportRoots, JellyfinClient, JellyfinConfig, probe_file};
 use rustarrr_indexers::{BackoffPolicy, IndexerManager, TorznabConfig, TorznabIndexer};
 use rustarrr_meta::evaluate_aired_guard;
 use rustarrr_parse::parse_release;
-use rustarrr_policy::{
-    AppDialect, QualityProfile, RegoModuleSource, ReleaseEvaluationInput, ScoringEngine,
-};
-use rustarrr_store::{ProfileRecord, Store};
+use rustarrr_policy::{AppDialect, ReleaseEvaluationInput};
+use rustarrr_store::{MediaTarget, ProfileRecord, Store};
 use rustarrr_subtitles::{
-    GuardConfig, decode_and_repair_subtitle, extract_embedded_subtitle, parse_subtitles,
-    verify_script_share,
+    GuardConfig, decode_and_repair_subtitle, embedded::is_text_subtitle_codec,
+    extract_embedded_subtitle, parse_subtitles, verify_script_share,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -58,7 +57,6 @@ struct LiveReleasesFile {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RadarrReleaseBatch {
-    movie_id: i64,
     quality_profile_id: i64,
     original_language: String,
     releases: Vec<LiveReleaseItem>,
@@ -67,12 +65,9 @@ struct RadarrReleaseBatch {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SonarrReleaseBatch {
-    series_id: i64,
     series_type: String,
     quality_profile_id: i64,
     original_language: String,
-    season_number: u32,
-    episode_number: u32,
     releases: Vec<LiveReleaseItem>,
 }
 
@@ -82,39 +77,18 @@ struct LiveReleaseItem {
     title: String,
     size: u64,
     quality: String,
-    languages: Vec<String>,
     custom_formats: Vec<String>,
     custom_format_score: i32,
-    approved: bool,
     rejections: Vec<String>,
 }
 
-fn load_policy_profile(record: &ProfileRecord) -> Result<QualityProfile, String> {
-    let raw = record
-        .config
-        .get("policy_profile")
-        .ok_or_else(|| format!("profile '{}' missing policy_profile", record.id))?;
-    serde_json::from_value::<QualityProfile>(raw.clone())
-        .map_err(|err| format!("invalid policy_profile for '{}': {err}", record.id))
-}
-
-fn build_dialect_engine(
-    dialect: AppDialect,
-    packs: &[rustarrr_store::RulePackRecord],
-) -> Result<ScoringEngine, String> {
-    let excluded = match dialect {
-        AppDialect::Radarr => "imported_sonarr_",
-        AppDialect::Sonarr => "imported_radarr_",
-    };
-    let modules: Vec<RegoModuleSource> = packs
-        .iter()
-        .filter(|p| p.enabled && !p.id.starts_with(excluded))
-        .map(|p| RegoModuleSource {
-            id: format!("pack_{}.rego", p.id),
-            content: p.rego_source.clone(),
-        })
-        .collect();
-    ScoringEngine::from_rego_modules(modules).map_err(|e| e.to_string())
+fn synthetic_single_file_torrent_bytes() -> Vec<u8> {
+    let mut out = Vec::from(
+        b"d4:infod6:lengthi1024e4:name11:sandbox.mkv12:piece lengthi16384e6:pieces20:" as &[u8],
+    );
+    out.extend_from_slice(&[0u8; 20]);
+    out.extend_from_slice(b"ee");
+    out
 }
 
 fn is_quality_rejection(text: &str) -> bool {
@@ -128,9 +102,13 @@ fn is_cf_score_rejection(text: &str) -> bool {
         && lower.contains("below")
 }
 
+fn is_unmatched_title_rejection(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("unknown movie") || lower.contains("unknown series")
+}
+
 async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), String> {
-    let raw = std::fs::read_to_string(releases_path)
-        .map_err(|e| format!("read {}: {e}", releases_path.display()))?;
+    let raw = std::fs::read_to_string(releases_path).map_err(|_| "failed reading releases json")?;
     let data: LiveReleasesFile =
         serde_json::from_str(&raw).map_err(|e| format!("parse releases json: {e}"))?;
 
@@ -145,10 +123,11 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
         .map(|p| (p.id.clone(), p))
         .collect();
     let packs = store.list_rule_packs().await.map_err(|e| e.to_string())?;
-    let radarr_engine = build_dialect_engine(AppDialect::Radarr, &packs)?;
-    let sonarr_engine = build_dialect_engine(AppDialect::Sonarr, &packs)?;
+    let radarr_engine = build_scoring_engine(AppDialect::Radarr, &packs)?;
+    let sonarr_engine = build_scoring_engine(AppDialect::Sonarr, &packs)?;
 
     let mut radarr_total = 0u64;
+    let mut radarr_matched_title_total = 0u64;
     let mut radarr_quality_ok = 0u64;
     let mut radarr_cf_ok = 0u64;
     let mut radarr_score_ok = 0u64;
@@ -157,10 +136,10 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
 
     for batch in &data.radarr {
         let pid = format!("radarr:profile:{}", batch.quality_profile_id);
-        let profile = profiles
+        let profile_rec = profiles
             .get(&pid)
-            .ok_or_else(|| format!("missing profile {pid}"))
-            .and_then(load_policy_profile)?;
+            .ok_or_else(|| format!("missing profile {pid}"))?;
+        let profile = profile_record_to_policy_profile(profile_rec, DomainMediaKind::Movie);
 
         for rel in &batch.releases {
             radarr_total += 1;
@@ -175,8 +154,7 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
                 .map_err(|e| e.to_string())?;
 
             let actual_quality = input.effective_quality_name();
-            let q_match = actual_quality.eq_ignore_ascii_case(&rel.quality);
-            if q_match {
+            if actual_quality.eq_ignore_ascii_case(&rel.quality) {
                 radarr_quality_ok += 1;
             } else {
                 *radarr_mismatch_buckets
@@ -212,24 +190,31 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
                     .or_insert(0) += 1;
             }
 
-            let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
-            let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
-            let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
-            let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
-            if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
-                radarr_policy_rej_ok += 1;
-            } else {
-                *radarr_mismatch_buckets
-                    .entry(format!(
-                        "radarr:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
-                    ))
-                    .or_insert(0) += 1;
+            if !rel
+                .rejections
+                .iter()
+                .any(|r| is_unmatched_title_rejection(r))
+            {
+                radarr_matched_title_total += 1;
+                let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
+                let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
+                let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
+                let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
+                if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
+                    radarr_policy_rej_ok += 1;
+                } else {
+                    *radarr_mismatch_buckets
+                        .entry(format!(
+                            "radarr:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
+                        ))
+                        .or_insert(0) += 1;
+                }
             }
-            let _ = (rel.approved, &rel.languages, batch.movie_id);
         }
     }
 
     let mut sonarr_total = 0u64;
+    let mut sonarr_matched_title_total = 0u64;
     let mut sonarr_quality_ok = 0u64;
     let mut sonarr_cf_ok = 0u64;
     let mut sonarr_score_ok = 0u64;
@@ -238,15 +223,15 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
 
     for batch in &data.sonarr {
         let pid = format!("sonarr:profile:{}", batch.quality_profile_id);
-        let profile = profiles
-            .get(&pid)
-            .ok_or_else(|| format!("missing profile {pid}"))
-            .and_then(load_policy_profile)?;
         let kind = if batch.series_type.eq_ignore_ascii_case("anime") {
             DomainMediaKind::Anime
         } else {
             DomainMediaKind::Series
         };
+        let profile_rec = profiles
+            .get(&pid)
+            .ok_or_else(|| format!("missing profile {pid}"))?;
+        let profile = profile_record_to_policy_profile(profile_rec, kind);
 
         for rel in &batch.releases {
             sonarr_total += 1;
@@ -261,8 +246,7 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
                 .map_err(|e| e.to_string())?;
 
             let actual_quality = input.effective_quality_name();
-            let q_match = actual_quality.eq_ignore_ascii_case(&rel.quality);
-            if q_match {
+            if actual_quality.eq_ignore_ascii_case(&rel.quality) {
                 sonarr_quality_ok += 1;
             } else {
                 *sonarr_mismatch_buckets
@@ -298,20 +282,26 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
                     .or_insert(0) += 1;
             }
 
-            let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
-            let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
-            let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
-            let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
-            if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
-                sonarr_policy_rej_ok += 1;
-            } else {
-                *sonarr_mismatch_buckets
-                    .entry(format!(
-                        "sonarr:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
-                    ))
-                    .or_insert(0) += 1;
+            if !rel
+                .rejections
+                .iter()
+                .any(|r| is_unmatched_title_rejection(r))
+            {
+                sonarr_matched_title_total += 1;
+                let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
+                let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
+                let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
+                let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
+                if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
+                    sonarr_policy_rej_ok += 1;
+                } else {
+                    *sonarr_mismatch_buckets
+                        .entry(format!(
+                            "sonarr:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
+                        ))
+                        .or_insert(0) += 1;
+                }
             }
-            let _ = (batch.series_id, batch.season_number, batch.episode_number);
         }
     }
 
@@ -346,7 +336,7 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
 
     let pct = |ok: u64, total: u64| -> f64 {
         if total == 0 {
-            100.0
+            0.0
         } else {
             ((ok as f64) * 10000.0 / (total as f64)).round() / 100.0
         }
@@ -355,6 +345,7 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
     let out = json!({
         "radarr": {
             "total": radarr_total,
+            "matchedTitleTotal": radarr_matched_title_total,
             "qualityMatch": radarr_quality_ok,
             "qualityPct": pct(radarr_quality_ok, radarr_total),
             "cfMatch": radarr_cf_ok,
@@ -362,11 +353,12 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
             "scoreMatch": radarr_score_ok,
             "scorePct": pct(radarr_score_ok, radarr_total),
             "policyRejectionMatch": radarr_policy_rej_ok,
-            "policyRejectionPct": pct(radarr_policy_rej_ok, radarr_total),
+            "policyRejectionPct": pct(radarr_policy_rej_ok, radarr_matched_title_total),
             "mismatchBuckets": radarr_mismatch_buckets,
         },
         "sonarr": {
             "total": sonarr_total,
+            "matchedTitleTotal": sonarr_matched_title_total,
             "qualityMatch": sonarr_quality_ok,
             "qualityPct": pct(sonarr_quality_ok, sonarr_total),
             "cfMatch": sonarr_cf_ok,
@@ -374,10 +366,10 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
             "scoreMatch": sonarr_score_ok,
             "scorePct": pct(sonarr_score_ok, sonarr_total),
             "policyRejectionMatch": sonarr_policy_rej_ok,
-            "policyRejectionPct": pct(sonarr_policy_rej_ok, sonarr_total),
+            "policyRejectionPct": pct(sonarr_policy_rej_ok, sonarr_matched_title_total),
             "mismatchBuckets": sonarr_mismatch_buckets,
         },
-        "airedGuard": {
+        "syntheticAiredGuard": {
             "unairedRejected": !guard_future.allowed,
             "airedAllowed": guard_aired.allowed,
             "futureRejections": guard_future.rejections,
@@ -560,13 +552,14 @@ async fn check_live_bittorrent(
             bt_client
                 .submit(&req)
                 .await
-                .map_err(|e| format!("librqbit submit: {e}"))
+                .map_err(|_| "librqbit magnet submit failed".to_owned())
         } else {
-            let bytes = std::fs::read(source).map_err(|e| format!("read torrent {source}: {e}"))?;
+            let bytes =
+                std::fs::read(source).map_err(|_| "failed reading torrent input".to_owned())?;
             bt_client
                 .submit_torrent_bytes(bytes.into(), Some(&bt_dir.to_string_lossy()), None)
                 .await
-                .map_err(|e| format!("librqbit submit_torrent_bytes: {e}"))
+                .map_err(|_| "librqbit torrent submit failed".to_owned())
         }
     };
     match tokio::time::timeout(Duration::from_secs(20), submit_fut).await {
@@ -577,7 +570,14 @@ async fn check_live_bittorrent(
                 if let Ok(items) = bt_client.list().await
                     && let Some(cur) = items.into_iter().find(|i| i.id == submitted.id)
                 {
-                    let done = cur.downloaded_bytes > 0
+                    let live_transfer = matches!(
+                        cur.state,
+                        rustarrr_domain::DownloadState::Downloading
+                            | rustarrr_domain::DownloadState::Completed
+                            | rustarrr_domain::DownloadState::Seeding
+                    );
+                    let done = live_transfer
+                        && cur.downloaded_bytes > 0
                         && (cur.state == rustarrr_domain::DownloadState::Completed
                             || cur.downloaded_bytes >= 128 * 1024);
                     last_item = cur;
@@ -588,13 +588,19 @@ async fn check_live_bittorrent(
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             let _ = bt_client.cancel(&submitted.id, true).await;
+            let transferred_real_bytes = matches!(
+                last_item.state,
+                rustarrr_domain::DownloadState::Downloading
+                    | rustarrr_domain::DownloadState::Completed
+                    | rustarrr_domain::DownloadState::Seeding
+            ) && last_item.downloaded_bytes > 0;
             json!({
                 "attempted": true,
                 "timedOut": false,
                 "state": format!("{:?}", last_item.state),
                 "downloadedBytes": last_item.downloaded_bytes,
                 "totalBytes": last_item.total_bytes,
-                "transferredRealBytes": last_item.downloaded_bytes > 0,
+                "transferredRealBytes": transferred_real_bytes,
             })
         }
         Ok(Err(err)) => json!({
@@ -614,16 +620,7 @@ async fn check_live_bittorrent(
 async fn check_dmca_fallback_to_offline_bittorrent(
     sandbox_dir: &Path,
     dl_root: &Path,
-    torrent_source: Option<&str>,
 ) -> Result<bool, String> {
-    let sample_torrent_bytes: Vec<u8> = match torrent_source.filter(|s| !s.starts_with("magnet:")) {
-        Some(path) => std::fs::read(path).unwrap_or_default(),
-        None => Vec::new(),
-    };
-    if sample_torrent_bytes.is_empty() {
-        return Ok(false);
-    }
-
     let offline_bt_dir = sandbox_dir.join("dmca-bt");
     std::fs::create_dir_all(&offline_bt_dir).map_err(|e| e.to_string())?;
     let offline_bt = Arc::new(
@@ -637,7 +634,7 @@ async fn check_dmca_fallback_to_offline_bittorrent(
         .map_err(|e| format!("init offline dmca librqbit: {e}"))?,
     );
 
-    let torrent_payload = Arc::new(sample_torrent_bytes);
+    let torrent_payload = Arc::new(synthetic_single_file_torrent_bytes());
     let torrent_payload_srv = Arc::clone(&torrent_payload);
     let dmca_router = Router::new()
         .route(
@@ -855,7 +852,7 @@ fn check_media_probes_and_embedded_rules(
             "audioStreams": p.summary.audio_streams.len(),
             "subtitleStreams": p.summary.subtitle_streams.len(),
             "enExtractedCues": mp4_en.as_ref().map(|e| e.cues.len()).unwrap_or(0),
-            "forcedOrImageFrSkipped": mp4_fr.is_none(),
+            "forcedFrSkipped": mp4_fr.is_none(),
         })
     } else {
         json!({ "checked": false })
@@ -876,7 +873,8 @@ fn check_media_probes_and_embedded_rules(
         "thFullDialogueExtracted": mkv_th.as_ref().is_some_and(|e| !e.cues.is_empty()),
         "forcedTrackSkipped": mkv_fr.is_none(),
         "commentaryTrackSkipped": mkv_de.is_none(),
-        "imageOrSignsTrackSkipped": mkv_ja.is_none(),
+        "signsTrackSkipped": mkv_ja.is_none(),
+        "imageCodecsRejected": !is_text_subtitle_codec("S_HDMV/PGS") && !is_text_subtitle_codec("S_VOBSUB"),
     });
     Ok((mkv_summary, mp4_summary, rules))
 }
@@ -892,17 +890,31 @@ struct PipelineFirstRunResult {
     media_file_id: String,
     dest_path: String,
     crc32: Option<u32>,
-    cursor_before_restart: String,
+    cursor_before_ready: String,
     surfaces: Value,
     subtitles: Value,
 }
 
-async fn verify_daemon_surfaces(
+fn status_reports_ready(value: &Value, media_file_id: &str) -> bool {
+    value
+        .get("items")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("mediaFileId").and_then(Value::as_str) == Some(media_file_id)
+                    && item.get("ready") == Some(&json!(true))
+            })
+        })
+}
+
+async fn verify_daemon_surfaces_ready(
     app: &Arc<acid_cat_core::Application<AppContext>>,
     ctx: &Arc<AppContext>,
     base_url: &str,
     token: &str,
-) -> Result<(bool, bool, bool, bool), String> {
+    title_id: &str,
+    media_file_id: &str,
+) -> Result<(bool, bool, bool, bool, bool), String> {
     let api_url = format!("{base_url}/api");
     let mcp_url = format!("{base_url}/mcp");
 
@@ -911,10 +923,18 @@ async fn verify_daemon_surfaces(
         .header("Authorization", &format!("Bearer {token}"))
         .map_err(|e| format!("http header: {e}"))?;
     let http_health = http_client.invoke("health.get", &json!({})).await;
-    let http_ok = matches!(
+    let health_ok = matches!(
         &http_health,
         Outcome::Value(v) if v.get("healthy") == Some(&json!(true))
     );
+    let http_status = http_client
+        .invoke("library.status", &json!({ "titleId": title_id }))
+        .await;
+    let http_ok = health_ok
+        && matches!(
+            &http_status,
+            Outcome::Value(v) if status_reports_ready(v, media_file_id)
+        );
 
     let reqwest_client = Client::builder()
         .timeout(Duration::from_secs(10))
@@ -944,7 +964,7 @@ async fn verify_daemon_surfaces(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let init_ok = init_resp.status().is_success();
-    let mut tools_req = reqwest_client
+    let mut call_req = reqwest_client
         .post(&mcp_url)
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "application/json")
@@ -952,18 +972,24 @@ async fn verify_daemon_surfaces(
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 2,
-            "method": "tools/list",
-            "params": {}
+            "method": "tools/call",
+            "params": {
+                "name": "library.status",
+                "arguments": { "titleId": title_id }
+            }
         }));
     if let Some(sid) = &mcp_session_id {
-        tools_req = tools_req.header("mcp-session-id", sid);
+        call_req = call_req.header("mcp-session-id", sid);
     }
-    let tools_resp = tools_req
+    let call_resp = call_req
         .send()
         .await
-        .map_err(|e| format!("mcp list: {e}"))?;
-    let tools_body = tools_resp.text().await.unwrap_or_default();
-    let mcp_ok = init_ok && tools_body.contains("health.get") && tools_body.contains("title.find");
+        .map_err(|e| format!("mcp tools/call: {e}"))?;
+    let call_body = call_resp.text().await.unwrap_or_default();
+    let mcp_ok = init_ok
+        && call_body.contains(media_file_id)
+        && call_body.contains("\\\"ready\\\":true")
+        || (init_ok && call_body.contains(media_file_id) && call_body.contains("\"ready\":true"));
 
     let capnp_srv = rustarrr_app::surfaces::capnp_server(Arc::clone(app), Arc::clone(ctx));
     let capnp_served = acid_cat_core::capnp::serve(
@@ -984,12 +1010,16 @@ async fn verify_daemon_surfaces(
     })
     .await
     .map_err(|e| format!("capnp dial: {e}"))?;
-    let capnp_health = capnp_client
-        .invoke("health.get", json!({}), &capnp_cancel)
+    let capnp_status = capnp_client
+        .invoke(
+            "library.status",
+            json!({ "titleId": title_id }),
+            &capnp_cancel,
+        )
         .await;
     let capnp_ok = matches!(
-        &capnp_health,
-        Outcome::Value(v) if v.get("healthy") == Some(&json!(true))
+        &capnp_status,
+        Outcome::Value(v) if status_reports_ready(v, media_file_id)
     );
     drop(capnp_client);
     capnp_served.close().await;
@@ -999,16 +1029,22 @@ async fn verify_daemon_surfaces(
         .and_then(|p| p.parent()?.parent().map(|d| d.join("rustarrr")))
         .unwrap_or_else(|| PathBuf::from("./target/debug/rustarrr"));
     let cli_out = tokio::process::Command::new(&rustarrr_bin)
-        .args(["health"])
+        .args([
+            "call",
+            "library.status",
+            &json!({ "titleId": title_id }).to_string(),
+        ])
         .env("RUSTARRR_URL", &api_url)
         .env("RUSTARRR_TOKEN", token)
+        .env("RUSTARRR_DB_URL", "")
+        .env("RUSTARRR_DB_PATH", "")
         .output()
         .await
-        .map_err(|e| format!("cli health: {e}"))?;
-    let cli_ok = cli_out.status.success()
-        && String::from_utf8_lossy(&cli_out.stdout).contains("\"healthy\":true");
+        .map_err(|e| format!("cli status: {e}"))?;
+    let cli_val: Value = serde_json::from_slice(&cli_out.stdout).unwrap_or(json!({}));
+    let cli_ok = cli_out.status.success() && status_reports_ready(&cli_val, media_file_id);
 
-    Ok((cli_ok, http_ok, mcp_ok, capnp_ok))
+    Ok((cli_ok, http_ok, mcp_ok, capnp_ok, health_ok))
 }
 
 async fn verify_import_subtitles_and_surfaces(
@@ -1067,8 +1103,6 @@ async fn verify_import_subtitles_and_surfaces(
     let base_url = tokio::time::timeout(Duration::from_secs(10), ctx.wait_serving_url())
         .await
         .map_err(|_| "daemon did not bind in time".to_owned())?;
-    let (cli_ok, http_ok, mcp_ok, capnp_ok) =
-        verify_daemon_surfaces(app, &ctx, &base_url, token).await?;
 
     ctx.profile_set(ProfileSetInput {
         profile_id: "e2e-bilingual".to_owned(),
@@ -1095,6 +1129,13 @@ async fn verify_import_subtitles_and_surfaces(
     .map_err(|e| format!("library_add: {e:?}"))?;
 
     let session = Session::open(app, TARGET_API, Arc::clone(&ctx));
+    let mut imported_sub = session
+        .subscribe(
+            "library.imported",
+            json!({ "titleId": "e2e:movie:1" }),
+            SubscribeOptions::default(),
+        )
+        .map_err(|e| format!("subscribe library.imported: {e:?}"))?;
     let mut ready_sub = session
         .subscribe(
             "library.ready",
@@ -1102,7 +1143,7 @@ async fn verify_import_subtitles_and_surfaces(
             SubscribeOptions::default(),
         )
         .map_err(|e| format!("subscribe library.ready: {e:?}"))?;
-    ctx.store_bus().wait_for_subscribers(1).await;
+    ctx.store_bus().wait_for_subscribers(2).await;
 
     let imp = ctx
         .library_import(LibraryImportInput {
@@ -1114,6 +1155,15 @@ async fn verify_import_subtitles_and_surfaces(
         })
         .await
         .map_err(|e| format!("library_import: {e:?}"))?;
+
+    let imported_evt = tokio::time::timeout(Duration::from_secs(10), imported_sub.next())
+        .await
+        .map_err(|_| "timed out waiting for LIVE SELECT library.imported".to_owned())?;
+    let cursor_before_ready = match imported_evt {
+        Some(Ok(emitted)) => emitted.cursor.clone().unwrap_or_default(),
+        other => return Err(format!("unexpected imported event: {other:?}")),
+    };
+    drop(imported_sub);
 
     let en_got = ctx
         .subtitle_get(SubtitleGetInput {
@@ -1139,15 +1189,24 @@ async fn verify_import_subtitles_and_surfaces(
     let ready_evt = tokio::time::timeout(Duration::from_secs(10), ready_sub.next())
         .await
         .map_err(|_| "timed out waiting for LIVE SELECT library.ready".to_owned())?;
-    let (watch_ready_ok, cursor_before_restart) = match ready_evt {
+    let watch_ready_ok = match ready_evt {
         Some(Ok(emitted)) => {
-            let matches_file = emitted.data.get("mediaFileId").and_then(Value::as_str)
-                == Some(imp.media_file_id.as_str());
-            (matches_file, emitted.cursor.clone().unwrap_or_default())
+            emitted.data.get("mediaFileId").and_then(Value::as_str)
+                == Some(imp.media_file_id.as_str())
         }
         other => return Err(format!("unexpected ready event: {other:?}")),
     };
     drop(ready_sub);
+
+    let (cli_ok, http_ok, mcp_ok, capnp_ok, health_ok) = verify_daemon_surfaces_ready(
+        app,
+        &ctx,
+        &base_url,
+        token,
+        "e2e:movie:1",
+        &imp.media_file_id,
+    )
+    .await?;
 
     let th_chk = ctx
         .subtitle_check(SubtitleCheckInput {
@@ -1200,8 +1259,10 @@ async fn verify_import_subtitles_and_surfaces(
         })
         .await
         .map_err(|e| format!("subtitle_sync cue: {e:?}"))?;
-    let cue_sync_ok = cue_sync.synced && cue_sync.offset_ms.abs() >= 1000;
+    let cue_sync_ok = cue_sync.synced && (-2_500..=-1_000).contains(&cue_sync.offset_ms);
 
+    let shifted_en = "1\n00:00:02,500 --> 00:00:04,500\nHello world, this is the first dialogue line.\n\n2\n00:00:06,500 --> 00:00:08,500\nWelcome to the second full dialogue line.\n\n3\n00:00:10,500 --> 00:00:12,500\nTesting real container extraction and sync.\n";
+    std::fs::write(&en_got.subtitle.path, shifted_en).map_err(|e| e.to_string())?;
     let audio_sync = ctx
         .subtitle_sync(SubtitleSyncInput {
             subtitle_id: en_got.subtitle.subtitle_id.clone(),
@@ -1209,7 +1270,9 @@ async fn verify_import_subtitles_and_surfaces(
         })
         .await
         .map_err(|e| format!("subtitle_sync audio: {e:?}"))?;
-    let audio_sync_ok = audio_sync.synced && audio_sync.mode_used == SubtitleSyncMode::Audio;
+    let audio_sync_ok = audio_sync.synced
+        && audio_sync.mode_used == SubtitleSyncMode::Audio
+        && (-2_500..=-1_000).contains(&audio_sync.offset_ms);
 
     session.close();
     daemon_cancel.cancel();
@@ -1223,21 +1286,23 @@ async fn verify_import_subtitles_and_surfaces(
         media_file_id: imp.media_file_id,
         dest_path: imp.destination_path,
         crc32: imp.crc32,
-        cursor_before_restart,
+        cursor_before_ready,
         surfaces: json!({
             "cli": cli_ok,
             "http": http_ok,
             "mcp": mcp_ok,
             "capnp": capnp_ok,
             "watchLibraryReady": watch_ready_ok,
-            "healthGet": http_ok,
+            "healthGet": health_ok,
         }),
         subtitles: json!({
             "thaiScriptCheckPassed": th_check_ok,
             "windows874Repaired": win874_repaired_ok,
             "englishDisguisedAsThaiRejected": fake_th_rejected_ok,
             "cueSyncApplied": cue_sync_ok,
+            "cueSyncOffsetMs": cue_sync.offset_ms,
             "audioFftSyncApplied": audio_sync_ok,
+            "audioSyncOffsetMs": audio_sync.offset_ms,
         }),
     })
 }
@@ -1247,7 +1312,7 @@ async fn verify_restart_and_four_place_delete(
     paths: &SandboxPaths,
     jf_mock: &MockJellyfinHandle,
     first: &PipelineFirstRunResult,
-) -> Result<(bool, bool, bool), String> {
+) -> Result<(bool, bool, bool, u32), String> {
     let store = Arc::new(
         Store::connect_surrealkv(&paths.db_path)
             .await
@@ -1260,6 +1325,29 @@ async fn verify_restart_and_four_place_delete(
         ))
         .map_err(|e| e.to_string())?,
     );
+
+    let offline_bt_dir = paths.dl_root.join("active-dl-bt");
+    std::fs::create_dir_all(&offline_bt_dir).map_err(|e| e.to_string())?;
+    let offline_bt = Arc::new(
+        BitTorrentClient::new(
+            BitTorrentConfig::new(&offline_bt_dir)
+                .with_disable_dht(true)
+                .with_disable_trackers(true)
+                .with_disable_lsd(true),
+        )
+        .await
+        .map_err(|e| format!("init restart offline bt: {e}"))?,
+    );
+    let orch = Arc::new(
+        DownloadOrchestrator::new((*store).clone(), &paths.dl_root)
+            .with_bittorrent(Arc::clone(&offline_bt)),
+    );
+    let mut dl_clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
+    dl_clients.insert(
+        DomainProtocol::BitTorrent,
+        Arc::clone(&offline_bt) as Arc<dyn DownloadClient>,
+    );
+
     let ctx = Arc::new(
         AppContext::from_store(Arc::clone(&store), true)
             .await
@@ -1269,8 +1357,72 @@ async fn verify_restart_and_four_place_delete(
                 vec![paths.dl_root.clone()],
             ))
             .with_media_server(jf)
+            .with_download_backend(Arc::clone(&orch), dl_clients)
             .with_subtitle_cache_dir(paths.sub_cache.clone()),
     );
+
+    let session = Session::open(app, TARGET_API, Arc::clone(&ctx));
+    let mut replay_sub = session
+        .subscribe(
+            "library.ready",
+            json!({ "titleId": "e2e:movie:1" }),
+            SubscribeOptions {
+                cursor: Some(first.cursor_before_ready.clone()),
+                ..SubscribeOptions::default()
+            },
+        )
+        .map_err(|e| format!("subscribe restart cursor: {e:?}"))?;
+    let replayed = tokio::time::timeout(Duration::from_secs(10), replay_sub.next())
+        .await
+        .map_err(|_| "timed out waiting for post-restart library.ready cursor replay".to_owned())?;
+    let restart_cursor_recovery_ok = matches!(
+        replayed,
+        Some(Ok(emitted)) if emitted.data.get("mediaFileId").and_then(Value::as_str) == Some(first.media_file_id.as_str())
+    );
+    drop(replay_sub);
+
+    let torrent_payload = Arc::new(synthetic_single_file_torrent_bytes());
+    let torrent_srv = Router::new().route(
+        "/active.torrent",
+        get(move || {
+            let data = Arc::clone(&torrent_payload);
+            async move { (StatusCode::OK, (*data).clone()) }
+        }),
+    );
+    let torrent_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| e.to_string())?;
+    let torrent_addr = torrent_listener.local_addr().map_err(|e| e.to_string())?;
+    let torrent_task = tokio::spawn(async move {
+        let _ = axum::serve(torrent_listener, torrent_srv).await;
+    });
+
+    let active_snap = orch
+        .start_download(StartDownloadSpec::new(
+            "e2e-active-dl-1",
+            DomainProtocol::BitTorrent,
+            DownloadRequest {
+                release_guid: "e2e-active-guid".to_owned(),
+                title: "Open.Movie.Sandbox.2026.2160p".to_owned(),
+                magnet_uri: None,
+                torrent_url: Some(format!("http://{torrent_addr}/active.torrent")),
+                info_hash: None,
+                save_dir: Some(offline_bt_dir.to_string_lossy().into_owned()),
+                sequential: false,
+            },
+        ))
+        .await
+        .map_err(|e| format!("start active download for 4-place delete: {e}"))?;
+    store
+        .link_download_target(
+            &active_snap.download_id,
+            &MediaTarget::Title {
+                id: "e2e:movie:1".to_owned(),
+            },
+        )
+        .await
+        .map_err(|e| format!("link active download: {e}"))?;
+    torrent_task.abort();
 
     let mut mf = store
         .get_media_file_record(&first.media_file_id)
@@ -1280,7 +1432,7 @@ async fn verify_restart_and_four_place_delete(
     mf.file.jellyfin_item_id = Some("jf-e2e-item-1".to_owned());
     store
         .upsert_media_file(
-            &rustarrr_store::MediaTarget::Title {
+            &MediaTarget::Title {
                 id: "e2e:movie:1".to_owned(),
             },
             &mf.file,
@@ -1289,41 +1441,6 @@ async fn verify_restart_and_four_place_delete(
         )
         .await
         .map_err(|e| format!("step6 upsert_media_file: {e}"))?;
-
-    let _ = ctx
-        .publish_event(DomainEvent::HealthChanged(
-            rustarrr_app::schema::HealthChangedPayload {
-                healthy: true,
-                issue: rustarrr_app::schema::HealthIssue {
-                    component: "e2e:restart".to_owned(),
-                    severity: rustarrr_app::schema::HealthSeverity::Ok,
-                    cause: "post-restart verification event".to_owned(),
-                    retry_after: None,
-                },
-            },
-        ))
-        .await
-        .map_err(|e| format!("step6 publish_event: {e}"))?;
-
-    let session = Session::open(app, TARGET_API, Arc::clone(&ctx));
-    let mut replay_sub = session
-        .subscribe(
-            "health.changed",
-            json!({ "component": "e2e:restart" }),
-            SubscribeOptions {
-                cursor: Some(first.cursor_before_restart.clone()),
-                ..SubscribeOptions::default()
-            },
-        )
-        .map_err(|e| format!("subscribe restart cursor: {e:?}"))?;
-    let replayed = tokio::time::timeout(Duration::from_secs(10), replay_sub.next())
-        .await
-        .map_err(|_| "timed out waiting for post-restart cursor replay".to_owned())?;
-    let restart_cursor_recovery_ok = matches!(
-        replayed,
-        Some(Ok(emitted)) if emitted.data.get("issue").and_then(|i| i.get("component")).and_then(Value::as_str) == Some("e2e:restart")
-    );
-    drop(replay_sub);
 
     let rm = ctx
         .library_remove(LibraryRemoveInput {
@@ -1341,8 +1458,12 @@ async fn verify_restart_and_four_place_delete(
     let file_gone = !Path::new(&first.dest_path).exists();
     let jf_del_ids = jf_mock.deleted.lock().await.clone();
     let jf_delete_called = jf_del_ids.iter().any(|id| id == "jf-e2e-item-1");
-    let four_place_delete_ok =
-        rm.removed_from_db && rm.deleted_files >= 1 && db_gone && file_gone && jf_delete_called;
+    let four_place_delete_ok = rm.removed_from_db
+        && rm.deleted_files >= 1
+        && rm.cancelled_downloads >= 1
+        && db_gone
+        && file_gone
+        && jf_delete_called;
 
     session.close();
     ctx.shutdown().await;
@@ -1353,6 +1474,7 @@ async fn verify_restart_and_four_place_delete(
         restart_cursor_recovery_ok,
         four_place_delete_ok,
         jf_delete_called,
+        rm.cancelled_downloads,
     ))
 }
 
@@ -1385,8 +1507,7 @@ async fn cmd_e2e_sandbox(
         .map_err(|e| format!("init librqbit: {e}"))?,
     );
     let live_bt_result = check_live_bittorrent(&bt_client, &bt_dir, torrent_source).await;
-    let dmca_fell_back =
-        check_dmca_fallback_to_offline_bittorrent(sandbox_dir, &dl_root, torrent_source).await?;
+    let dmca_fell_back = check_dmca_fallback_to_offline_bittorrent(sandbox_dir, &dl_root).await?;
     let plays_eviction_ok = check_plays_cache_eviction(&plays_dir, Arc::clone(&bt_client)).await?;
 
     let staged_src_mkv = dl_root.join("Open.Movie.Sandbox.2026.1080p.WEB-DL.mkv");
@@ -1404,7 +1525,7 @@ async fn cmd_e2e_sandbox(
     };
     let first =
         verify_import_subtitles_and_surfaces(&app, &paths, &staged_src_mkv, jf_mock.addr).await?;
-    let (restart_cursor_recovery_ok, four_place_delete_ok, jf_delete_called) =
+    let (restart_cursor_recovery_ok, four_place_delete_ok, jf_delete_called, cancelled_downloads) =
         verify_restart_and_four_place_delete(&app, &paths, &jf_mock, &first).await?;
 
     jf_mock.task.abort();
@@ -1437,6 +1558,7 @@ async fn cmd_e2e_sandbox(
         "fourPlaceDelete": {
             "passed": four_place_delete_ok,
             "jellyfinDeleteCalled": jf_delete_called,
+            "cancelledDownloads": cancelled_downloads,
         },
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -1463,18 +1585,18 @@ async fn main() {
         }
         Some("e2e-sandbox") => {
             if args.len() < 4 {
-                Err("usage: live_verify e2e-sandbox <sandbox-dir> <mkv-path> [mp4-path] [magnet-uri]".to_owned())
+                Err("usage: live_verify e2e-sandbox <sandbox-dir> <mkv-path> [mp4-path] [torrent-source]".to_owned())
             } else {
                 let mp4 = args
                     .get(4)
                     .map(String::as_str)
                     .filter(|s| !s.is_empty() && *s != "-")
                     .map(Path::new);
-                let magnet = args
+                let torrent = args
                     .get(5)
                     .map(String::as_str)
                     .filter(|s| !s.is_empty() && *s != "-");
-                cmd_e2e_sandbox(Path::new(&args[2]), Path::new(&args[3]), mp4, magnet).await
+                cmd_e2e_sandbox(Path::new(&args[2]), Path::new(&args[3]), mp4, torrent).await
             }
         }
         _ => Err("usage: live_verify <release-parity|shadow-live|e2e-sandbox> ...".to_owned()),

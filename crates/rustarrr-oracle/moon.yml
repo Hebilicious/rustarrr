@@ -7,6 +7,13 @@ fileGroups:
     - "fixtures/*.json"
 
 tasks:
+  build:
+    command: "cargo build -p rustarrr-oracle --bin rustarrr-oracle"
+    inputs:
+      - "@globs(sources)"
+      - "/Cargo.toml"
+    options:
+      cache: false
   test:
     inputs:
       - "@globs(fixtures)"

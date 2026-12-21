@@ -5,30 +5,30 @@ description: Run end-to-end live verification of rustarrr against running *arr a
 
 # Live verification
 
-Verify `rustarrr` end-to-end with zero mutations to any running `*arr` app, Real-Debrid library, Jellyfin server, or media root. Every write, download, media import, subtitle extraction, and delete stays inside an isolated `.tmp/verify-live-*` directory that is removed automatically on completion.
+Verify `rustarrr` end-to-end without mutating any running `*arr` app, Real-Debrid library, Jellyfin server, or host media root. Every write, download, media import, subtitle extraction, and delete runs inside a unique `mktemp` directory under `.tmp/verify-live-*` with external `RUSTARRR_DB_URL`/`RUSTARRR_URL` overrides cleared, and the sandbox is removed on exit unless `--keep-sandbox` is passed.
 
 ## Safety invariants
 
-- Keep live Radarr, Sonarr, Prowlarr, Bazarr, Jellyfin, qBittorrent, Real-Debrid, and host media libraries strictly read-only.
+- Query live Radarr, Sonarr, Prowlarr, Bazarr, and Real-Debrid strictly read-only.
 - Inject credentials via `varlock run --path <secrets-dir> -- ...` or caller-provided environment variables; never echo, log, or commit endpoint URLs, secrets, or personal library titles.
-- Run with `--live-torrent` using public-domain / Creative Commons `.torrent` files (bounded timeout in `BitTorrentClient` and the runner so dead peers never hang).
+- Pass `--live-torrent` (or `--torrent-path`) to run the bounded public-domain `librqbit` transfer alongside the isolated sandbox pipeline; dead peers fail fast via `BitTorrentConfig::magnet_resolve_timeout` and runner timeouts.
 
 ## Steps
 
-1. **Choose phases and environment.** Provide read-only `*arr` variables when running `import`, `parity`, or `shadow` (`RADARR_URL`, `RADARR_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`, `PROWLARR_URL`, `PROWLARR_API_KEY`, and optionally `BAZARR_URL`, `BAZARR_API_KEY`, `REAL_DEBRID_API_TOKEN`). Phases `indexers`, `meta`, and `sandbox` require no `*arr` credentials.
+1. **Set credentials for `*arr` phases.** Phases `import`, `parity`, and `shadow` require `RADARR_URL`, `RADARR_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`, `PROWLARR_URL`, and `PROWLARR_API_KEY` (plus optional `BAZARR_URL`, `BAZARR_API_KEY`, `REAL_DEBRID_API_TOKEN`) and fail loudly if missing. Phases `indexers`, `meta`, and `sandbox` require no `*arr` credentials.
 2. **Run the verification matrix:**
    ```sh
    nu scripts/verify-live.nu --phases all --live-torrent
    ```
-   Pass `--phases sandbox` for a fast isolated real-content check, or `--keep-sandbox` when diagnosing a failure (delete `.tmp/verify-live-*` by name once done).
-3. **Inspect the JSON report.** Confirm `allPassed: true` and review every phase's metrics:
-   - `import`: `dryRunZeroLoss: true`, `durableZeroLoss: true`, `postImportHealthy: true`, `importedProfileCutoffsPreserved: true`, `shadowMutationGuardBlocked: true`.
-   - `parity`: `oracleExactMatchPct`, `radarrCfPct >= 95`, `sonarrCfPct >= 90`, `airedGuard.unairedRejected: true`, `airedGuard.airedAllowed: true`.
-   - `shadow`: `grabsIssued: 0`, `feedIndexersFailed: 0`, `shadowDiffPersistedRuns: 1`.
-   - `indexers`: every built-in (`knaben`, `subsplease`) and Cardigann v12 YAML (`yts`, `nyaasi`, `thepiratebay`, `limetorrents`) indexer reports `reachable: true`.
+   Pass `--phases sandbox --live-torrent` for the isolated real-content check alone, or `--keep-sandbox` when diagnosing a failure (delete the `.tmp/verify-live-*` directory by name once done).
+3. **Inspect the JSON report.** Confirm `allPassed: true` and verify every phase's checks:
+   - `import`: `dryRunZeroLoss: true`, `durableZeroLoss: true`, `postImportHealthy: true`, `importedProfileCutoffsPreserved: true`, and `shadowMutationGuardBlocked: true` (verifying the `RUSTARRR_SHADOW_MODE=true` error).
+   - `parity`: `oracleExactMatchPct`, sampled live Radarr (`radarrCfPct >= 95`) and Sonarr (`sonarrCfPct >= 90`) `/api/v3/release` decision parity using `rustarrr_app::engines` with `total > 0`, plus `syntheticAiredGuard` (`unairedRejected: true`, `airedAllowed: true`).
+   - `shadow`: `grabsIssued: 0`, `feedIndexersOk > 0`, `feedIndexersFailed: 0`, and `shadowDiffPersistedRuns: 1`.
+   - `indexers`: every built-in (`knaben`, `subsplease`) and Cardigann v12 YAML (`yts`, `nyaasi`, `thepiratebay`, `limetorrents`) indexer reports `reachable: true`, `searchOk: true`, and `hits > 0`.
    - `meta`: movies resolve to `tmdb:*`, series and anime resolve to `tvdb:*`, and `library.add` + `title.get` populate episodes and `airedEpisodeCount`.
-   - `sandbox`: `librqbit` real byte transfer, DMCA->BT fallback, plays-cache Rego eviction, `mediaprobe` + `crc-turbo` import, MKV + MP4 embedded full-dialogue extraction skipping forced/commentary/signs tracks, Thai script + Windows-874 guard, `cue` + `audio` FFT sync, `DEFINE EVENT subtitle_readiness` -> `LIVE SELECT` `library.ready`, all 5 AcidCat surfaces (CLI, HTTP, MCP, Cap'n Proto, watch + restart cursor recovery on `surrealkv://`), `health.get`, and 4-place `library.remove --deleteFiles`.
-4. **Fix any real failure before proceeding.** Root-cause every failing check, add an anonymized deterministic regression test in the owning crate, and re-run `nu scripts/verify-live.nu` until `allPassed: true`.
+   - `sandbox`: optional read-only Real-Debrid account check (`httpStatus: 200`, `mutationsSent: 0`), optional bounded `librqbit` real byte transfer (`--live-torrent` / `--torrent-path`), offline DMCA->BT fallback, plays-cache Rego eviction, `ffmpeg`-muxed multi-track MKV + MP4 `mediaprobe` & `crc-turbo` import, embedded full-dialogue EN+TH extraction skipping forced/commentary/signs tracks and rejecting bitmap subtitle codecs (`S_HDMV/PGS`, `S_VOBSUB`), Thai script + Windows-874 guard + fake-Thai rejection, directional cue + audio FFT sync (`-2500..-1000ms` correction on `+1500ms` shift), `DEFINE EVENT subtitle_readiness` -> `LIVE SELECT` `library.ready`, `library.status` readiness across CLI/HTTP/MCP/Cap'n Proto, pre-restart `library.ready` cursor recovery across a real `surrealkv://` daemon restart, `health.get`, and 4-place `library.remove --deleteFiles` (DB, file, active download cancellation, and mock Jellyfin delete).
+4. **Fix any real failure before proceeding.** Root-cause every failing check, add an anonymized deterministic regression test in the owning crate, and re-run `nu scripts/verify-live.nu --phases all --live-torrent` until `allPassed: true`.
 5. **Confirm a clean worktree.** Verify no `.tmp/verify-live-*` directory, private hostname, secret, or personal library title remains in the repository or command output.
 
 ## Runner options

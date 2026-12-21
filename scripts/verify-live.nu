@@ -14,14 +14,20 @@ def main [
         $phases | split row "," | each {|p| $p | str trim } | where {|p| $p != "" }
     }
 
-    let ts = (date now | format date "%Y%m%d-%H%M%S")
-    let sandbox = $".tmp/verify-live-($ts)"
-    mkdir $sandbox
+    if ($selected | length) == 0 {
+        error make { msg: "no phases selected" }
+    }
+    let unknown = ($selected | where {|p| not ($p in $all_phases) })
+    if ($unknown | length) > 0 {
+        error make { msg: $"unknown verification phase\(s\): ($unknown | str join ', ')" }
+    }
+
+    mkdir .tmp
+    let sandbox = (^mktemp -d -p .tmp verify-live-XXXXXX | str trim)
 
     if not $skip_build {
         with-env { CARGO_BUILD_JOBS: "2" } {
-            ^cargo build --bin rustarrr --bin rustarrr-oracle
-            ^cargo build --package rustarrr-app --example live_verify
+            ^moon run --concurrency 1 rustarrr-oracle:build rustarrr-app:build-verify
         }
     }
 
@@ -41,53 +47,53 @@ def main [
 
     if "import" in $selected {
         let res = if not $has_arr {
-            { phase: "import", status: "skipped", detail: "set RADARR_*/SONARR_*/PROWLARR_* env vars to enable" }
+            { phase: "import", status: "fail", detail: "missing RADARR_*/SONARR_*/PROWLARR_* env vars" }
         } else {
-            try { run-import-phase $rustarrr_bin $import_db $has_bazarr } catch {|err| { phase: "import", status: "fail", detail: $err.msg } }
+            try { run-import-phase $rustarrr_bin $import_db $has_bazarr } catch {|err| { phase: "import", status: "fail", detail: (sanitize-error $err.msg) } }
         }
         $results = ($results | append $res)
     }
 
     if "parity" in $selected {
         let res = if not $has_arr {
-            { phase: "parity", status: "skipped", detail: "set RADARR_*/SONARR_*/PROWLARR_* env vars to enable" }
+            { phase: "parity", status: "fail", detail: "missing RADARR_*/SONARR_*/PROWLARR_* env vars" }
         } else {
             try {
                 if not ($import_db | path exists) {
                     let _ = (run-import-phase $rustarrr_bin $import_db $has_bazarr)
                 }
                 run-parity-phase $oracle_bin $helper_bin $sandbox $import_db
-            } catch {|err| { phase: "parity", status: "fail", detail: $err.msg } }
+            } catch {|err| { phase: "parity", status: "fail", detail: (sanitize-error $err.msg) } }
         }
         $results = ($results | append $res)
     }
 
     if "shadow" in $selected {
         let res = if not $has_arr {
-            { phase: "shadow", status: "skipped", detail: "set RADARR_*/SONARR_*/PROWLARR_* env vars to enable" }
+            { phase: "shadow", status: "fail", detail: "missing RADARR_*/SONARR_*/PROWLARR_* env vars" }
         } else {
             try {
                 if not ($import_db | path exists) {
                     let _ = (run-import-phase $rustarrr_bin $import_db $has_bazarr)
                 }
                 run-shadow-phase $rustarrr_bin $helper_bin $import_db
-            } catch {|err| { phase: "shadow", status: "fail", detail: $err.msg } }
+            } catch {|err| { phase: "shadow", status: "fail", detail: (sanitize-error $err.msg) } }
         }
         $results = ($results | append $res)
     }
 
     if "indexers" in $selected {
-        let res = try { run-indexers-phase $rustarrr_bin $sandbox } catch {|err| { phase: "indexers", status: "fail", detail: $err.msg } }
+        let res = try { run-indexers-phase $rustarrr_bin $sandbox } catch {|err| { phase: "indexers", status: "fail", detail: (sanitize-error $err.msg) } }
         $results = ($results | append $res)
     }
 
     if "meta" in $selected {
-        let res = try { run-meta-phase $rustarrr_bin $sandbox } catch {|err| { phase: "meta", status: "fail", detail: $err.msg } }
+        let res = try { run-meta-phase $rustarrr_bin $sandbox } catch {|err| { phase: "meta", status: "fail", detail: (sanitize-error $err.msg) } }
         $results = ($results | append $res)
     }
 
     if "sandbox" in $selected {
-        let res = try { run-sandbox-phase $helper_bin $sandbox $live_torrent $torrent_path } catch {|err| { phase: "sandbox", status: "fail", detail: $err.msg } }
+        let res = try { run-sandbox-phase $helper_bin $sandbox $live_torrent $torrent_path } catch {|err| { phase: "sandbox", status: "fail", detail: (sanitize-error $err.msg) } }
         $results = ($results | append $res)
     }
 
@@ -97,39 +103,78 @@ def main [
 
     let failed = ($results | where status == "fail" | length)
     let passed = ($results | where status == "pass" | length)
-    let skipped = ($results | where status == "skipped" | length)
 
     let summary = {
         passed: $passed,
         failed: $failed,
-        skipped: $skipped,
-        allPassed: ($failed == 0),
+        allPassed: ($failed == 0 and $passed == ($selected | length)),
         phases: $results,
     }
     print ($summary | to json -i 2)
 
-    if $failed > 0 {
+    if $failed > 0 or $passed != ($selected | length) {
         exit 1
     }
 }
 
+def isolated-env [db_path: string, extra: record = {}] {
+    {
+        RUSTARRR_DB_PATH: $db_path,
+        RUSTARRR_DB_URL: "",
+        RUSTARRR_URL: "",
+        RUSTARRR_TOKEN: "",
+        RUSTARRR_API_TOKEN: "",
+        RUSTARRR_LIBRARY_ROOT: "",
+        RUSTARRR_DOWNLOAD_ROOT: "",
+        RUSTARRR_JELLYFIN_URL: "",
+        RUSTARRR_JELLYFIN_API_KEY: "",
+        RUSTARRR_QBIT_URL: "",
+        RUSTARRR_REAL_DEBRID_TOKEN: "",
+        RUSTARRR_BITTORRENT_ENABLED: "",
+    } | merge $extra
+}
+
+def sanitize-error [raw: string] {
+    mut text = $raw
+    for key in [
+        "RADARR_URL", "RADARR_API_KEY",
+        "SONARR_URL", "SONARR_API_KEY",
+        "PROWLARR_URL", "PROWLARR_API_KEY",
+        "BAZARR_URL", "BAZARR_API_KEY",
+        "REAL_DEBRID_API_TOKEN", "RUSTARRR_TOKEN", "RUSTARRR_API_TOKEN",
+    ] {
+        if $key in $env {
+            let val = ($env | get $key | into string | str trim)
+            if ($val | str length) > 0 {
+                $text = ($text | str replace -a $val "[REDACTED]")
+                let host = (try { $val | url parse | get host? | default "" } catch { "" })
+                if ($host | str length) > 0 {
+                    $text = ($text | str replace -a $host "[REDACTED_HOST]")
+                }
+            }
+        }
+    }
+    $text
+}
+
 def run-import-phase [rustarrr_bin: string, import_db: string, has_bazarr: bool] {
     rm -rf $import_db
-    with-env { RUSTARRR_DB_PATH: $import_db, RUSTARRR_SHADOW_MODE: "true" } {
+    with-env (isolated-env $import_db { RUSTARRR_SHADOW_MODE: "true" }) {
         let dry = (^$rustarrr_bin call migrate.import '{"dryRun":true}' | from json)
         let durable = (^$rustarrr_bin call migrate.import '{"dryRun":false}' | from json)
         let health = (^$rustarrr_bin health | from json)
         let profiles = (^$rustarrr_bin profile list | from json | get items)
         let guard = (^$rustarrr_bin call library.remove '{"titleId":"nonexistent"}' | complete)
 
-        let cutoffs_ok = ($profiles | any {|p| $p.cutoff != "web_dl_1080p" }) or (($profiles | length) == 0)
+        let cutoffs_ok = (($profiles | length) > 0) and ($profiles | any {|p| $p.cutoff != "web_dl_1080p" })
+        let shadow_blocked = ($guard.exit_code != 0) and ($guard.stderr | str contains "RUSTARRR_SHADOW_MODE=true")
         let ok = (
             $dry.zeroLoss
             and $durable.zeroLoss
             and (($durable.discrepancies | length) == 0)
             and $health.healthy
             and $cutoffs_ok
-            and ($guard.exit_code != 0)
+            and $shadow_blocked
         )
         {
             phase: "import",
@@ -152,7 +197,7 @@ def run-import-phase [rustarrr_bin: string, import_db: string, has_bazarr: bool]
                 blocklistEntries: $durable.blocklistEntries.persisted,
                 postImportHealthy: $health.healthy,
                 importedProfileCutoffsPreserved: $cutoffs_ok,
-                shadowMutationGuardBlocked: ($guard.exit_code != 0),
+                shadowMutationGuardBlocked: $shadow_blocked,
             }
         }
     }
@@ -168,50 +213,42 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
     let r_base = ($env.RADARR_URL | str trim --right --char '/')
     let s_base = ($env.SONARR_URL | str trim --right --char '/')
 
-    let movies = (http get -H $r_hdr $"($r_base)/api/v3/movie" | first 2)
+    let movies = (http get -H $r_hdr $"($r_base)/api/v3/movie" | shuffle | first 2)
     mut radarr_batches = []
     for m in $movies {
         let rels = (http get -H $r_hdr $"($r_base)/api/v3/release?movieId=($m.id)")
         $radarr_batches = ($radarr_batches | append {
-            movieId: $m.id,
             qualityProfileId: $m.qualityProfileId,
             originalLanguage: ($m.originalLanguage.name? | default "English"),
             releases: ($rels | each {|r| {
                 title: $r.title,
                 size: ($r.size? | default 0),
                 quality: ($r.quality.quality.name? | default "Unknown"),
-                languages: ($r.languages? | default [] | each {|l| $l.name? | default "" }),
                 customFormats: ($r.customFormats? | default [] | each {|c| $c.name? | default "" }),
                 customFormatScore: ($r.customFormatScore? | default 0),
-                approved: ($r.approved? | default false),
                 rejections: ($r.rejections? | default []),
             }})
         })
     }
 
-    let series = (http get -H $s_hdr $"($s_base)/api/v3/series" | first 2)
+    let series = (http get -H $s_hdr $"($s_base)/api/v3/series" | shuffle | first 2)
     mut sonarr_batches = []
     for s in $series {
         let eps = (http get -H $s_hdr $"($s_base)/api/v3/episode?seriesId=($s.id)" | where seasonNumber > 0)
         if ($eps | length) == 0 { continue }
         let target_eps = ($eps | where hasFile == true)
-        let ep = if ($target_eps | length) > 0 { $target_eps | last } else { $eps | first }
+        let ep = if ($target_eps | length) > 0 { $target_eps | shuffle | first } else { $eps | first }
         let rels = (http get -H $s_hdr $"($s_base)/api/v3/release?episodeId=($ep.id)")
         $sonarr_batches = ($sonarr_batches | append {
-            seriesId: $s.id,
             seriesType: ($s.seriesType? | default "standard"),
             qualityProfileId: $s.qualityProfileId,
             originalLanguage: ($s.originalLanguage.name? | default "Japanese"),
-            seasonNumber: $ep.seasonNumber,
-            episodeNumber: $ep.episodeNumber,
             releases: ($rels | each {|r| {
                 title: $r.title,
                 size: ($r.size? | default 0),
                 quality: ($r.quality.quality.name? | default "Unknown"),
-                languages: ($r.languages? | default [] | each {|l| $l.name? | default "" }),
                 customFormats: ($r.customFormats? | default [] | each {|c| $c.name? | default "" }),
                 customFormatScore: ($r.customFormatScore? | default 0),
-                approved: ($r.approved? | default false),
                 rejections: ($r.rejections? | default []),
             }})
         })
@@ -222,8 +259,10 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
     let parity = (^$helper_bin release-parity $rel_file $import_db | from json)
 
     let ok = (
-        $parity.airedGuard.unairedRejected
-        and $parity.airedGuard.airedAllowed
+        $parity.syntheticAiredGuard.unairedRejected
+        and $parity.syntheticAiredGuard.airedAllowed
+        and ($parity.radarr.total > 0)
+        and ($parity.sonarr.total > 0)
         and ($parity.radarr.cfPct >= 95.0)
         and ($parity.sonarr.cfPct >= 90.0)
     )
@@ -236,17 +275,19 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
             radarrReleases: $parity.radarr.total,
             radarrCfPct: $parity.radarr.cfPct,
             radarrScorePct: $parity.radarr.scorePct,
+            radarrPolicyRejectionPct: $parity.radarr.policyRejectionPct,
             sonarrReleases: $parity.sonarr.total,
             sonarrCfPct: $parity.sonarr.cfPct,
             sonarrScorePct: $parity.sonarr.scorePct,
-            airedGuard: $parity.airedGuard,
+            sonarrPolicyRejectionPct: $parity.sonarr.policyRejectionPct,
+            syntheticAiredGuard: $parity.syntheticAiredGuard,
         }
     }
 }
 
 def run-shadow-phase [rustarrr_bin: string, helper_bin: string, import_db: string] {
     let live = (^$helper_bin shadow-live $import_db | from json)
-    let diff = (with-env { RUSTARRR_DB_PATH: $import_db, RUSTARRR_SHADOW_MODE: "true" } {
+    let diff = (with-env (isolated-env $import_db { RUSTARRR_SHADOW_MODE: "true" }) {
         ^$rustarrr_bin call shadow.diff ({ runId: $live.runId } | to json -r) | from json
     })
     let ok = (
@@ -284,22 +325,23 @@ def run-indexers-phase [rustarrr_bin: string, sandbox: string] {
         { name: "verify-tpb", def: "thepiratebay", query: "Big Buck Bunny" },
         { name: "verify-limetorrents", def: "limetorrents", query: "Big Buck Bunny" },
     ]
-    let checks = (with-env { RUSTARRR_DB_PATH: $db, RUSTARRR_CARDIGANN_CACHE_DIR: $cache } {
+    let checks = (with-env (isolated-env $db { RUSTARRR_CARDIGANN_CACHE_DIR: $cache }) {
         $specs | each {|spec|
             let added = (^$rustarrr_bin call indexer.add ({ name: $spec.name, definition: $spec.def } | to json -r) | complete)
             if $added.exit_code != 0 {
-                { definition: $spec.def, reachable: false, hits: 0 }
+                { definition: $spec.def, reachable: false, searchOk: false, hits: 0 }
             } else {
                 let idx_id = ($added.stdout | from json | get indexer.indexerId)
                 let tested = (^$rustarrr_bin call indexer.test ({ indexerId: $idx_id } | to json -r) | complete)
                 let reachable = if $tested.exit_code == 0 { ($tested.stdout | from json | get reachable) } else { false }
                 let searched = (^$rustarrr_bin call indexer.search ({ query: $spec.query, indexerIds: [$idx_id], limit: 5 } | to json -r) | complete)
-                let hits = if $searched.exit_code == 0 { ($searched.stdout | from json | get items | length) } else { 0 }
-                { definition: $spec.def, reachable: $reachable, hits: $hits }
+                let search_ok = ($searched.exit_code == 0)
+                let hits = if $search_ok { ($searched.stdout | from json | get items | length) } else { 0 }
+                { definition: $spec.def, reachable: $reachable, searchOk: $search_ok, hits: $hits }
             }
         }
     })
-    let ok = ($checks | all {|c| $c.reachable })
+    let ok = ($checks | all {|c| $c.reachable and $c.searchOk and ($c.hits > 0) })
     {
         phase: "indexers",
         status: (if $ok { "pass" } else { "fail" }),
@@ -309,7 +351,7 @@ def run-indexers-phase [rustarrr_bin: string, sandbox: string] {
 
 def run-meta-phase [rustarrr_bin: string, sandbox: string] {
     let db = $"($sandbox)/meta-db"
-    with-env { RUSTARRR_DB_PATH: $db, RUSTARRR_META_PROXY: "true" } {
+    with-env (isolated-env $db { RUSTARRR_META_PROXY: "true" }) {
         let movie = (^$rustarrr_bin call title.find '{"query":"The Matrix","kind":"movie","limit":5}' | from json | get items.0)
         let series = (^$rustarrr_bin call title.find '{"query":"Severance","kind":"series","limit":5}' | from json | get items.0)
         let anime = (^$rustarrr_bin call title.find '{"query":"Black Clover","kind":"anime","limit":5}' | from json | get items.0)
@@ -378,19 +420,28 @@ def run-sandbox-phase [helper_bin: string, sandbox: string, live_torrent: bool, 
 
     let report = (^$helper_bin e2e-sandbox $e2e_dir $mkv $mp4 $torrent_arg | from json)
     let bt_ok = if $torrent_arg != "-" {
-        $report.liveBitTorrent.transferredRealBytes and $report.dmcaFallbackToBitTorrent
+        $report.liveBitTorrent.transferredRealBytes
+    } else {
+        true
+    }
+    let rd_ok = if $report.realDebridReadOnly.checked {
+        ($report.realDebridReadOnly.httpStatus == 200)
     } else {
         true
     }
     let ok = (
         $bt_ok
+        and $rd_ok
+        and $report.dmcaFallbackToBitTorrent
         and $report.playsCacheEviction
-        and $report.mp4Probe.forcedOrImageFrSkipped
+        and ($report.mp4Probe.enExtractedCues > 0)
+        and $report.mp4Probe.forcedFrSkipped
         and $report.embeddedTrackRules.enFullDialogueExtracted
         and $report.embeddedTrackRules.thFullDialogueExtracted
         and $report.embeddedTrackRules.forcedTrackSkipped
         and $report.embeddedTrackRules.commentaryTrackSkipped
-        and $report.embeddedTrackRules.imageOrSignsTrackSkipped
+        and $report.embeddedTrackRules.signsTrackSkipped
+        and $report.embeddedTrackRules.imageCodecsRejected
         and $report.import.crc32Present
         and $report.import.jellyfinRefreshed
         and $report.import.jellyfinNaming
@@ -407,6 +458,7 @@ def run-sandbox-phase [helper_bin: string, sandbox: string, live_torrent: bool, 
         and $report.surfaces.restartCursorRecovery
         and $report.surfaces.healthGet
         and $report.fourPlaceDelete.passed
+        and ($report.fourPlaceDelete.cancelledDownloads >= 1)
     )
     {
         phase: "sandbox",
