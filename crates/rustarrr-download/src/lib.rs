@@ -19,7 +19,7 @@ pub use machine::{DownloadMachine, MachineEffect, OrchestratorEvent, Orchestrato
 pub use orchestrator::{DownloadOrchestrator, DownloadSnapshot, StartDownloadSpec};
 pub use payload::{
     DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, PayloadRejection, TorrentFileEntry,
-    VerifiedPayload, inspect_torrent_bytes, inspect_torrent_files,
+    inspect_torrent_bytes, inspect_torrent_files,
 };
 pub use plays_cache::{
     ActivePlayGuard, EvictionOutcome, PlayEntryRecord, PlayStreamSession, PlaysCacheManager,

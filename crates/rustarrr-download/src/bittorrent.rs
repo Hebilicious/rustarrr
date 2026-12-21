@@ -91,7 +91,6 @@ pub struct BitTorrentConfig {
     pub fastresume: bool,
     pub initial_peers: Vec<SocketAddr>,
     pub magnet_resolve_timeout: Duration,
-    pub min_video_bytes_for_large_pack: u64,
 }
 
 impl BitTorrentConfig {
@@ -110,13 +109,7 @@ impl BitTorrentConfig {
             fastresume: false,
             initial_peers: Vec::new(),
             magnet_resolve_timeout: Duration::from_secs(60),
-            min_video_bytes_for_large_pack: DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
         }
-    }
-
-    pub fn with_min_video_bytes_for_large_pack(mut self, bytes: u64) -> Self {
-        self.min_video_bytes_for_large_pack = bytes;
-        self
     }
 
     pub fn with_magnet_resolve_timeout(mut self, timeout: Duration) -> Self {
@@ -344,19 +337,10 @@ impl BitTorrentClient {
         extra_peers: Option<Vec<SocketAddr>>,
         expectation: PayloadExpectation,
     ) -> DownloadResult<DownloadItem> {
-        let verified = inspect_torrent_bytes(
-            &bytes,
-            expectation,
-            self.config.min_video_bytes_for_large_pack,
-        )?;
+        let selected_ids =
+            inspect_torrent_bytes(&bytes, expectation, DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES)?;
         let mut opts = self.build_add_options(save_dir, extra_peers);
-        opts.only_files = Some(
-            verified
-                .selected_file_ids
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-        );
+        opts.only_files = Some(selected_ids.into_iter().map(|id| id as usize).collect());
         let resp = self
             .session
             .add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
@@ -428,10 +412,10 @@ impl BitTorrentClient {
             }
         };
 
-        let verified = inspect_validated_torrent_info(
+        let selected_ids = inspect_validated_torrent_info(
             &listed.info,
             expectation,
-            self.config.min_video_bytes_for_large_pack,
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
         )?;
 
         let mut merged_peers = extra_peers.unwrap_or_default();
@@ -441,13 +425,7 @@ impl BitTorrentClient {
             }
         }
         let mut add_opts = self.build_add_options(save_dir, Some(merged_peers));
-        add_opts.only_files = Some(
-            verified
-                .selected_file_ids
-                .into_iter()
-                .map(|id| id as usize)
-                .collect(),
-        );
+        add_opts.only_files = Some(selected_ids.into_iter().map(|id| id as usize).collect());
         let added = self
             .session
             .add_torrent(AddTorrent::from_bytes(listed.torrent_bytes), Some(add_opts))

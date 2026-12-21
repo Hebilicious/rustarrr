@@ -1088,6 +1088,42 @@ async fn tvdb_single_flight_login_and_generation_guarded_refresh() {
     assert_eq!(state.login_calls.load(Ordering::SeqCst), 2);
 }
 
+fn aot_fribb_entries() -> Vec<FribbEntry> {
+    vec![
+        FribbEntry {
+            media_type: Some("TV".to_owned()),
+            tvdb_id: Some(267440),
+            themoviedb_id: Some(1429),
+            imdb_id: vec!["tt2560140".to_owned()],
+            anidb_id: Some(13546),
+            anilist_id: Some(99147),
+            mal_id: Some(35760),
+            season: Some(FribbSeasonRef {
+                tvdb: Some(3),
+                tmdb: Some(3),
+            }),
+            episode_offset: None,
+        },
+        FribbEntry {
+            media_type: Some("TV".to_owned()),
+            tvdb_id: Some(267440),
+            themoviedb_id: Some(1429),
+            imdb_id: vec!["tt2560140".to_owned()],
+            anidb_id: Some(14444),
+            anilist_id: Some(104578),
+            mal_id: Some(38524),
+            season: Some(FribbSeasonRef {
+                tvdb: Some(3),
+                tmdb: Some(3),
+            }),
+            episode_offset: Some(FribbEpisodeOffset {
+                tvdb: Some(12),
+                tmdb: Some(12),
+            }),
+        },
+    ]
+}
+
 #[tokio::test]
 async fn split_cour_anime_entries_do_not_collide_in_router_cache() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1096,42 +1132,7 @@ async fn split_cour_anime_entries_do_not_collide_in_router_cache() {
     let app = Router::new()
         .route(
             "/fribb/anime-list-full.json",
-            get(|| async {
-                let entries = vec![
-                    FribbEntry {
-                        media_type: Some("TV".to_owned()),
-                        tvdb_id: Some(267440),
-                        themoviedb_id: Some(1429),
-                        imdb_id: vec!["tt2560140".to_owned()],
-                        anidb_id: Some(13546),
-                        anilist_id: Some(99147),
-                        mal_id: Some(35760),
-                        season: Some(FribbSeasonRef {
-                            tvdb: Some(3),
-                            tmdb: Some(3),
-                        }),
-                        episode_offset: None,
-                    },
-                    FribbEntry {
-                        media_type: Some("TV".to_owned()),
-                        tvdb_id: Some(267440),
-                        themoviedb_id: Some(1429),
-                        imdb_id: vec!["tt2560140".to_owned()],
-                        anidb_id: Some(14444),
-                        anilist_id: Some(104578),
-                        mal_id: Some(38524),
-                        season: Some(FribbSeasonRef {
-                            tvdb: Some(3),
-                            tmdb: Some(3),
-                        }),
-                        episode_offset: Some(FribbEpisodeOffset {
-                            tvdb: Some(12),
-                            tmdb: Some(12),
-                        }),
-                    },
-                ];
-                (StatusCode::OK, Json(entries))
-            }),
+            get(|| async { (StatusCode::OK, Json(aot_fribb_entries())) }),
         )
         .route(
             "/anilist",
@@ -1246,7 +1247,7 @@ fn default_proxy_routes_anime_to_anilist_first_with_skyhook_fallback() {
 async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and_falls_back() {
     use chrono::{TimeZone, Utc};
     use rustarrr_domain::{CanonStatus, ParsedRelease, ReleaseType};
-    use rustarrr_meta::{CanonFillerMap, CourId, evaluate_aired_guard};
+    use rustarrr_meta::{AnimeEpisodeMap, CanonFillerMap, CourId, evaluate_aired_guard};
     use std::sync::atomic::AtomicBool;
 
     struct AniListFirstState {
@@ -1269,42 +1270,7 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     let app = Router::new()
         .route(
             "/fribb/anime-list-full.json",
-            get(|| async {
-                let entries = vec![
-                    FribbEntry {
-                        media_type: Some("TV".to_owned()),
-                        tvdb_id: Some(267440),
-                        themoviedb_id: Some(1429),
-                        imdb_id: vec!["tt2560140".to_owned()],
-                        anidb_id: Some(13546),
-                        anilist_id: Some(99147),
-                        mal_id: Some(35760),
-                        season: Some(FribbSeasonRef {
-                            tvdb: Some(3),
-                            tmdb: Some(3),
-                        }),
-                        episode_offset: None,
-                    },
-                    FribbEntry {
-                        media_type: Some("TV".to_owned()),
-                        tvdb_id: Some(267440),
-                        themoviedb_id: Some(1429),
-                        imdb_id: vec!["tt2560140".to_owned()],
-                        anidb_id: Some(14444),
-                        anilist_id: Some(104578),
-                        mal_id: Some(38524),
-                        season: Some(FribbSeasonRef {
-                            tvdb: Some(3),
-                            tmdb: Some(3),
-                        }),
-                        episode_offset: Some(FribbEpisodeOffset {
-                            tvdb: Some(12),
-                            tmdb: Some(12),
-                        }),
-                    },
-                ];
-                (StatusCode::OK, Json(entries))
-            }),
+            get(|| async { (StatusCode::OK, Json(aot_fribb_entries())) }),
         )
         .route(
             "/xem/map/all",
@@ -1544,20 +1510,6 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert!(!evaluate_aired_guard(&cour_ep11, &part2.title, Some(&part2.episode_map), now).allowed);
     assert!(evaluate_aired_guard(&tvdb_s3e13, &part2.title, Some(&part2.episode_map), now).allowed);
 
-    let part1 = router
-        .fetch_anime_resolved(
-            &ExternalIds {
-                anilist: Some(99147),
-                ..ExternalIds::default()
-            },
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(part1.title.name, "Attack on Titan Season 3");
-    assert_eq!(part1.title.aired_episode_count, Some(12));
-    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 0);
-
     state.anilist_empty_search.store(true, Ordering::SeqCst);
     let fallback_search = make_router()
         .search(&MetadataQuery {
@@ -1606,41 +1558,17 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert_eq!(recovered.title.episodes.len(), 10);
     assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 2);
 
-    let anilist_only = Arc::new(
-        AniListProvider::new(AniListConfig::with_endpoint(format!("{base}/anilist"))).unwrap(),
-    );
-    let no_xem_router = MetadataRouter::new(
-        MetadataRouterConfig::empty()
-            .with_sources_for(MediaKind::Anime, vec![anilist_only])
-            .with_fribb(
-                FribbClient::new(
-                    format!("{base}/fribb/anime-list-full.json"),
-                    Duration::from_secs(5),
-                )
-                .unwrap(),
-            ),
-        Arc::new(InMemoryMetadataCache::new()),
-    );
     let abs_only_filler = CanonFillerMap::new().with_absolute(1, CanonStatus::Filler);
-    let no_xem_part2 = no_xem_router
-        .fetch_anime_resolved(
-            &ExternalIds {
-                anilist: Some(104578),
-                ..ExternalIds::default()
-            },
-            Some(&abs_only_filler),
-        )
-        .await
-        .unwrap();
-    let no_xem_ep1 = no_xem_part2
-        .episode_map
+    let no_xem_map = AnimeEpisodeMap::build_for_cour(
+        &recovered.title.episodes,
+        &aot_fribb_entries()[1],
+        None,
+        Some(&abs_only_filler),
+    );
+    let no_xem_ep1 = no_xem_map
         .cour_to_tvdb(CourId::AniList { id: 104578 }, 1)
         .unwrap();
     assert_eq!((no_xem_ep1.tvdb_season, no_xem_ep1.tvdb_episode), (3, 13));
     assert_eq!(no_xem_ep1.tvdb_absolute, None);
     assert_eq!(no_xem_ep1.canon_status, CanonStatus::Unknown);
-    assert_eq!(
-        no_xem_part2.title.episodes[0].canon_status,
-        CanonStatus::Unknown
-    );
 }

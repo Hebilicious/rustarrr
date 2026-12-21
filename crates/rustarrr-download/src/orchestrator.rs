@@ -721,7 +721,15 @@ impl DownloadOrchestrator {
         if job.machine.protocol() != DownloadProtocol::BitTorrent
             && let Some(bytes) = job.torrent_bytes.as_deref()
         {
-            let min_bytes = self.min_large_pack_video_bytes(job.machine.protocol());
+            let min_bytes = match job.machine.protocol() {
+                DownloadProtocol::RealDebrid => self
+                    .real_debrid
+                    .as_ref()
+                    .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
+                        rd.config().min_video_bytes_for_large_pack
+                    }),
+                _ => DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+            };
             if let Err(rej) = inspect_torrent_bytes(bytes, job.payload_expectation, min_bytes) {
                 return self
                     .record_client_failure(
@@ -872,11 +880,6 @@ impl DownloadOrchestrator {
                     }
                     Err(err) => {
                         let cause = match &err {
-                            DownloadError::InvalidPayload(rej) => {
-                                DownloadFailureCause::InvalidPayload {
-                                    reason: rej.to_string(),
-                                }
-                            }
                             DownloadError::Extension(ext) => {
                                 DownloadFailureCause::from_extension_error(ext)
                             }
@@ -888,24 +891,6 @@ impl DownloadOrchestrator {
                     }
                 }
             }
-        }
-    }
-
-    fn min_large_pack_video_bytes(&self, protocol: DownloadProtocol) -> u64 {
-        match protocol {
-            DownloadProtocol::RealDebrid => self
-                .real_debrid
-                .as_ref()
-                .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
-                    rd.config().min_video_bytes_for_large_pack
-                }),
-            DownloadProtocol::BitTorrent => self
-                .bittorrent
-                .as_ref()
-                .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |bt| {
-                    bt.config().min_video_bytes_for_large_pack
-                }),
-            DownloadProtocol::QBittorrent => DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
         }
     }
 
@@ -1092,12 +1077,12 @@ impl DownloadOrchestrator {
                 }
             }
             RdTorrentPhase::WaitingFilesSelection => {
-                let verified = match inspect_rd_files(
+                let selected_ids = match inspect_rd_files(
                     &info.files,
                     job.payload_expectation,
                     rd.config().min_video_bytes_for_large_pack,
                 ) {
-                    Ok(v) => v,
+                    Ok(ids) => ids,
                     Err(rej) => {
                         self.handle_client_failure(
                             job,
@@ -1109,7 +1094,7 @@ impl DownloadOrchestrator {
                         return Ok(());
                     }
                 };
-                if let Err(cause) = rd.select_files(&ext_id, &verified.selected_file_ids).await {
+                if let Err(cause) = rd.select_files(&ext_id, &selected_ids).await {
                     self.handle_client_failure(job, cause).await?;
                     return Ok(());
                 }

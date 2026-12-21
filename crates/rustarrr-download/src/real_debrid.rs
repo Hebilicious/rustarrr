@@ -19,7 +19,7 @@ use crate::http::{
 };
 use crate::payload::{
     DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, PayloadRejection, TorrentFileEntry,
-    VerifiedPayload, inspect_torrent_bytes, inspect_torrent_files,
+    inspect_torrent_bytes, inspect_torrent_files,
 };
 
 pub const DEFAULT_REAL_DEBRID_BASE_URL: &str = "https://api.real-debrid.com/rest/1.0";
@@ -264,7 +264,7 @@ pub fn inspect_rd_files(
     files: &[RdTorrentFile],
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
-) -> Result<VerifiedPayload, PayloadRejection> {
+) -> Result<Vec<u64>, PayloadRejection> {
     let entries: Vec<TorrentFileEntry> = files
         .iter()
         .map(|f| TorrentFileEntry {
@@ -282,7 +282,6 @@ pub fn select_video_file_ids(files: &[RdTorrentFile], min_large_pack_video_bytes
         PayloadExpectation::AnyVideo,
         min_large_pack_video_bytes,
     )
-    .map(|verified| verified.selected_file_ids)
     .unwrap_or_default()
 }
 
@@ -720,12 +719,12 @@ impl DownloadClient for RealDebridClient {
         match classify_rd_info(&info) {
             RdTorrentPhase::Failed(cause) => Err(cause.into_extension_error()),
             RdTorrentPhase::WaitingFilesSelection => {
-                let verified = match inspect_rd_files(
+                let selected_ids = match inspect_rd_files(
                     &info.files,
                     PayloadExpectation::AnyVideo,
                     self.config.min_video_bytes_for_large_pack,
                 ) {
-                    Ok(v) => v,
+                    Ok(ids) => ids,
                     Err(rej) => {
                         let _ = self.delete_torrent(&added.id).await;
                         return Err(DownloadFailureCause::InvalidPayload {
@@ -734,7 +733,7 @@ impl DownloadClient for RealDebridClient {
                         .into_extension_error());
                     }
                 };
-                self.select_files(&added.id, &verified.selected_file_ids)
+                self.select_files(&added.id, &selected_ids)
                     .await
                     .map_err(DownloadFailureCause::into_extension_error)?;
                 let refreshed = self

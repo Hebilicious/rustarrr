@@ -123,18 +123,11 @@ impl fmt::Display for PayloadRejection {
 
 impl std::error::Error for PayloadRejection {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedPayload {
-    pub selected_file_ids: Vec<u64>,
-    pub playable_video_count: usize,
-    pub skipped_sample_count: usize,
-}
-
 pub fn inspect_torrent_files(
     files: &[TorrentFileEntry],
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
-) -> Result<VerifiedPayload, PayloadRejection> {
+) -> Result<Vec<u64>, PayloadRejection> {
     if files.is_empty() {
         return Err(PayloadRejection::EmptyTorrent);
     }
@@ -223,18 +216,14 @@ pub fn inspect_torrent_files(
         }
     }
 
-    Ok(VerifiedPayload {
-        selected_file_ids: selected.into_iter().map(|f| f.id).collect(),
-        playable_video_count,
-        skipped_sample_count: sample_count,
-    })
+    Ok(selected.into_iter().map(|f| f.id).collect())
 }
 
 pub fn inspect_torrent_bytes(
     bytes: &[u8],
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
-) -> Result<VerifiedPayload, PayloadRejection> {
+) -> Result<Vec<u64>, PayloadRejection> {
     let parsed =
         librqbit::torrent_from_bytes(bytes).map_err(|err| PayloadRejection::MalformedTorrent {
             detail: err.to_string(),
@@ -254,7 +243,7 @@ pub(crate) fn inspect_validated_torrent_info<BufType: AsRef<[u8]>>(
     info: &ValidatedTorrentMetaV1Info<BufType>,
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
-) -> Result<VerifiedPayload, PayloadRejection> {
+) -> Result<Vec<u64>, PayloadRejection> {
     let files: Vec<TorrentFileEntry> = info
         .iter_file_details()
         .enumerate()
