@@ -189,4 +189,38 @@ fn mp4_tx3g_extraction_reads_full_dialogue_cues() {
         oversized_err,
         SubtitleError::EmbeddedExtraction(_)
     ));
+
+    let udta_forced_path = dir.path().join("movie_udta_forced.mp4");
+    let udta_forced = support::build_synthetic_tx3g_mp4_with_udta(
+        b"fra",
+        0,
+        &[(2_000, "SIGN ONLY")],
+        None,
+        Some("French Forced"),
+        Some("forced-subtitle"),
+    );
+    std::fs::write(&udta_forced_path, &udta_forced).expect("write udta forced mp4");
+    assert!(
+        extract_embedded_subtitle(&udta_forced_path, "fr")
+            .expect("probe udta forced mp4")
+            .is_none(),
+        "MP4 track marked forced via udta/kind or udta/name must be excluded"
+    );
+
+    let udta_commentary_path = dir.path().join("movie_udta_commentary.mp4");
+    let udta_commentary = support::build_synthetic_tx3g_mp4_with_udta(
+        b"deu",
+        0,
+        &[(2_000, "Director talks about lens choice.")],
+        None,
+        Some("Track 4"),
+        Some("commentary"),
+    );
+    std::fs::write(&udta_commentary_path, &udta_commentary).expect("write udta commentary mp4");
+    assert!(
+        extract_embedded_subtitle(&udta_commentary_path, "de")
+            .expect("probe udta commentary mp4")
+            .is_none(),
+        "MP4 track marked commentary via udta/kind must be excluded"
+    );
 }

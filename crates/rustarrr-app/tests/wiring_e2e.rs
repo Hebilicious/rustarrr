@@ -1227,3 +1227,298 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
     rd_handle.abort();
     qb_handle.abort();
 }
+
+#[tokio::test]
+async fn imported_profile_original_language_dialect_isolation_and_redacted_indexer_health() {
+    let store = Arc::new(Store::connect_memory().await.expect("mem store"));
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx"),
+    );
+
+    let uhd_profile = rustarrr_policy::QualityProfile {
+        name: "Ultra-HD".to_owned(),
+        upgrade_allowed: false,
+        cutoff_name: Some("Bluray-2160p".to_owned()),
+        min_format_score: 0,
+        cutoff_format_score: 0,
+        min_upgrade_format_score: 1,
+        items: vec![
+            rustarrr_policy::QualityProfileItem::leaf("WEBDL-1080p", false),
+            rustarrr_policy::QualityProfileItem::leaf("WEBDL-2160p", true),
+            rustarrr_policy::QualityProfileItem::leaf("Bluray-2160p", true),
+        ],
+        format_scores: [("Not the original language".to_owned(), -10_000)]
+            .into_iter()
+            .collect(),
+    };
+    store
+        .upsert_profile(&rustarrr_store::ProfileRecord {
+            id: "radarr:profile:5".to_owned(),
+            name: "Ultra-HD".to_owned(),
+            kind: DomainMediaKind::Movie,
+            cutoff_score: 0,
+            upgrade_allowed: false,
+            required_subtitle_languages: Vec::new(),
+            config: json!({
+                "source_app": "radarr",
+                "source_id": 5,
+                "policy_profile": uhd_profile,
+            }),
+        })
+        .await
+        .expect("upsert imported profile");
+
+    let radarr_cf_pack = rustarrr_policy::compile_rule_pack(&rustarrr_policy::RulePackSpec {
+        id: "imported_radarr_cfs".to_owned(),
+        name: "Imported radarr Custom Formats".to_owned(),
+        version: "imported-1".to_owned(),
+        dialect: rustarrr_policy::AppDialect::Radarr,
+        custom_formats: vec![rustarrr_policy::CustomFormatSpec {
+            app: rustarrr_policy::AppDialect::Radarr,
+            name: "Not the original language".to_owned(),
+            specifications: vec![rustarrr_policy::CfSpecification {
+                name: "Not Original".to_owned(),
+                implementation: "LanguageSpecification".to_owned(),
+                negate: true,
+                required: false,
+                fields: [("value".to_owned(), json!(-2))].into_iter().collect(),
+            }],
+        }],
+        default_scores: Default::default(),
+    })
+    .expect("compile radarr cf");
+    let sonarr_cf_pack = rustarrr_policy::compile_rule_pack(&rustarrr_policy::RulePackSpec {
+        id: "imported_sonarr_cfs".to_owned(),
+        name: "Imported sonarr Custom Formats".to_owned(),
+        version: "imported-1".to_owned(),
+        dialect: rustarrr_policy::AppDialect::Sonarr,
+        custom_formats: vec![rustarrr_policy::CustomFormatSpec {
+            app: rustarrr_policy::AppDialect::Sonarr,
+            name: "Not the original language".to_owned(),
+            specifications: vec![rustarrr_policy::CfSpecification {
+                name: "Always Match In Sonarr Only".to_owned(),
+                implementation: "ReleaseTitleSpecification".to_owned(),
+                negate: false,
+                required: true,
+                fields: [("value".to_owned(), json!("WEB-DL"))]
+                    .into_iter()
+                    .collect(),
+            }],
+        }],
+        default_scores: Default::default(),
+    })
+    .expect("compile sonarr cf");
+    for pack in [radarr_cf_pack, sonarr_cf_pack] {
+        store
+            .upsert_rule_pack(&rustarrr_store::RulePackRecord {
+                id: pack.id,
+                name: pack.name,
+                version: pack.version,
+                enabled: true,
+                rego_source: pack.rego_source,
+                updated_at: Utc::now(),
+            })
+            .await
+            .expect("upsert rule pack");
+    }
+
+    store
+        .upsert_indexer(&IndexerRecord {
+            id: "radarr:indexer:1".to_owned(),
+            name: "Legacy Proxy Indexer".to_owned(),
+            definition: "Torznab".to_owned(),
+            enabled: true,
+            priority: 25,
+            settings: json!({
+                "source_app": "radarr",
+                "fields": { "apiKey": "[REDACTED]" }
+            }),
+            backoff_until: None,
+            last_error: None,
+        })
+        .await
+        .expect("upsert redacted legacy indexer");
+    ctx.sync_indexers_from_store().await;
+
+    let health = ctx.health_get().await.expect("health.get");
+    assert!(
+        health.healthy,
+        "redacted legacy imported Torznab indexers must not break health.get: {:?}",
+        health.issues
+    );
+
+    let profiles = ctx.profile_list().await.expect("profile.list");
+    let uhd = profiles
+        .items
+        .iter()
+        .find(|p| p.profile_id == "radarr:profile:5")
+        .expect("imported Ultra-HD profile");
+    assert_eq!(uhd.cutoff, "Bluray-2160p");
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "radarr:movie:42".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Orbital Horizon".to_owned(),
+        year: Some(2026),
+        profile_id: Some("radarr:profile:5".to_owned()),
+        seasons: None,
+        monitored: Some(true),
+        search_now: Some(false),
+    })
+    .await
+    .expect("add movie");
+    store
+        .upsert_title_original_language("radarr:movie:42", "English")
+        .await
+        .expect("set original language");
+
+    ctx.register_indexer(Arc::new(MockIndexer {
+        id: "mock-live".to_owned(),
+        fail: Arc::new(AtomicBool::new(false)),
+        releases: vec![
+            IndexerRelease {
+                guid: "rel-4k-orig".to_owned(),
+                indexer_id: "mock-live".to_owned(),
+                title: "Orbital.Horizon.2026.2160p.WEB-DL.DDP5.1.H265-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(20_000_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![2000],
+            },
+            IndexerRelease {
+                guid: "rel-4k-french-only".to_owned(),
+                indexer_id: "mock-live".to_owned(),
+                title: "Orbital.Horizon.2026.FRENCH.2160p.WEB-DL.H265-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(20_000_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![2000],
+            },
+            IndexerRelease {
+                guid: "rel-1080p-disallowed".to_owned(),
+                indexer_id: "mock-live".to_owned(),
+                title: "Orbital.Horizon.2026.1080p.WEB-DL.H264-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: None,
+                info_hash: None,
+                size_bytes: Some(4_000_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![2000],
+            },
+        ],
+    }))
+    .await;
+
+    let res = ctx
+        .download_releases(DownloadReleasesInput {
+            title_id: "radarr:movie:42".to_owned(),
+            season: None,
+            episode: None,
+            include_rejected: Some(true),
+        })
+        .await
+        .expect("download.releases");
+    let find_rel = |guid: &str| {
+        res.releases
+            .iter()
+            .find(|r| r.release_guid == guid)
+            .expect(guid)
+    };
+    assert!(
+        find_rel("rel-4k-orig").decision.accepted,
+        "4K original-language release must be accepted (and not tainted by Sonarr CF pack): {:?}",
+        find_rel("rel-4k-orig").decision
+    );
+    assert_eq!(find_rel("rel-4k-french-only").decision.total_score, -10_000);
+    assert!(!find_rel("rel-4k-french-only").decision.accepted);
+    assert!(
+        find_rel("rel-1080p-disallowed")
+            .decision
+            .rejections
+            .iter()
+            .any(|r| r == "quality_not_allowed"),
+        "imported Ultra-HD profile must reject disallowed 1080p quality"
+    );
+
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn title_find_prefers_tvdb_for_series_and_anime() {
+    let store = Arc::new(Store::connect_memory().await.expect("mem store"));
+    let meta_source = Arc::new(MockMetadataSource {
+        matches: vec![
+            MetadataMatch {
+                kind: DomainMediaKind::Series,
+                name: "Starlight Protocol".to_owned(),
+                year: Some(2025),
+                overview: None,
+                external_ids: ExternalIds {
+                    tmdb: Some(11111),
+                    tvdb: Some(22222),
+                    ..ExternalIds::default()
+                },
+            },
+            MetadataMatch {
+                kind: DomainMediaKind::Movie,
+                name: "Starlight Protocol Film".to_owned(),
+                year: Some(2025),
+                overview: None,
+                external_ids: ExternalIds {
+                    tmdb: Some(33333),
+                    tvdb: Some(44444),
+                    ..ExternalIds::default()
+                },
+            },
+        ],
+    });
+    let cache = Arc::new(SurrealMetadataCache::new((*store).clone()));
+    let router = MetadataRouter::new(
+        MetadataRouterConfig::empty()
+            .with_sources_for(DomainMediaKind::Series, vec![meta_source.clone()])
+            .with_sources_for(DomainMediaKind::Movie, vec![meta_source]),
+        cache,
+    );
+    let ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&store), false)
+            .await
+            .expect("ctx")
+            .with_metadata_router(Arc::new(router)),
+    );
+
+    let series_hits = ctx
+        .title_find(TitleFindInput {
+            query: "Starlight".to_owned(),
+            kind: Some(MediaKind::Series),
+            year: None,
+            limit: Some(5),
+        })
+        .await
+        .expect("series title.find");
+    assert_eq!(series_hits.items[0].title_id, "tvdb:22222");
+
+    let movie_hits = ctx
+        .title_find(TitleFindInput {
+            query: "Starlight".to_owned(),
+            kind: Some(MediaKind::Movie),
+            year: None,
+            limit: Some(5),
+        })
+        .await
+        .expect("movie title.find");
+    assert_eq!(movie_hits.items[0].title_id, "tmdb:33333");
+
+    ctx.shutdown().await;
+}

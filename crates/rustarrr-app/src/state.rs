@@ -561,7 +561,7 @@ impl AppContext {
         };
         let mut rt = self.indexers.write().await;
         for record in records {
-            if !record.enabled {
+            if !record.enabled || is_redacted_legacy_indexer(&record) {
                 continue;
             }
             let component = format!("indexer:{}", record.id);
@@ -717,7 +717,8 @@ impl AppContext {
                         if already_in_lib {
                             continue;
                         }
-                        let ext_id = external_match_title_id(&m.name, m.year, &m.external_ids);
+                        let ext_id =
+                            external_match_title_id(m.kind, &m.name, m.year, &m.external_ids);
                         let streamable = !self.cached_streams_for(&ext_id).await.is_empty();
                         items.push(TitleMatch {
                             title_id: ext_id,
@@ -1572,15 +1573,20 @@ impl AppContext {
         (
             rustarrr_policy::ScoringEngine,
             rustarrr_policy::QualityProfile,
+            Option<String>,
         ),
         String,
     > {
+        let dialect = match title.kind {
+            DomainMediaKind::Movie => rustarrr_policy::AppDialect::Radarr,
+            DomainMediaKind::Series | DomainMediaKind::Anime => rustarrr_policy::AppDialect::Sonarr,
+        };
         let packs = self
             .store
             .list_rule_packs()
             .await
             .map_err(|err| err.to_string())?;
-        let engine = build_scoring_engine(&packs)?;
+        let engine = build_scoring_engine(dialect, &packs)?;
         let profile_record = match title.profile_id.as_deref() {
             Some(pid) => self
                 .store
@@ -1591,7 +1597,13 @@ impl AppContext {
             None => default_profile_record(),
         };
         let profile = profile_record_to_policy_profile(&profile_record, title.kind);
-        Ok((engine, profile))
+        let original_language = self
+            .store
+            .get_title_original_language(&title.id)
+            .await
+            .ok()
+            .flatten();
+        Ok((engine, profile, original_language))
     }
 
     async fn sync_indexer_backoff_to_store(&self, indexer_ids: &[String]) {
@@ -1682,11 +1694,12 @@ impl AppContext {
             .list_episodes_for_title(&title.id)
             .await
             .unwrap_or_default();
-        let (engine, policy_profile) = self.load_policy_context(&title).await.map_err(|msg| {
-            DownloadReleasesFailure::IndexerUnavailable {
+        let (engine, policy_profile, original_language) = self
+            .load_policy_context(&title)
+            .await
+            .map_err(|msg| DownloadReleasesFailure::IndexerUnavailable {
                 message: format!("policy engine compile failed: {msg}"),
-            }
-        })?;
+            })?;
 
         let mut evaluated_by_guid: BTreeMap<String, EvaluatedRelease> = BTreeMap::new();
 
@@ -1720,6 +1733,7 @@ impl AppContext {
                     &episodes,
                     &rel.title,
                     rel.size_bytes,
+                    original_language.as_deref(),
                 ) else {
                     continue;
                 };
@@ -1812,11 +1826,12 @@ impl AppContext {
             .list_episodes_for_title(&title.id)
             .await
             .unwrap_or_default();
-        let (engine, policy_profile) = self.load_policy_context(&title).await.map_err(|msg| {
-            DownloadGrabFailure::ClientUnavailable {
+        let (engine, policy_profile, original_language) = self
+            .load_policy_context(&title)
+            .await
+            .map_err(|msg| DownloadGrabFailure::ClientUnavailable {
                 message: format!("policy engine compile failed: {msg}"),
-            }
-        })?;
+            })?;
 
         let mut selected: Option<(String, IndexerRelease, rustarrr_domain::PolicyDecision)> = None;
         for cand in all_candidates {
@@ -1827,6 +1842,7 @@ impl AppContext {
                 &episodes,
                 &cand.release.title,
                 cand.release.size_bytes,
+                original_language.as_deref(),
             )
             .map_err(|msg| DownloadGrabFailure::ClientUnavailable {
                 message: format!("policy evaluation failed: {msg}"),
@@ -3111,6 +3127,20 @@ impl AppContext {
                 .collect(),
         })
     }
+}
+
+fn is_redacted_legacy_indexer(record: &IndexerRecord) -> bool {
+    let source_app = record
+        .settings
+        .get("source_app")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_base_url = record
+        .settings
+        .get("base_url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    matches!(source_app, "radarr" | "sonarr") && !has_base_url
 }
 
 fn release_record_id(indexer_id: &str, guid: &str) -> String {

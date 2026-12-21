@@ -771,3 +771,40 @@ async fn librqbit_loopback_stream_priority_raii_drop_ratio_zero_and_plays_cache_
     bt.shutdown_now();
     seeder.cancellation_token().cancel();
 }
+
+#[tokio::test]
+async fn submit_magnet_respects_magnet_resolve_timeout() {
+    let dir = TempDir::new().unwrap();
+    let stalled_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = stalled_listener.local_addr().unwrap();
+    let stalled_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = stalled_listener.accept().await {
+            held.push(stream);
+        }
+    });
+
+    let bt = BitTorrentClient::new(
+        BitTorrentConfig::new(dir.path())
+            .with_disable_dht(true)
+            .with_disable_trackers(true)
+            .with_disable_lsd(true)
+            .with_initial_peers(vec![stalled_addr])
+            .with_magnet_resolve_timeout(Duration::from_millis(200)),
+    )
+    .await
+    .unwrap();
+
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=TimeoutCheck";
+    let err = tokio::time::timeout(Duration::from_secs(5), bt.submit_magnet(magnet, None, None))
+        .await
+        .expect("submit_magnet must bound metadata wait instead of hanging")
+        .expect_err("stalled peer must time out cleanly");
+    assert!(
+        err.to_string().contains("timed out"),
+        "expected timeout error, got: {err}"
+    );
+
+    stalled_task.abort();
+    bt.shutdown_now();
+}

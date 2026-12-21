@@ -2405,6 +2405,17 @@ impl Store {
         Ok(())
     }
 
+    pub async fn get_title_original_language(&self, title_id: &str) -> StoreResult<Option<String>> {
+        let mut response = self
+            .db
+            .query("SELECT VALUE language FROM ONLY type::record('title_original_language', $title_id)")
+            .bind(("title_id", title_id.to_owned()))
+            .await?
+            .check()?;
+        let lang: Option<String> = response.take(0)?;
+        Ok(lang)
+    }
+
     pub async fn list_title_original_languages(
         &self,
     ) -> StoreResult<std::collections::BTreeMap<String, String>> {

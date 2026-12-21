@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -85,6 +85,7 @@ pub struct BitTorrentConfig {
     pub persistence_dir: Option<PathBuf>,
     pub fastresume: bool,
     pub initial_peers: Vec<SocketAddr>,
+    pub magnet_resolve_timeout: Duration,
 }
 
 impl BitTorrentConfig {
@@ -102,7 +103,13 @@ impl BitTorrentConfig {
             persistence_dir: None,
             fastresume: false,
             initial_peers: Vec::new(),
+            magnet_resolve_timeout: Duration::from_secs(60),
         }
+    }
+
+    pub fn with_magnet_resolve_timeout(mut self, timeout: Duration) -> Self {
+        self.magnet_resolve_timeout = timeout.max(Duration::from_millis(50));
+        self
     }
 
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -345,13 +352,22 @@ impl BitTorrentClient {
         extra_peers: Option<Vec<SocketAddr>>,
     ) -> Result<DownloadItem, ExtensionError> {
         let opts = self.build_add_options(save_dir, extra_peers);
-        let resp = self
-            .session
-            .add_torrent(AddTorrent::from_url(magnet), Some(opts))
-            .await
-            .map_err(|e| ExtensionError::Unavailable {
-                message: format!("failed adding magnet to librqbit: {e:#}"),
-            })?;
+        let timeout = self.config.magnet_resolve_timeout;
+        let resp = tokio::time::timeout(
+            timeout,
+            self.session
+                .add_torrent(AddTorrent::from_url(magnet), Some(opts)),
+        )
+        .await
+        .map_err(|_| ExtensionError::Unavailable {
+            message: format!(
+                "magnet metadata resolution timed out after {}ms",
+                timeout.as_millis()
+            ),
+        })?
+        .map_err(|e| ExtensionError::Unavailable {
+            message: format!("failed adding magnet to librqbit: {e:#}"),
+        })?;
         let handle = resp.into_handle().ok_or_else(|| ExtensionError::Internal {
             message: "librqbit returned list-only response unexpectedly".to_owned(),
         })?;

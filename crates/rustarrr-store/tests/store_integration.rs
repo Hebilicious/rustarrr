@@ -1812,3 +1812,62 @@ async fn websocket_endpoint_rejected_without_protocol_ws_feature() {
         "unexpected error: {err:?}"
     );
 }
+
+#[tokio::test]
+async fn create_title_graph_atomic_accepts_none_optional_episode_fields() {
+    let store = Store::connect_memory().await.unwrap();
+    let title = sample_title(
+        "tvdb:90001",
+        MediaKind::Series,
+        "Nullable Episode Show",
+        &[],
+        None,
+    );
+    let seasons = vec![Season {
+        id: "tvdb:90001-s01".to_owned(),
+        title_id: title.id.clone(),
+        season_number: 1,
+        monitored: true,
+    }];
+    let episodes = vec![(
+        "tvdb:90001-s01".to_owned(),
+        Episode {
+            id: "tvdb:90001-s01e01".to_owned(),
+            title_id: title.id.clone(),
+            season_number: 1,
+            episode_number: 1,
+            absolute_number: None,
+            name: None,
+            air_date: None,
+            monitored: true,
+            canon_status: CanonStatus::Unknown,
+        },
+    )];
+
+    let created = store
+        .create_title_graph_atomic(&title, &seasons, &episodes)
+        .await
+        .expect("create_title_graph_atomic must accept None optional episode fields");
+    assert!(created);
+
+    let stored_eps = store.list_episodes_for_title(&title.id).await.unwrap();
+    assert_eq!(stored_eps.len(), 1);
+    assert_eq!(stored_eps[0].absolute_number, None);
+    assert_eq!(stored_eps[0].name, None);
+    assert_eq!(stored_eps[0].air_date, None);
+
+    assert_eq!(
+        store.get_title_original_language(&title.id).await.unwrap(),
+        None
+    );
+    store
+        .upsert_title_original_language(&title.id, "Japanese")
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_title_original_language(&title.id).await.unwrap(),
+        Some("Japanese".to_owned())
+    );
+
+    store.shutdown().await.unwrap();
+}
