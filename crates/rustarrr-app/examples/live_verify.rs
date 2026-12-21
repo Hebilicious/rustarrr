@@ -8,7 +8,7 @@ use acid_cat_core::http::HttpClient;
 use acid_cat_core::{Outcome, Session, SubscribeOptions};
 use axum::extract::Path as AxumPath;
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use chrono::{NaiveDate, Utc};
 use reqwest::Client;
@@ -35,7 +35,7 @@ use rustarrr_import::{ImportRoots, JellyfinClient, JellyfinConfig, probe_file};
 use rustarrr_indexers::{BackoffPolicy, IndexerManager, TorznabConfig, TorznabIndexer};
 use rustarrr_meta::evaluate_aired_guard;
 use rustarrr_parse::parse_release;
-use rustarrr_policy::{AppDialect, ExistingRelease, ReleaseEvaluationInput};
+use rustarrr_policy::{AppDialect, ExistingRelease, ReleaseEvaluationInput, ScoringEngine};
 use rustarrr_store::{MediaTarget, ProfileRecord, Store};
 use rustarrr_subtitles::{
     GuardConfig, decode_and_repair_subtitle, embedded::is_text_subtitle_codec,
@@ -50,8 +50,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LiveReleasesFile {
-    radarr: Vec<RadarrReleaseBatch>,
-    sonarr: Vec<SonarrReleaseBatch>,
+    radarr: Vec<ReleaseBatch>,
+    sonarr: Vec<ReleaseBatch>,
 }
 
 #[derive(Deserialize)]
@@ -70,18 +70,9 @@ struct ExistingFileInfo {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RadarrReleaseBatch {
-    quality_profile_id: i64,
-    original_language: String,
+struct ReleaseBatch {
     #[serde(default)]
-    existing: Option<ExistingFileInfo>,
-    releases: Vec<LiveReleaseItem>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SonarrReleaseBatch {
-    series_type: String,
+    series_type: Option<String>,
     quality_profile_id: i64,
     original_language: String,
     #[serde(default)]
@@ -154,244 +145,20 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
     let radarr_engine = build_scoring_engine(AppDialect::Radarr, &packs)?;
     let sonarr_engine = build_scoring_engine(AppDialect::Sonarr, &packs)?;
 
-    let mut radarr_total = 0u64;
-    let mut radarr_matched_title_total = 0u64;
-    let mut radarr_approval_domain_total = 0u64;
-    let mut radarr_quality_ok = 0u64;
-    let mut radarr_cf_ok = 0u64;
-    let mut radarr_score_ok = 0u64;
-    let mut radarr_policy_rej_ok = 0u64;
-    let mut radarr_approval_ok = 0u64;
-    let mut radarr_mismatch_buckets: BTreeMap<String, u64> = BTreeMap::new();
-
-    for batch in &data.radarr {
-        let pid = format!("radarr:profile:{}", batch.quality_profile_id);
-        let profile_rec = profiles
-            .get(&pid)
-            .ok_or_else(|| format!("missing profile {pid}"))?;
-        let profile = profile_record_to_policy_profile(profile_rec, DomainMediaKind::Movie);
-
-        for rel in &batch.releases {
-            radarr_total += 1;
-            let parsed = parse_release(&rel.title, DomainMediaKind::Movie);
-            let mut input = ReleaseEvaluationInput::new(AppDialect::Radarr, parsed.clone());
-            input.size_bytes = Some(rel.size);
-            input.original_language = Some(batch.original_language.clone());
-            input.assume_original_language_if_unknown = true;
-            input.existing = batch.existing.as_ref().map(|ex| ExistingRelease {
-                quality_name: ex.quality_name.clone(),
-                cf_score: ex.cf_score,
-                proper: ex.proper,
-                repack: ex.repack,
-                real: ex.real,
-            });
-
-            let dec = radarr_engine
-                .evaluate(&profile, &input)
-                .map_err(|e| e.to_string())?;
-
-            let actual_quality = input.effective_quality_name();
-            if actual_quality.eq_ignore_ascii_case(&rel.quality) {
-                radarr_quality_ok += 1;
-            } else {
-                *radarr_mismatch_buckets
-                    .entry(format!(
-                        "radarr:quality:{}->{}",
-                        rel.quality, actual_quality
-                    ))
-                    .or_insert(0) += 1;
-            }
-
-            let expected_cfs: BTreeSet<String> = rel.custom_formats.iter().cloned().collect();
-            let actual_cfs: BTreeSet<String> = dec
-                .matched_rules
-                .iter()
-                .map(|r| r.rule_name.clone())
-                .collect();
-            if expected_cfs == actual_cfs {
-                radarr_cf_ok += 1;
-            } else {
-                *radarr_mismatch_buckets
-                    .entry(format!("radarr:cf:{:?}->{:?}", expected_cfs, actual_cfs))
-                    .or_insert(0) += 1;
-            }
-
-            if dec.total_score == rel.custom_format_score {
-                radarr_score_ok += 1;
-            } else {
-                *radarr_mismatch_buckets
-                    .entry(format!(
-                        "radarr:score:{}->{}",
-                        rel.custom_format_score, dec.total_score
-                    ))
-                    .or_insert(0) += 1;
-            }
-
-            if !rel
-                .rejections
-                .iter()
-                .any(|r| is_unmatched_title_rejection(r))
-            {
-                radarr_matched_title_total += 1;
-                let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
-                let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
-                let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
-                let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
-                if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
-                    radarr_policy_rej_ok += 1;
-                } else {
-                    *radarr_mismatch_buckets
-                        .entry(format!(
-                            "radarr:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
-                        ))
-                        .or_insert(0) += 1;
-                }
-            }
-
-            let policy_domain = rel.approved
-                || (!rel.rejections.is_empty()
-                    && rel.rejections.iter().all(|r| {
-                        is_quality_rejection(r)
-                            || is_cf_score_rejection(r)
-                            || is_cutoff_or_upgrade_rejection(r)
-                    }));
-            if policy_domain {
-                radarr_approval_domain_total += 1;
-                if dec.accepted == rel.approved {
-                    radarr_approval_ok += 1;
-                } else {
-                    *radarr_mismatch_buckets
-                        .entry(format!(
-                            "radarr:approved:{}->{}",
-                            rel.approved, dec.accepted
-                        ))
-                        .or_insert(0) += 1;
-                }
-            }
-        }
-    }
-
-    let mut sonarr_total = 0u64;
-    let mut sonarr_matched_title_total = 0u64;
-    let mut sonarr_approval_domain_total = 0u64;
-    let mut sonarr_quality_ok = 0u64;
-    let mut sonarr_cf_ok = 0u64;
-    let mut sonarr_score_ok = 0u64;
-    let mut sonarr_policy_rej_ok = 0u64;
-    let mut sonarr_approval_ok = 0u64;
-    let mut sonarr_mismatch_buckets: BTreeMap<String, u64> = BTreeMap::new();
-
-    for batch in &data.sonarr {
-        let pid = format!("sonarr:profile:{}", batch.quality_profile_id);
-        let kind = if batch.series_type.eq_ignore_ascii_case("anime") {
-            DomainMediaKind::Anime
-        } else {
-            DomainMediaKind::Series
-        };
-        let profile_rec = profiles
-            .get(&pid)
-            .ok_or_else(|| format!("missing profile {pid}"))?;
-        let profile = profile_record_to_policy_profile(profile_rec, kind);
-
-        for rel in &batch.releases {
-            sonarr_total += 1;
-            let parsed = parse_release(&rel.title, kind);
-            let mut input = ReleaseEvaluationInput::new(AppDialect::Sonarr, parsed.clone());
-            input.size_bytes = Some(rel.size);
-            input.original_language = Some(batch.original_language.clone());
-            input.assume_original_language_if_unknown = true;
-            input.existing = batch.existing.as_ref().map(|ex| ExistingRelease {
-                quality_name: ex.quality_name.clone(),
-                cf_score: ex.cf_score,
-                proper: ex.proper,
-                repack: ex.repack,
-                real: ex.real,
-            });
-
-            let dec = sonarr_engine
-                .evaluate(&profile, &input)
-                .map_err(|e| e.to_string())?;
-
-            let actual_quality = input.effective_quality_name();
-            if actual_quality.eq_ignore_ascii_case(&rel.quality) {
-                sonarr_quality_ok += 1;
-            } else {
-                *sonarr_mismatch_buckets
-                    .entry(format!(
-                        "sonarr:quality:{}->{}",
-                        rel.quality, actual_quality
-                    ))
-                    .or_insert(0) += 1;
-            }
-
-            let expected_cfs: BTreeSet<String> = rel.custom_formats.iter().cloned().collect();
-            let actual_cfs: BTreeSet<String> = dec
-                .matched_rules
-                .iter()
-                .map(|r| r.rule_name.clone())
-                .collect();
-            if expected_cfs == actual_cfs {
-                sonarr_cf_ok += 1;
-            } else {
-                *sonarr_mismatch_buckets
-                    .entry(format!("sonarr:cf:{:?}->{:?}", expected_cfs, actual_cfs))
-                    .or_insert(0) += 1;
-            }
-
-            if dec.total_score == rel.custom_format_score {
-                sonarr_score_ok += 1;
-            } else {
-                *sonarr_mismatch_buckets
-                    .entry(format!(
-                        "sonarr:score:{}->{}",
-                        rel.custom_format_score, dec.total_score
-                    ))
-                    .or_insert(0) += 1;
-            }
-
-            if !rel
-                .rejections
-                .iter()
-                .any(|r| is_unmatched_title_rejection(r))
-            {
-                sonarr_matched_title_total += 1;
-                let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
-                let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
-                let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
-                let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
-                if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
-                    sonarr_policy_rej_ok += 1;
-                } else {
-                    *sonarr_mismatch_buckets
-                        .entry(format!(
-                            "sonarr:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
-                        ))
-                        .or_insert(0) += 1;
-                }
-            }
-
-            let policy_domain = rel.approved
-                || (!rel.rejections.is_empty()
-                    && rel.rejections.iter().all(|r| {
-                        is_quality_rejection(r)
-                            || is_cf_score_rejection(r)
-                            || is_cutoff_or_upgrade_rejection(r)
-                    }));
-            if policy_domain {
-                sonarr_approval_domain_total += 1;
-                if dec.accepted == rel.approved {
-                    sonarr_approval_ok += 1;
-                } else {
-                    *sonarr_mismatch_buckets
-                        .entry(format!(
-                            "sonarr:approved:{}->{}",
-                            rel.approved, dec.accepted
-                        ))
-                        .or_insert(0) += 1;
-                }
-            }
-        }
-    }
+    let radarr_summary = evaluate_release_batches(
+        AppDialect::Radarr,
+        "radarr",
+        &radarr_engine,
+        &profiles,
+        &data.radarr,
+    )?;
+    let sonarr_summary = evaluate_release_batches(
+        AppDialect::Sonarr,
+        "sonarr",
+        &sonarr_engine,
+        &profiles,
+        &data.sonarr,
+    )?;
 
     let meta = TitleMetadata {
         kind: DomainMediaKind::Anime,
@@ -422,47 +189,9 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
     let guard_future = evaluate_aired_guard(&future_ep, &meta, None, Utc::now());
     let guard_aired = evaluate_aired_guard(&aired_ep, &meta, None, Utc::now());
 
-    let pct = |ok: u64, total: u64| -> f64 {
-        if total == 0 {
-            0.0
-        } else {
-            ((ok as f64) * 10000.0 / (total as f64)).round() / 100.0
-        }
-    };
-
     let out = json!({
-        "radarr": {
-            "total": radarr_total,
-            "matchedTitleTotal": radarr_matched_title_total,
-            "approvalDomainTotal": radarr_approval_domain_total,
-            "qualityMatch": radarr_quality_ok,
-            "qualityPct": pct(radarr_quality_ok, radarr_total),
-            "cfMatch": radarr_cf_ok,
-            "cfPct": pct(radarr_cf_ok, radarr_total),
-            "scoreMatch": radarr_score_ok,
-            "scorePct": pct(radarr_score_ok, radarr_total),
-            "policyRejectionMatch": radarr_policy_rej_ok,
-            "policyRejectionPct": pct(radarr_policy_rej_ok, radarr_matched_title_total),
-            "approvalMatch": radarr_approval_ok,
-            "approvalParityPct": pct(radarr_approval_ok, radarr_approval_domain_total),
-            "mismatchBuckets": radarr_mismatch_buckets,
-        },
-        "sonarr": {
-            "total": sonarr_total,
-            "matchedTitleTotal": sonarr_matched_title_total,
-            "approvalDomainTotal": sonarr_approval_domain_total,
-            "qualityMatch": sonarr_quality_ok,
-            "qualityPct": pct(sonarr_quality_ok, sonarr_total),
-            "cfMatch": sonarr_cf_ok,
-            "cfPct": pct(sonarr_cf_ok, sonarr_total),
-            "scoreMatch": sonarr_score_ok,
-            "scorePct": pct(sonarr_score_ok, sonarr_total),
-            "policyRejectionMatch": sonarr_policy_rej_ok,
-            "policyRejectionPct": pct(sonarr_policy_rej_ok, sonarr_matched_title_total),
-            "approvalMatch": sonarr_approval_ok,
-            "approvalParityPct": pct(sonarr_approval_ok, sonarr_approval_domain_total),
-            "mismatchBuckets": sonarr_mismatch_buckets,
-        },
+        "radarr": radarr_summary,
+        "sonarr": sonarr_summary,
         "syntheticAiredGuard": {
             "unairedRejected": !guard_future.allowed,
             "airedAllowed": guard_aired.allowed,
@@ -472,6 +201,173 @@ async fn cmd_release_parity(releases_path: &Path, db_path: &Path) -> Result<(), 
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     let _ = store.shutdown().await;
     Ok(())
+}
+
+fn evaluate_release_batches(
+    dialect: AppDialect,
+    app_name: &str,
+    engine: &ScoringEngine,
+    profiles: &HashMap<String, ProfileRecord>,
+    batches: &[ReleaseBatch],
+) -> Result<Value, String> {
+    let mut total = 0u64;
+    let mut matched_title_total = 0u64;
+    let mut approval_domain_total = 0u64;
+    let mut quality_ok = 0u64;
+    let mut cf_ok = 0u64;
+    let mut score_ok = 0u64;
+    let mut policy_rej_ok = 0u64;
+    let mut approval_ok = 0u64;
+    let mut mismatch_buckets: BTreeMap<String, u64> = BTreeMap::new();
+
+    for batch in batches {
+        let pid = format!("{app_name}:profile:{}", batch.quality_profile_id);
+        let kind = match dialect {
+            AppDialect::Radarr => DomainMediaKind::Movie,
+            AppDialect::Sonarr => {
+                if batch
+                    .series_type
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("anime"))
+                {
+                    DomainMediaKind::Anime
+                } else {
+                    DomainMediaKind::Series
+                }
+            }
+        };
+        let profile_rec = profiles
+            .get(&pid)
+            .ok_or_else(|| format!("missing profile {pid}"))?;
+        let profile = profile_record_to_policy_profile(profile_rec, kind);
+
+        for rel in &batch.releases {
+            total += 1;
+            let parsed = parse_release(&rel.title, kind);
+            let mut input = ReleaseEvaluationInput::new(dialect, parsed);
+            input.size_bytes = Some(rel.size);
+            input.original_language = Some(batch.original_language.clone());
+            input.assume_original_language_if_unknown = true;
+            input.existing = batch.existing.as_ref().map(|ex| ExistingRelease {
+                quality_name: ex.quality_name.clone(),
+                cf_score: ex.cf_score,
+                proper: ex.proper,
+                repack: ex.repack,
+                real: ex.real,
+            });
+
+            let dec = engine
+                .evaluate(&profile, &input)
+                .map_err(|e| e.to_string())?;
+
+            let actual_quality = input.effective_quality_name();
+            if actual_quality.eq_ignore_ascii_case(&rel.quality) {
+                quality_ok += 1;
+            } else {
+                *mismatch_buckets
+                    .entry(format!(
+                        "{app_name}:quality:{}->{}",
+                        rel.quality, actual_quality
+                    ))
+                    .or_insert(0) += 1;
+            }
+
+            let expected_cfs: BTreeSet<String> = rel.custom_formats.iter().cloned().collect();
+            let actual_cfs: BTreeSet<String> = dec
+                .matched_rules
+                .iter()
+                .map(|r| r.rule_name.clone())
+                .collect();
+            if expected_cfs == actual_cfs {
+                cf_ok += 1;
+            } else {
+                *mismatch_buckets
+                    .entry(format!(
+                        "{app_name}:cf:{:?}->{:?}",
+                        expected_cfs, actual_cfs
+                    ))
+                    .or_insert(0) += 1;
+            }
+
+            if dec.total_score == rel.custom_format_score {
+                score_ok += 1;
+            } else {
+                *mismatch_buckets
+                    .entry(format!(
+                        "{app_name}:score:{}->{}",
+                        rel.custom_format_score, dec.total_score
+                    ))
+                    .or_insert(0) += 1;
+            }
+
+            if !rel
+                .rejections
+                .iter()
+                .any(|r| is_unmatched_title_rejection(r))
+            {
+                matched_title_total += 1;
+                let exp_q_rej = rel.rejections.iter().any(|r| is_quality_rejection(r));
+                let act_q_rej = dec.rejections.iter().any(|r| r == "quality_not_allowed");
+                let exp_cf_rej = rel.rejections.iter().any(|r| is_cf_score_rejection(r));
+                let act_cf_rej = dec.rejections.iter().any(|r| r == "below_min_format_score");
+                if exp_q_rej == act_q_rej && exp_cf_rej == act_cf_rej {
+                    policy_rej_ok += 1;
+                } else {
+                    *mismatch_buckets
+                        .entry(format!(
+                            "{app_name}:rej:q({exp_q_rej}->{act_q_rej}),cf({exp_cf_rej}->{act_cf_rej})"
+                        ))
+                        .or_insert(0) += 1;
+                }
+            }
+
+            let policy_domain = rel.approved
+                || (!rel.rejections.is_empty()
+                    && rel.rejections.iter().all(|r| {
+                        is_quality_rejection(r)
+                            || is_cf_score_rejection(r)
+                            || is_cutoff_or_upgrade_rejection(r)
+                    }));
+            if policy_domain {
+                approval_domain_total += 1;
+                if dec.accepted == rel.approved {
+                    approval_ok += 1;
+                } else {
+                    *mismatch_buckets
+                        .entry(format!(
+                            "{app_name}:approved:{}->{}",
+                            rel.approved, dec.accepted
+                        ))
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    let pct = |ok: u64, denom: u64| -> f64 {
+        if denom == 0 {
+            0.0
+        } else {
+            ((ok as f64) * 10000.0 / (denom as f64)).round() / 100.0
+        }
+    };
+
+    Ok(json!({
+        "total": total,
+        "matchedTitleTotal": matched_title_total,
+        "approvalDomainTotal": approval_domain_total,
+        "qualityMatch": quality_ok,
+        "qualityPct": pct(quality_ok, total),
+        "cfMatch": cf_ok,
+        "cfPct": pct(cf_ok, total),
+        "scoreMatch": score_ok,
+        "scorePct": pct(score_ok, total),
+        "policyRejectionMatch": policy_rej_ok,
+        "policyRejectionPct": pct(policy_rej_ok, matched_title_total),
+        "approvalMatch": approval_ok,
+        "approvalParityPct": pct(approval_ok, approval_domain_total),
+        "mismatchBuckets": mismatch_buckets,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -561,22 +457,6 @@ async fn cmd_shadow_live(db_path: &Path) -> Result<(), String> {
         .await
         .map_err(|e| format!("shadow diff failed: {e}"))?;
 
-    let divergence_summary: Vec<Value> = diff
-        .divergences
-        .iter()
-        .map(|d| {
-            json!({
-                "app": d.app,
-                "targetKind": d.target_kind,
-                "rustarrrDecision": d.rustarrr_decision,
-                "legacyAction": d.legacy_action,
-                "divergenceKind": d.divergence_kind,
-                "score": d.score,
-                "rejections": d.rejections,
-            })
-        })
-        .collect();
-
     let out = json!({
         "configuredTorznabIndexers": configured_torznab,
         "runId": cycle.run.id,
@@ -584,13 +464,9 @@ async fn cmd_shadow_live(db_path: &Path) -> Result<(), String> {
         "totalEvaluated": diff.total_evaluated,
         "totalMatches": diff.total_matches,
         "totalDivergences": diff.total_divergences,
-        "totalFeedEvaluated": diff.total_feed_evaluated,
-        "totalHistoryReplayEvaluated": diff.total_history_replay_evaluated,
         "feedIndexersOk": diff.total_feed_indexers_ok,
         "feedIndexersFailed": diff.total_feed_indexers_failed,
         "byKind": diff.by_kind,
-        "byApp": cycle.run.summary.get("by_app").cloned().unwrap_or(json!({})),
-        "divergencesSample": divergence_summary,
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     let _ = store.shutdown().await;
@@ -728,34 +604,15 @@ async fn check_dmca_fallback_to_offline_bittorrent(
         .map_err(|e| format!("init offline dmca librqbit: {e}"))?,
     );
 
-    let torrent_payload = Arc::new(synthetic_single_file_torrent_bytes());
-    let torrent_payload_srv = Arc::clone(&torrent_payload);
-    let dmca_router = Router::new()
-        .route(
-            "/torrents/addMagnet",
-            post(|| async {
-                (
-                    StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-                    Json(json!({ "error": "infringing_file", "error_code": 35 })),
-                )
-            }),
-        )
-        .route(
-            "/torrents/addTorrent",
-            axum::routing::put(|| async {
-                (
-                    StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-                    Json(json!({ "error": "infringing_file", "error_code": 35 })),
-                )
-            }),
-        )
-        .route(
-            "/sample.torrent",
-            get(move || {
-                let data = Arc::clone(&torrent_payload_srv);
-                async move { (StatusCode::OK, (*data).clone()) }
-            }),
-        );
+    let dmca_router = Router::new().route(
+        "/torrents/addTorrent",
+        put(|| async {
+            (
+                StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+                Json(json!({ "error": "infringing_file", "error_code": 35 })),
+            )
+        }),
+    );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -778,19 +635,22 @@ async fn check_dmca_fallback_to_offline_bittorrent(
         .with_bittorrent(offline_bt);
     let snap = tokio::time::timeout(
         Duration::from_secs(15),
-        dmca_orch.start_download(StartDownloadSpec::new(
-            "e2e-dmca-fallback",
-            DomainProtocol::RealDebrid,
-            DownloadRequest {
-                release_guid: "e2e-dmca-1".to_owned(),
-                title: "Sandbox.DMCA.Fallback.Test.2026.1080p".to_owned(),
-                magnet_uri: None,
-                torrent_url: Some(format!("http://{addr}/sample.torrent")),
-                info_hash: None,
-                save_dir: Some(offline_bt_dir.to_string_lossy().into_owned()),
-                sequential: false,
-            },
-        )),
+        dmca_orch.start_download(
+            StartDownloadSpec::new(
+                "e2e-dmca-fallback",
+                DomainProtocol::RealDebrid,
+                DownloadRequest {
+                    release_guid: "e2e-dmca-1".to_owned(),
+                    title: "Sandbox.DMCA.Fallback.Test.2026.1080p".to_owned(),
+                    magnet_uri: None,
+                    torrent_url: None,
+                    info_hash: None,
+                    save_dir: Some(offline_bt_dir.to_string_lossy().into_owned()),
+                    sequential: false,
+                },
+            )
+            .with_torrent_bytes(synthetic_single_file_torrent_bytes()),
+        ),
     )
     .await
     .map_err(|_| "dmca fallback timed out".to_owned())?
@@ -882,18 +742,6 @@ async fn spawn_mock_jellyfin() -> Result<MockJellyfinHandle, String> {
                     log.lock().await.push(body);
                     StatusCode::NO_CONTENT
                 }
-            }),
-        )
-        .route(
-            "/Items",
-            get(|| async {
-                Json(json!({
-                    "Items": [{
-                        "Id": "jf-e2e-item-1",
-                        "Name": "Open Movie Sandbox",
-                        "Path": "/sandbox/Open Movie Sandbox (2026)/Open Movie Sandbox (2026).mkv"
-                    }]
-                }))
             }),
         )
         .route(
@@ -1194,7 +1042,7 @@ async fn verify_import_subtitles_and_surfaces(
             rustarrr_app::schema::DaemonServeInput {
                 host: Some("127.0.0.1".to_owned()),
                 port: Some(0),
-                capnp_port: Some(0),
+                capnp_port: None,
             },
             daemon_token,
         )
@@ -1482,36 +1330,23 @@ async fn verify_restart_and_four_place_delete(
     );
     drop(replay_sub);
 
-    let torrent_payload = Arc::new(synthetic_single_file_torrent_bytes());
-    let torrent_srv = Router::new().route(
-        "/active.torrent",
-        get(move || {
-            let data = Arc::clone(&torrent_payload);
-            async move { (StatusCode::OK, (*data).clone()) }
-        }),
-    );
-    let torrent_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let torrent_addr = torrent_listener.local_addr().map_err(|e| e.to_string())?;
-    let torrent_task = tokio::spawn(async move {
-        let _ = axum::serve(torrent_listener, torrent_srv).await;
-    });
-
     let active_snap = orch
-        .start_download(StartDownloadSpec::new(
-            "e2e-active-dl-1",
-            DomainProtocol::BitTorrent,
-            DownloadRequest {
-                release_guid: "e2e-active-guid".to_owned(),
-                title: "Open.Movie.Sandbox.2026.2160p".to_owned(),
-                magnet_uri: None,
-                torrent_url: Some(format!("http://{torrent_addr}/active.torrent")),
-                info_hash: None,
-                save_dir: Some(offline_bt_dir.to_string_lossy().into_owned()),
-                sequential: false,
-            },
-        ))
+        .start_download(
+            StartDownloadSpec::new(
+                "e2e-active-dl-1",
+                DomainProtocol::BitTorrent,
+                DownloadRequest {
+                    release_guid: "e2e-active-guid".to_owned(),
+                    title: "Open.Movie.Sandbox.2026.2160p".to_owned(),
+                    magnet_uri: None,
+                    torrent_url: None,
+                    info_hash: None,
+                    save_dir: Some(offline_bt_dir.to_string_lossy().into_owned()),
+                    sequential: false,
+                },
+            )
+            .with_torrent_bytes(synthetic_single_file_torrent_bytes()),
+        )
         .await
         .map_err(|e| format!("start active download for 4-place delete: {e}"))?;
     store
@@ -1523,7 +1358,6 @@ async fn verify_restart_and_four_place_delete(
         )
         .await
         .map_err(|e| format!("link active download: {e}"))?;
-    torrent_task.abort();
 
     let mut mf = store
         .get_media_file_record(&first.media_file_id)
