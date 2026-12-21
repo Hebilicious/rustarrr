@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use regorus::{CompiledPolicy, PolicyModule, Value as RegoValue};
-use rustarrr_domain::{PolicyDecision, QualitySource, ReleaseType};
+use rustarrr_domain::{PolicyDecision, ReleaseType};
 use serde::Serialize;
 
 use crate::compiler::{
@@ -9,36 +9,95 @@ use crate::compiler::{
 };
 use crate::error::{PolicyError, PolicyResult};
 use crate::types::{
-    CompiledRulePack, CustomFormatSpec, QualityProfile, ReleaseEvaluationInput, RulePackSpec,
+    CompiledRulePack, CustomFormatSpec, MultiSeasonPolicy, NativeQualityProfile,
+    ProperUpgradePolicy, QualityProfile, ReleaseEvaluationInput, RulePackSpec, ScoringMode,
 };
 
 pub const SCORING_POLICY_REGO: &str = r#"package rustarrr.scoring
 
 import rego.v1
 
+_normalize_quality_name(name) := "remux-1080p" if {
+    trim_space(name) == "bluray-1080p remux"
+} else := "remux-2160p" if {
+    trim_space(name) == "bluray-2160p remux"
+} else := trim_space(name)
+
+effective_source := data.rustarrr.rules.effective_source
+
+_resolution_label(480) := "480p"
+
+_resolution_label(576) := "576p"
+
+_resolution_label(720) := "720p"
+
+_resolution_label(1080) := "1080p"
+
+_resolution_label(2160) := "2160p"
+
+_resolution_label(px) := "unknown" if {
+    not px in {480, 576, 720, 1080, 2160}
+}
+
+_derived_quality_name("web_dl", px) := sprintf("webdl-%s", [_resolution_label(px)])
+
+_derived_quality_name("web_rip", px) := sprintf("webrip-%s", [_resolution_label(px)])
+
+_derived_quality_name("bluray", px) := sprintf("bluray-%s", [_resolution_label(px)])
+
+_derived_quality_name("bluray_remux", px) := sprintf("remux-%s", [_resolution_label(px)])
+
+_derived_quality_name("tv", px) := "sdtv" if {
+    px in {480, 576}
+}
+
+_derived_quality_name("tv", px) := sprintf("hdtv-%s", [_resolution_label(px)]) if {
+    not px in {480, 576}
+}
+
+_derived_quality_name("tv_raw", _) := "raw-hd"
+
+_derived_quality_name("dvd", _) := "dvd"
+
+_derived_quality_name("br_disk", _) := "br-disk"
+
+_derived_quality_name("cam", _) := "cam"
+
+_derived_quality_name("telesync", _) := "telesync"
+
+_derived_quality_name("telecine", _) := "telecine"
+
+_derived_quality_name("workprint", _) := "workprint"
+
+effective_quality_name := _derived_quality_name(effective_source, input.release.resolution_px) if {
+    not input.release.quality_name_explicit
+    input.release.source == "unknown"
+    effective_source != "unknown"
+} else := _normalize_quality_name(input.release.quality_name)
+
 _item_matches_quality(item, q_name) if {
     count(item.members) == 0
-    item.name == q_name
+    _normalize_quality_name(item.name) == q_name
 }
 
 _item_matches_quality(item, q_name) if {
     count(item.members) > 0
     some member in item.members
-    member == q_name
+    _normalize_quality_name(member) == q_name
 }
 
 _item_matches_cutoff(item, c_name) if {
-    item.name == c_name
+    _normalize_quality_name(item.name) == c_name
 }
 
 _item_matches_cutoff(item, c_name) if {
     some member in item.members
-    member == c_name
+    _normalize_quality_name(member) == c_name
 }
 
 _candidate_ranks := [idx |
     some idx, item in input.profile.quality_items
-    _item_matches_quality(item, input.release.quality_name)
+    _item_matches_quality(item, effective_quality_name)
 ]
 
 candidate_quality_rank := max(_candidate_ranks) if {
@@ -55,8 +114,9 @@ quality_allowed if {
 _cutoff_ranks := [idx |
     is_string(input.profile.cutoff_name)
     input.profile.cutoff_name != ""
+    target := _normalize_quality_name(input.profile.cutoff_name)
     some idx, item in input.profile.quality_items
-    _item_matches_cutoff(item, input.profile.cutoff_name)
+    _item_matches_cutoff(item, target)
 ]
 
 cutoff_rank := max(_cutoff_ranks) if {
@@ -65,30 +125,98 @@ cutoff_rank := max(_cutoff_ranks) if {
 
 _existing_ranks := [idx |
     input.existing != null
+    ex_name := _normalize_quality_name(input.existing.quality_name)
     some idx, item in input.profile.quality_items
-    _item_matches_quality(item, input.existing.quality_name)
+    _item_matches_quality(item, ex_name)
 ]
 
 existing_quality_rank := max(_existing_ranks) if {
     count(_existing_ranks) > 0
 } else := -1
 
+_quality_weight_rules := [{"rule_name": sprintf("quality:%s", [effective_quality_name]), "score": w}] if {
+    input.profile.scoring_mode == "native_attribute_weighted"
+    w := input.profile.quality_weights[effective_quality_name]
+    w != 0
+} else := []
+
 matched_rules := array.concat(
-    [{"rule_name": name, "score": input.profile.format_scores[name]} |
-        some name in sort([n | some n in data.rustarrr.cf.cf_matched; _ := input.profile.format_scores[n]])
-    ],
-    [{"rule_name": pair[0], "score": pair[1]} |
-        some pair in sort([[r.rule_name, r.score] | some r in data.rustarrr.rules.rule_scores])
-    ],
+    array.concat(
+        [{"rule_name": name, "score": input.profile.format_scores[name]} |
+            some name in sort([n | some n in data.rustarrr.cf.cf_matched; _ := input.profile.format_scores[n]])
+        ],
+        [{"rule_name": pair[0], "score": pair[1]} |
+            some pair in sort([[r.rule_name, r.score] | some r in data.rustarrr.rules.rule_scores])
+        ],
+    ),
+    _quality_weight_rules,
 )
 
 total_score := sum([r.score | some r in matched_rules])
 
+_same_release_group if {
+    input.existing != null
+    is_string(input.existing.release_group)
+    input.existing.release_group != ""
+    is_string(input.release.release_group)
+    input.release.release_group != ""
+    lower(input.existing.release_group) == lower(input.release.release_group)
+}
+
 _is_revision_upgrade if {
     input.existing != null
-    candidate_quality_rank == existing_quality_rank
     input.release.revision_rank > input.existing.revision_rank
+    input.profile.proper_upgrade_policy == "legacy_any_group"
+    candidate_quality_rank == existing_quality_rank
     total_score >= input.existing.cf_score
+}
+
+_is_revision_upgrade if {
+    input.existing != null
+    input.release.revision_rank > input.existing.revision_rank
+    input.profile.proper_upgrade_policy == "same_group_or_higher_score"
+    _same_release_group
+    candidate_quality_rank == existing_quality_rank
+    total_score >= input.existing.cf_score
+}
+
+_is_revision_upgrade if {
+    input.existing != null
+    input.release.revision_rank > input.existing.revision_rank
+    input.profile.proper_upgrade_policy == "same_group_or_higher_score"
+    total_score > input.existing.cf_score
+}
+
+_is_revision_upgrade if {
+    input.existing != null
+    input.release.revision_rank > input.existing.revision_rank
+    input.profile.proper_upgrade_policy == "higher_score_only"
+    total_score > input.existing.cf_score
+}
+
+_is_score_driven if {
+    input.profile.scoring_mode == "native_attribute_weighted"
+}
+
+_native_cutoff_met if {
+    cutoff_rank >= 0
+    existing_quality_rank >= cutoff_rank
+    input.existing.cf_score >= input.profile.cutoff_format_score
+}
+
+_native_cutoff_met if {
+    cutoff_rank < 0
+    input.existing.cf_score >= input.profile.cutoff_format_score
+}
+
+_pack_seasons := {s | some s in input.release.seasons}
+
+_wanted_seasons := {s | some s in input.wanted_seasons}
+
+_check_season_pack if {
+    count(_wanted_seasons) > 0
+    input.release.release_type == "season_pack"
+    count(_pack_seasons) > 0
 }
 
 _rej_pairs contains [1, "quality_not_allowed"] if {
@@ -105,6 +233,7 @@ _rej_pairs contains [3, "upgrades_not_allowed"] if {
 }
 
 _rej_pairs contains [4, "not_an_upgrade_lower_quality"] if {
+    not _is_score_driven
     input.existing != null
     input.profile.upgrade_allowed
     quality_allowed
@@ -112,6 +241,7 @@ _rej_pairs contains [4, "not_an_upgrade_lower_quality"] if {
 }
 
 _rej_pairs contains [5, "quality_cutoff_already_met"] if {
+    not _is_score_driven
     input.existing != null
     input.profile.upgrade_allowed
     quality_allowed
@@ -121,6 +251,7 @@ _rej_pairs contains [5, "quality_cutoff_already_met"] if {
 }
 
 _rej_pairs contains [6, "cf_score_cutoff_already_met"] if {
+    not _is_score_driven
     input.existing != null
     input.profile.upgrade_allowed
     quality_allowed
@@ -129,7 +260,17 @@ _rej_pairs contains [6, "cf_score_cutoff_already_met"] if {
     input.existing.cf_score >= input.profile.cutoff_format_score
 }
 
+_rej_pairs contains [6, "cf_score_cutoff_already_met"] if {
+    _is_score_driven
+    input.existing != null
+    input.profile.upgrade_allowed
+    quality_allowed
+    not _is_revision_upgrade
+    _native_cutoff_met
+}
+
 _rej_pairs contains [7, "not_an_upgrade_cf_score"] if {
+    not _is_score_driven
     input.existing != null
     input.profile.upgrade_allowed
     quality_allowed
@@ -137,6 +278,35 @@ _rej_pairs contains [7, "not_an_upgrade_cf_score"] if {
     not _is_revision_upgrade
     input.existing.cf_score < input.profile.cutoff_format_score
     total_score - input.existing.cf_score < input.profile.min_upgrade_format_score
+}
+
+_rej_pairs contains [7, "not_an_upgrade_cf_score"] if {
+    _is_score_driven
+    input.existing != null
+    input.profile.upgrade_allowed
+    quality_allowed
+    not _is_revision_upgrade
+    not _native_cutoff_met
+    total_score - input.existing.cf_score < input.profile.min_upgrade_format_score
+}
+
+_rej_pairs contains [8, "pack_no_wanted_seasons"] if {
+    _check_season_pack
+    count(_pack_seasons & _wanted_seasons) == 0
+}
+
+_rej_pairs contains [9, "pack_contains_unwanted_seasons"] if {
+    _check_season_pack
+    input.profile.multi_season_policy in {"all_contained_wanted", "exact_match"}
+    count(_pack_seasons & _wanted_seasons) > 0
+    count(_pack_seasons - _wanted_seasons) > 0
+}
+
+_rej_pairs contains [10, "pack_missing_wanted_seasons"] if {
+    _check_season_pack
+    input.profile.multi_season_policy == "exact_match"
+    count(_pack_seasons & _wanted_seasons) > 0
+    count(_wanted_seasons - _pack_seasons) > 0
 }
 
 _rej_pairs contains [99, r] if {
@@ -180,6 +350,26 @@ rule_scores contains _empty_score if {
 custom_rejections contains _empty_rej if {
     false
     _empty_rej := ""
+}
+
+source_overrides contains _empty_src if {
+    false
+    _empty_src := ""
+}
+
+effective_source := src if {
+    input.release.source == "unknown"
+    count(source_overrides) > 0
+    src := sort([s | some s in source_overrides])[0]
+} else := input.release.source
+
+source_matches(target) if {
+    effective_source == target
+}
+
+source_in(targets) if {
+    some target in targets
+    effective_source == target
 }
 "#;
 
@@ -264,8 +454,41 @@ impl ScoringEngine {
         profile: &QualityProfile,
         input: &ReleaseEvaluationInput,
     ) -> PolicyResult<PolicyDecision> {
-        let wire = build_wire_input(profile, input);
-        let input_json = serde_json::to_string(&wire)?;
+        let empty_weights = BTreeMap::new();
+        let wire = build_wire_input(
+            profile,
+            ScoringMode::QualityFirst,
+            ProperUpgradePolicy::LegacyAnyGroup,
+            MultiSeasonPolicy::AllContainedWanted,
+            &empty_weights,
+            false,
+            input,
+        );
+        self.eval_wire(&wire)
+    }
+
+    pub fn evaluate_native(
+        &self,
+        profile: &NativeQualityProfile,
+        input: &ReleaseEvaluationInput,
+    ) -> PolicyResult<PolicyDecision> {
+        let proper_upgrade_policy = profile
+            .proper_upgrade_policy
+            .unwrap_or_else(|| ProperUpgradePolicy::default_for_mode(profile.scoring_mode));
+        let wire = build_wire_input(
+            &profile.profile,
+            profile.scoring_mode,
+            proper_upgrade_policy,
+            profile.multi_season_policy,
+            &profile.quality_weights,
+            true,
+            input,
+        );
+        self.eval_wire(&wire)
+    }
+
+    fn eval_wire(&self, wire: &WireEvalInput) -> PolicyResult<PolicyDecision> {
+        let input_json = serde_json::to_string(wire)?;
         let rego_input = RegoValue::from_json_str(&input_json)
             .map_err(|err| PolicyError::RegoEval(err.to_string()))?;
         let result = self
@@ -282,11 +505,12 @@ impl ScoringEngine {
 
 #[derive(Serialize)]
 struct WireEvalInput {
-    dialect: &'static str,
+    dialect: Option<&'static str>,
     release: WireRelease,
     languages: Vec<String>,
     original_language: Option<String>,
     indexer_flags: Vec<String>,
+    wanted_seasons: Vec<u32>,
     profile: WireProfile,
     existing: Option<WireExisting>,
 }
@@ -296,17 +520,26 @@ struct WireRelease {
     raw_title: String,
     release_group: Option<String>,
     edition: Option<String>,
-    source: QualitySource,
+    source: &'static str,
     resolution_px: u32,
     quality_modifier: &'static str,
     release_type: ReleaseType,
     year: Option<u16>,
     size_bytes: Option<u64>,
+    video_codec: Option<String>,
+    hdr: Vec<String>,
+    audio_codec: Option<String>,
+    audio_channels: Option<String>,
+    languages: Vec<String>,
+    seasons: Vec<u32>,
+    episodes: Vec<u32>,
+    absolute_episodes: Vec<u32>,
     proper: bool,
     repack: bool,
     real: u8,
     revision_rank: u32,
     quality_name: String,
+    quality_name_explicit: bool,
 }
 
 #[derive(Serialize)]
@@ -319,6 +552,9 @@ struct WireQualityItem {
 #[derive(Serialize)]
 struct WireProfile {
     name: String,
+    scoring_mode: &'static str,
+    proper_upgrade_policy: &'static str,
+    multi_season_policy: &'static str,
     upgrade_allowed: bool,
     cutoff_name: Option<String>,
     min_format_score: i32,
@@ -326,6 +562,7 @@ struct WireProfile {
     min_upgrade_format_score: i32,
     quality_items: Vec<WireQualityItem>,
     format_scores: BTreeMap<String, i32>,
+    quality_weights: BTreeMap<String, i32>,
 }
 
 #[derive(Serialize)]
@@ -333,15 +570,37 @@ struct WireExisting {
     quality_name: String,
     cf_score: i32,
     revision_rank: u32,
+    release_group: Option<String>,
 }
 
-fn build_wire_input(profile: &QualityProfile, input: &ReleaseEvaluationInput) -> WireEvalInput {
+fn normalize_quality_name(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "bluray-1080p remux" => "remux-1080p".to_owned(),
+        "bluray-2160p remux" => "remux-2160p".to_owned(),
+        _ => lower,
+    }
+}
+
+fn build_wire_input(
+    profile: &QualityProfile,
+    scoring_mode: ScoringMode,
+    proper_upgrade_policy: ProperUpgradePolicy,
+    multi_season_policy: MultiSeasonPolicy,
+    quality_weights: &BTreeMap<String, i32>,
+    use_canonical_quality_name: bool,
+    input: &ReleaseEvaluationInput,
+) -> WireEvalInput {
     let modifier = input.effective_modifier();
-    let quality_name = input.effective_quality_name().to_ascii_lowercase();
+    let quality_name = if use_canonical_quality_name {
+        input.effective_native_quality_name().to_ascii_lowercase()
+    } else {
+        input.effective_quality_name().to_ascii_lowercase()
+    };
     let q = &input.release.quality;
     let revision_rank = compute_revision_rank(q.proper, q.repack, q.real);
 
-    let languages = input
+    let languages: Vec<String> = input
         .effective_languages()
         .into_iter()
         .map(|l| l.trim().to_ascii_lowercase())
@@ -375,35 +634,80 @@ fn build_wire_input(profile: &QualityProfile, input: &ReleaseEvaluationInput) ->
         })
         .collect();
 
+    let normalized_weights = quality_weights
+        .iter()
+        .map(|(k, &v)| (normalize_quality_name(k), v))
+        .collect();
+
     let existing = input.existing.as_ref().map(|ex| WireExisting {
         quality_name: ex.quality_name.to_ascii_lowercase(),
         cf_score: ex.cf_score,
         revision_rank: compute_revision_rank(ex.proper, ex.repack, ex.real),
+        release_group: input
+            .existing_release_group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
     });
 
+    let mut wanted_seasons = input.wanted_seasons.clone();
+    wanted_seasons.sort_unstable();
+    wanted_seasons.dedup();
+
     WireEvalInput {
-        dialect: input.dialect.as_str(),
+        dialect: (!use_canonical_quality_name).then_some(input.dialect.as_str()),
         release: WireRelease {
             raw_title: input.release.raw_title.clone(),
             release_group: input.release.release_group.clone(),
             edition: input.release.edition.clone(),
-            source: q.source,
+            source: input.effective_source_name(),
             resolution_px: input.effective_resolution_px(),
             quality_modifier: modifier.as_str(),
             release_type: input.release.release_type,
             year: input.release.year,
             size_bytes: input.size_bytes,
+            video_codec: input
+                .release
+                .video_codec
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase()),
+            hdr: input
+                .release
+                .hdr
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect(),
+            audio_codec: input
+                .release
+                .audio_codec
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase()),
+            audio_channels: input
+                .release
+                .audio_channels
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase()),
+            languages: languages.clone(),
+            seasons: input.effective_seasons(),
+            episodes: input.release.episodes.clone(),
+            absolute_episodes: input.release.absolute_episodes.clone(),
             proper: q.proper,
             repack: q.repack,
             real: q.real,
             revision_rank,
             quality_name,
+            quality_name_explicit: input.quality_name.is_some(),
         },
         languages,
         original_language,
         indexer_flags,
+        wanted_seasons,
         profile: WireProfile {
             name: profile.name.clone(),
+            scoring_mode: scoring_mode.as_str(),
+            proper_upgrade_policy: proper_upgrade_policy.as_str(),
+            multi_season_policy: multi_season_policy.as_str(),
             upgrade_allowed: profile.upgrade_allowed,
             cutoff_name: profile.cutoff_name.as_deref().map(str::to_ascii_lowercase),
             min_format_score: profile.min_format_score,
@@ -411,6 +715,7 @@ fn build_wire_input(profile: &QualityProfile, input: &ReleaseEvaluationInput) ->
             min_upgrade_format_score: profile.min_upgrade_format_score,
             quality_items,
             format_scores: profile.format_scores.clone(),
+            quality_weights: normalized_weights,
         },
         existing,
     }

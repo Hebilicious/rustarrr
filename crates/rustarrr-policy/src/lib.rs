@@ -11,14 +11,16 @@ pub use compiler::{
 pub use error::{PolicyError, PolicyResult};
 pub use lifecycle::{PLAYS_CACHE_POLICY_REGO, PlaysCachePolicy};
 pub use packs::{
-    builtin_seadex_anime_pack, builtin_trash_pack, default_anime_profile, japanese_sub_only_cf,
-    not_original_language_cf,
+    NATIVE_SEADEX_ANIME_REGO, NATIVE_TRASH_REGO, builtin_seadex_anime_pack, builtin_trash_pack,
+    default_anime_profile, japanese_sub_only_cf, native_anime_profile, native_media_profile,
+    native_seadex_anime_pack, native_trash_pack, not_original_language_cf,
 };
 pub use rustarrr_domain::{ParsedRelease, PolicyDecision, RuleScore};
 pub use scoring::{RegoModuleSource, SCORING_POLICY_REGO, ScoringEngine};
 pub use types::{
     AppDialect, CfSpecification, CompiledRulePack, CustomFormatSpec, DEFAULT_PLAYS_CACHE_CAP_BYTES,
-    EvictionPlan, ExistingRelease, PlayCacheEntry, PlaysCacheInput, QualityModifier,
-    QualityProfile, QualityProfileItem, ReleaseEvaluationInput, RulePackSpec,
-    canonical_quality_name, resolution_px,
+    EvictionPlan, ExistingRelease, MultiSeasonPolicy, NativeQualityProfile, PlayCacheEntry,
+    PlaysCacheInput, ProperUpgradePolicy, QualityModifier, QualityProfile, QualityProfileItem,
+    ReleaseEvaluationInput, RulePackSpec, ScoringMode, canonical_native_quality_name,
+    canonical_quality_name, canonical_source_name, resolution_px,
 };
