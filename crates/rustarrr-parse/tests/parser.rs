@@ -149,7 +149,7 @@ fn parses_r1_audio_codecs_and_channels() {
 }
 
 #[test]
-fn parses_prd_r1_quality_and_disambiguation_traps() {
+fn parses_honest_quality_and_disambiguation_traps() {
     let anime = parse_release(
         "[HorribleSubs] Hunter x Hunter - 148 [1080p].mkv",
         MediaKind::Anime,
@@ -157,13 +157,32 @@ fn parses_prd_r1_quality_and_disambiguation_traps() {
     assert_eq!(anime.title, "Hunter x Hunter");
     assert_eq!(anime.absolute_episodes, vec![148]);
     assert_eq!(anime.release_type, ReleaseType::SingleEpisode);
-    assert_eq!(anime.quality.source, QualitySource::Tv);
+    assert_eq!(anime.quality.source, QualitySource::Unknown);
     assert_eq!(anime.quality.resolution, Resolution::Fhd1080);
     assert_eq!(anime.release_group.as_deref(), Some("HorribleSubs"));
 
-    let sdtv = parse_release("Some.Show.S01E04.HDTV.x264-LOL", MediaKind::Series);
-    assert_eq!(sdtv.quality.source, QualitySource::Tv);
-    assert_eq!(sdtv.quality.resolution, Resolution::Sd480);
+    let subsplease = parse_release("[SubsPlease] Show - 12 (1080p).mkv", MediaKind::Anime);
+    assert_eq!(subsplease.title, "Show");
+    assert_eq!(subsplease.absolute_episodes, vec![12]);
+    assert_eq!(subsplease.quality.source, QualitySource::Unknown);
+    assert_eq!(subsplease.quality.resolution, Resolution::Fhd1080);
+    assert_eq!(subsplease.release_group.as_deref(), Some("SubsPlease"));
+
+    for (raw, expected_source) in [
+        ("Some.Show.S01E04.HDTV.x264-LOL", QualitySource::Tv),
+        ("Some.Show.S01E04.WEB-DL.x264-GRP", QualitySource::WebDl),
+        ("Some.Show.S01E04.WEBRip.x264-GRP", QualitySource::WebRip),
+        ("Some.Show.S01E04.BluRay.x264-GRP", QualitySource::Bluray),
+        ("Some.Show.S01E04.DVDRip.XviD-GRP", QualitySource::Dvd),
+    ] {
+        let parsed = parse_release(raw, MediaKind::Series);
+        assert_eq!(parsed.quality.source, expected_source, "raw={raw}");
+        assert_eq!(
+            parsed.quality.resolution,
+            Resolution::Unknown,
+            "bare source-only release must not fabricate a resolution: raw={raw}"
+        );
+    }
 
     let br_disk = parse_release(
         "Mad.Max.Fury.Road.2015.1080p.BluRay.AVC.TrueHD.7.1.BDMV-GRP",
@@ -171,6 +190,14 @@ fn parses_prd_r1_quality_and_disambiguation_traps() {
     );
     assert_eq!(br_disk.quality.source, QualitySource::BrDisk);
     assert_eq!(br_disk.quality.resolution, Resolution::Fhd1080);
+
+    let series_uhd_bdmv = parse_release("Show.S01.2160p.BluRay.BDMV-GRP", MediaKind::Series);
+    assert_eq!(series_uhd_bdmv.quality.source, QualitySource::BrDisk);
+    assert_eq!(series_uhd_bdmv.quality.resolution, Resolution::Uhd2160);
+
+    let series_bare_bdmv = parse_release("Show.S01.BDMV-GRP", MediaKind::Series);
+    assert_eq!(series_bare_bdmv.quality.source, QualitySource::BrDisk);
+    assert_eq!(series_bare_bdmv.quality.resolution, Resolution::Unknown);
 
     let disambig = parse_release(
         "Doctor.Who.2005.S01E01.1080p.BluRay.x264-SHORTBREHD",
