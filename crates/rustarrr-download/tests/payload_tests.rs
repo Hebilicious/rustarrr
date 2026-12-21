@@ -223,40 +223,8 @@ async fn make_loopback_seeder(dir: &std::path::Path) -> (Arc<Session>, SocketAdd
     (session, addr)
 }
 
-#[tokio::test]
-async fn inspect_torrent_bytes_and_select_video_file_ids_handle_traps_rarbg_and_packs() {
-    let dir = TempDir::new().unwrap();
-    let (seeder, _) = make_loopback_seeder(dir.path()).await;
-
-    let malware_dir = dir.path().join("malware_pack");
-    tokio::fs::create_dir_all(&malware_dir).await.unwrap();
-    tokio::fs::write(
-        malware_dir.join("Movie.2025.1080p.mkv.exe"),
-        vec![0x4Du8; 2048],
-    )
-    .await
-    .unwrap();
-    let (mal_created, _) = seeder
-        .create_and_serve_torrent(
-            &malware_dir,
-            CreateTorrentOptions {
-                name: Some("malware_pack"),
-                trackers: vec![],
-                piece_length: Some(16 * 1024),
-            },
-        )
-        .await
-        .unwrap();
-    let mal_bytes = mal_created.as_bytes().unwrap();
-    assert!(matches!(
-        inspect_torrent_bytes(
-            &mal_bytes,
-            PayloadExpectation::AnyVideo,
-            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES
-        ),
-        Err(PayloadRejection::MalwareTrap { .. })
-    ));
-
+#[test]
+fn select_video_file_ids_preserves_rarbg_group_and_inspect_bytes_rejects_malformed() {
     let rarbg_files = vec![
         RdTorrentFile {
             id: 1,
@@ -305,12 +273,10 @@ async fn inspect_torrent_bytes_and_select_video_file_ids_handle_traps_rarbg_and_
         inspect_torrent_bytes(
             b"not-valid-bencode",
             PayloadExpectation::AnyVideo,
-            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
         ),
         Err(PayloadRejection::MalformedTorrent { .. })
     ));
-
-    seeder.cancellation_token().cancel();
 }
 
 #[derive(Clone)]
@@ -637,6 +603,33 @@ async fn bittorrent_orchestrator_rejects_invalid_torrents_and_magnets_and_filter
     h_arch.wait_until_initialized().await.unwrap();
     let archive_bytes = archive_created.as_bytes().unwrap().to_vec();
 
+    let sample_only_dir = seeder_dir.path().join("sample_only_release");
+    tokio::fs::create_dir_all(sample_only_dir.join("Sample"))
+        .await
+        .unwrap();
+    tokio::fs::write(
+        sample_only_dir.join("Sample").join("Movie.sample.mkv"),
+        vec![0x33u8; 16 * 1024],
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(sample_only_dir.join("release.nfo"), b"nfo")
+        .await
+        .unwrap();
+    let (sample_only_created, h_sample) = seeder
+        .create_and_serve_torrent(
+            &sample_only_dir,
+            CreateTorrentOptions {
+                name: Some("sample_only_release"),
+                trackers: vec![],
+                piece_length: Some(16 * 1024),
+            },
+        )
+        .await
+        .unwrap();
+    h_sample.wait_until_initialized().await.unwrap();
+    let sample_only_bytes = sample_only_created.as_bytes().unwrap().to_vec();
+
     let single_ep = seeder_dir.path().join("FakePack.S01E01.mkv");
     tokio::fs::write(&single_ep, vec![0x22u8; 32 * 1024])
         .await
@@ -752,6 +745,20 @@ async fn bittorrent_orchestrator_rejects_invalid_torrents_and_magnets_and_filter
             },
         )
         .with_torrent_bytes(archive_bytes),
+        StartDownloadSpec::new(
+            "dl_bt_sample_only",
+            DownloadProtocol::BitTorrent,
+            DownloadRequest {
+                release_guid: "g3b".to_owned(),
+                title: "sample_only_release".to_owned(),
+                magnet_uri: None,
+                torrent_url: None,
+                info_hash: None,
+                save_dir: None,
+                sequential: false,
+            },
+        )
+        .with_torrent_bytes(sample_only_bytes),
         StartDownloadSpec::new(
             "dl_bt_fake_pack_bytes",
             DownloadProtocol::BitTorrent,

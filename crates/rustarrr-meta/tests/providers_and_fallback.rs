@@ -1245,8 +1245,8 @@ fn default_proxy_routes_anime_to_anilist_first_with_skyhook_fallback() {
 #[tokio::test]
 async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and_falls_back() {
     use chrono::{TimeZone, Utc};
-    use rustarrr_domain::{ParsedRelease, ReleaseType};
-    use rustarrr_meta::{CourId, evaluate_aired_guard};
+    use rustarrr_domain::{CanonStatus, ParsedRelease, ReleaseType};
+    use rustarrr_meta::{CanonFillerMap, CourId, evaluate_aired_guard};
     use std::sync::atomic::AtomicBool;
 
     struct AniListFirstState {
@@ -1477,13 +1477,17 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert_eq!(hits[0].external_ids.anilist, Some(104578));
     assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 0);
 
+    let canon_filler = CanonFillerMap::new()
+        .with_seasonal(1, 1, CanonStatus::Filler)
+        .with_seasonal(3, 13, CanonStatus::Canon);
+
     let part2 = router
         .fetch_anime_resolved(
             &ExternalIds {
                 anilist: Some(104578),
                 ..ExternalIds::default()
             },
-            None,
+            Some(&canon_filler),
         )
         .await
         .unwrap();
@@ -1491,6 +1495,7 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert_eq!(part2.title.name, "Attack on Titan Season 3 Part 2");
     assert_eq!(part2.title.aired_episode_count, Some(10));
     assert_eq!(part2.title.episodes.len(), 10);
+    assert_eq!(part2.title.episodes[0].canon_status, CanonStatus::Canon);
     assert_eq!(part2.title.external_ids.tvdb, Some(267440));
     assert_eq!(part2.title.external_ids.tmdb, Some(1429));
     assert_eq!(part2.title.external_ids.imdb.as_deref(), Some("tt2560140"));
@@ -1505,6 +1510,14 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert_eq!(
         (ep1.tvdb_season, ep1.tvdb_episode, ep1.tvdb_absolute),
         (3, 13, Some(50))
+    );
+    assert_eq!(ep1.canon_status, CanonStatus::Canon);
+    assert!(part2.episode_map.scene_seasonal_to_tvdb(1, 1).is_none());
+    assert!(
+        part2
+            .episode_map
+            .scene_absolute_to_tvdb(Some(2), 1)
+            .is_none()
     );
     let inv = part2.episode_map.tvdb_to_cour(3, 22).unwrap();
     assert_eq!(inv.anilist_id, Some(104578));
@@ -1560,7 +1573,8 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
 
     state.anilist_empty_search.store(false, Ordering::SeqCst);
     state.anilist_fail.store(true, Ordering::SeqCst);
-    let fallback_title = make_router()
+    let recovery_router = make_router();
+    let fallback_title = recovery_router
         .fetch_anime_resolved(
             &ExternalIds {
                 anilist: Some(104578),
@@ -1574,5 +1588,21 @@ async fn anilist_first_anime_resolution_preserves_cour_identity_enriches_ids_and
     assert_eq!(fallback_title.title.external_ids.tvdb, Some(267440));
     assert_eq!(fallback_title.title.external_ids.anilist, Some(104578));
     assert_eq!(fallback_title.title.episodes.len(), 22);
+    assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 2);
+
+    state.anilist_fail.store(false, Ordering::SeqCst);
+    let recovered = recovery_router
+        .fetch_anime_resolved(
+            &ExternalIds {
+                anilist: Some(104578),
+                ..ExternalIds::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered.title.name, "Attack on Titan Season 3 Part 2");
+    assert_eq!(recovered.title.aired_episode_count, Some(10));
+    assert_eq!(recovered.title.episodes.len(), 10);
     assert_eq!(state.skyhook_hits.load(Ordering::SeqCst), 2);
 }

@@ -384,7 +384,6 @@ impl IndependentModel {
             ) => {
                 if self.protocol == DownloadProtocol::RealDebrid && self.has_ext_id {
                     out.expect_cleanup_rd = true;
-                    self.has_ext_id = false;
                 }
                 self.state = OrchestratorState::Failed;
                 out.accepted = true;

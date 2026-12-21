@@ -629,8 +629,8 @@ impl AnimeEpisodeMap {
             let scene_coord = xem_row.and_then(|r| r.scene);
             let (scene_season, scene_episode, scene_absolute) = if tvdb_season > 0 {
                 (
-                    scene_coord.map(|c| c.season).or(Some(1)),
-                    scene_coord.map(|c| c.episode).or(cour_episode),
+                    scene_coord.map(|c| c.season),
+                    scene_coord.map(|c| c.episode),
                     scene_coord.and_then(|c| c.absolute).or(cour_episode),
                 )
             } else {
@@ -815,9 +815,11 @@ impl AnimeEpisodeMap {
             if let (Some(ss), Some(se)) = (ep.scene_season, ep.scene_episode) {
                 by_scene_se.insert((ss, se), idx);
             }
-            if let Some(ss) = ep.scene_season {
-                scene_seasons.entry(ss).or_default().push(idx);
-            }
+            let effective_scene_season = ep.scene_season.unwrap_or(ep.tvdb_season);
+            scene_seasons
+                .entry(effective_scene_season)
+                .or_default()
+                .push(idx);
             if let Some(sabs) = ep.scene_absolute {
                 *scene_abs_counts.entry(sabs).or_insert(0) += 1;
                 if let Some(ss) = ep.scene_season {
@@ -974,6 +976,14 @@ impl AnimeEpisodeMap {
             }
             if let Some(&idx) = self.by_scene_se.get(&(ss, absolute)) {
                 return Some(&self.episodes[idx]);
+            }
+            if self.is_single_cour() {
+                let season_matches_cour = self
+                    .regular_episodes()
+                    .any(|ep| ep.tvdb_season == ss || ep.scene_season == Some(ss));
+                if !season_matches_cour {
+                    return None;
+                }
             }
         }
         if let Some(&idx) = self.by_tvdb_abs.get(&absolute) {

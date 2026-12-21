@@ -718,7 +718,9 @@ impl DownloadOrchestrator {
             return Ok(false);
         }
 
-        if let Some(bytes) = job.torrent_bytes.as_deref() {
+        if job.machine.protocol() != DownloadProtocol::BitTorrent
+            && let Some(bytes) = job.torrent_bytes.as_deref()
+        {
             let min_bytes = self.min_large_pack_video_bytes(job.machine.protocol());
             if let Err(rej) = inspect_torrent_bytes(bytes, job.payload_expectation, min_bytes) {
                 return self
@@ -912,69 +914,12 @@ impl DownloadOrchestrator {
         bt: &BitTorrentClient,
         job: &ManagedJob,
     ) -> DownloadResult<DownloadItem> {
-        let save_dir = job.request.save_dir.as_deref();
-        if let Some(bytes) = &job.torrent_bytes {
-            return bt
-                .submit_torrent_bytes_verified(
-                    Bytes::from(bytes.clone()),
-                    save_dir,
-                    None,
-                    job.payload_expectation,
-                )
-                .await;
-        }
-        if let Some(magnet) = &job.request.magnet_uri {
-            return bt
-                .submit_magnet_verified(magnet, save_dir, None, job.payload_expectation)
-                .await;
-        }
-        if let Some(torrent_url) = &job.request.torrent_url {
-            if let Some(local_path) = torrent_url.strip_prefix("file://") {
-                let bytes = tokio::fs::read(local_path).await.map_err(|e| {
-                    DownloadError::Io(format!("failed reading local torrent file: {e}"))
-                })?;
-                return bt
-                    .submit_torrent_bytes_verified(
-                        Bytes::from(bytes),
-                        save_dir,
-                        None,
-                        job.payload_expectation,
-                    )
-                    .await;
-            }
-            if !torrent_url.starts_with("http://")
-                && !torrent_url.starts_with("https://")
-                && std::path::Path::new(torrent_url).exists()
-            {
-                let bytes = tokio::fs::read(torrent_url).await.map_err(|e| {
-                    DownloadError::Io(format!("failed reading local torrent path: {e}"))
-                })?;
-                return bt
-                    .submit_torrent_bytes_verified(
-                        Bytes::from(bytes),
-                        save_dir,
-                        None,
-                        job.payload_expectation,
-                    )
-                    .await;
-            }
-            return bt
-                .submit_magnet_verified(torrent_url, save_dir, None, job.payload_expectation)
-                .await;
-        }
-        if let Some(hash) = &job.request.info_hash {
-            return bt
-                .submit_magnet_verified(
-                    &magnet_from_infohash(hash),
-                    save_dir,
-                    None,
-                    job.payload_expectation,
-                )
-                .await;
-        }
-        Err(DownloadError::InvalidConfig(
-            "no torrent source available for BitTorrent submission".to_owned(),
-        ))
+        bt.submit_request_verified(
+            &job.request,
+            job.torrent_bytes.clone().map(Bytes::from),
+            job.payload_expectation,
+        )
+        .await
     }
 
     async fn submit_to_qbittorrent(

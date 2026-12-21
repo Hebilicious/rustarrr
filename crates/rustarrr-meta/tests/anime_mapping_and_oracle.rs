@@ -1180,4 +1180,68 @@ async fn anilist_ongoing_cour_and_xem_multi_season_packs_are_guarded_accurately(
 
     let after_cour2 = Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).unwrap();
     assert!(evaluate_aired_guard(&pack_s1_2, &merged_title, Some(&map), after_cour2).allowed);
+
+    let partial_xem_eps: Vec<EpisodeMetadata> = (1..=5u32)
+        .map(|ep| EpisodeMetadata {
+            season_number: 1,
+            episode_number: ep,
+            absolute_number: Some(ep),
+            name: Some(format!("Ep {ep}")),
+            air_date: Some(if ep <= 4 {
+                NaiveDate::from_ymd_opt(2026, 4, ep).unwrap()
+            } else {
+                NaiveDate::from_ymd_opt(2026, 5, 1).unwrap()
+            }),
+            canon_status: CanonStatus::Canon,
+        })
+        .collect();
+    let partial_xem = XemMapping {
+        origin: "tvdb".to_owned(),
+        origin_id: 555001,
+        rows: (1..=4u32)
+            .map(|ep| XemRow {
+                tvdb: Some(XemCoordinate {
+                    season: 1,
+                    episode: ep,
+                    absolute: Some(ep),
+                }),
+                scene: Some(XemCoordinate {
+                    season: 1,
+                    episode: ep,
+                    absolute: Some(ep),
+                }),
+                anidb: None,
+            })
+            .collect(),
+    };
+    let partial_xem_title = TitleMetadata {
+        name: "Partial XEM Show".to_owned(),
+        kind: MediaKind::Anime,
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds {
+            tvdb: Some(555001),
+            ..ExternalIds::default()
+        },
+        aired_episode_count: None,
+        episodes: partial_xem_eps,
+    };
+    let partial_map =
+        AnimeEpisodeMap::build(&partial_xem_title.episodes, Some(&partial_xem), &[], None);
+    let partial_s1_pack = parse_release("Partial.XEM.Show.S01.1080p.WEB-DL", MediaKind::Series);
+    let d_partial_xem = evaluate_aired_guard(
+        &partial_s1_pack,
+        &partial_xem_title,
+        Some(&partial_map),
+        now,
+    );
+    assert!(!d_partial_xem.allowed);
+    assert!(matches!(
+        d_partial_xem.rejections.as_slice(),
+        [AiredGuardRejection::SeasonNotFullyAired {
+            season: 1,
+            total_episodes: 5,
+            aired_count: 4,
+        }]
+    ));
 }

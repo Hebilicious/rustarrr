@@ -476,6 +476,57 @@ impl BitTorrentClient {
             .map_err(download_err_to_extension)
     }
 
+    pub async fn submit_request_verified(
+        &self,
+        request: &DownloadRequest,
+        torrent_bytes: Option<Bytes>,
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<DownloadItem> {
+        let save_dir = request.save_dir.as_deref();
+        if let Some(bytes) = torrent_bytes {
+            return self
+                .submit_torrent_bytes_verified(bytes, save_dir, None, expectation)
+                .await;
+        }
+        if let Some(magnet) = &request.magnet_uri {
+            return self
+                .submit_magnet_verified(magnet, save_dir, None, expectation)
+                .await;
+        }
+        if let Some(torrent_url) = &request.torrent_url {
+            if let Some(local_path) = torrent_url.strip_prefix("file://") {
+                let bytes = tokio::fs::read(local_path).await.map_err(|e| {
+                    DownloadError::Io(format!("failed reading local torrent file: {e}"))
+                })?;
+                return self
+                    .submit_torrent_bytes_verified(Bytes::from(bytes), save_dir, None, expectation)
+                    .await;
+            }
+            if !torrent_url.starts_with("http://")
+                && !torrent_url.starts_with("https://")
+                && Path::new(torrent_url).exists()
+            {
+                let bytes = tokio::fs::read(torrent_url).await.map_err(|e| {
+                    DownloadError::Io(format!("failed reading local torrent path: {e}"))
+                })?;
+                return self
+                    .submit_torrent_bytes_verified(Bytes::from(bytes), save_dir, None, expectation)
+                    .await;
+            }
+            return self
+                .submit_magnet_verified(torrent_url, save_dir, None, expectation)
+                .await;
+        }
+        if let Some(hash) = &request.info_hash {
+            return self
+                .submit_magnet_verified(&magnet_from_infohash(hash), save_dir, None, expectation)
+                .await;
+        }
+        Err(DownloadError::Extension(ExtensionError::InvalidInput {
+            message: "download request requires magnet_uri, torrent_url, or info_hash".to_owned(),
+        }))
+    }
+
     pub async fn inspect_torrent(&self, id: &str) -> Result<BitTorrentSnapshot, ExtensionError> {
         let handle = self
             .get_handle(id)
@@ -737,53 +788,9 @@ impl DownloadClient for BitTorrentClient {
     }
 
     async fn submit(&self, request: &DownloadRequest) -> Result<DownloadItem, ExtensionError> {
-        if let Some(magnet) = &request.magnet_uri {
-            return self
-                .submit_magnet(magnet, request.save_dir.as_deref(), None)
-                .await;
-        }
-        if let Some(torrent_url) = &request.torrent_url {
-            if let Some(local_path) = torrent_url.strip_prefix("file://") {
-                let bytes =
-                    tokio::fs::read(local_path)
-                        .await
-                        .map_err(|e| ExtensionError::Internal {
-                            message: format!("failed reading local torrent file: {e}"),
-                        })?;
-                return self
-                    .submit_torrent_bytes(Bytes::from(bytes), request.save_dir.as_deref(), None)
-                    .await;
-            }
-            if !torrent_url.starts_with("http://")
-                && !torrent_url.starts_with("https://")
-                && Path::new(torrent_url).exists()
-            {
-                let bytes =
-                    tokio::fs::read(torrent_url)
-                        .await
-                        .map_err(|e| ExtensionError::Internal {
-                            message: format!("failed reading local torrent path: {e}"),
-                        })?;
-                return self
-                    .submit_torrent_bytes(Bytes::from(bytes), request.save_dir.as_deref(), None)
-                    .await;
-            }
-            return self
-                .submit_magnet(torrent_url, request.save_dir.as_deref(), None)
-                .await;
-        }
-        if let Some(hash) = &request.info_hash {
-            return self
-                .submit_magnet(
-                    &magnet_from_infohash(hash),
-                    request.save_dir.as_deref(),
-                    None,
-                )
-                .await;
-        }
-        Err(ExtensionError::InvalidInput {
-            message: "download request requires magnet_uri, torrent_url, or info_hash".to_owned(),
-        })
+        self.submit_request_verified(request, None, PayloadExpectation::AnyVideo)
+            .await
+            .map_err(download_err_to_extension)
     }
 
     async fn list(&self) -> Result<Vec<DownloadItem>, ExtensionError> {

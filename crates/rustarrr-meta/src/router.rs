@@ -277,10 +277,6 @@ impl MetadataRouter {
             None
         };
 
-        if let Some(cf) = canon_filler {
-            cf.apply_to_title(&mut title);
-        }
-
         let episode_map = if is_cour_scoped {
             let active_cour = fribb_cours
                 .iter()
@@ -308,13 +304,31 @@ impl MetadataRouter {
                     mal_id: title.external_ids.mal,
                     ..FribbEntry::default()
                 });
-            AnimeEpisodeMap::build_for_cour(
+            let map = AnimeEpisodeMap::build_for_cour(
                 &title.episodes,
                 &active_cour,
                 xem.as_ref(),
                 canon_filler,
-            )
+            );
+            if canon_filler.is_some() {
+                for ep in &mut title.episodes {
+                    if ep.season_number == 0 {
+                        if let Some(mapped) = map.tvdb_episode(0, ep.episode_number) {
+                            ep.canon_status = mapped.canon_status;
+                        }
+                    } else if let Some(mapped) = map
+                        .regular_episodes()
+                        .find(|m| m.cour_episode == Some(ep.episode_number))
+                    {
+                        ep.canon_status = mapped.canon_status;
+                    }
+                }
+            }
+            map
         } else {
+            if let Some(cf) = canon_filler {
+                cf.apply_to_title(&mut title);
+            }
             AnimeEpisodeMap::build(&title.episodes, xem.as_ref(), &fribb_cours, canon_filler)
         };
         let episodes_complete = infer_episode_list_completeness(&episode_map, &title)
@@ -415,7 +429,7 @@ impl MetadataRouter {
         sources: &[Arc<dyn MetadataSource>],
         ids: &ExternalIds,
         kind: MediaKind,
-    ) -> Result<TitleMetadata, ExtensionError> {
+    ) -> Result<(TitleMetadata, bool), ExtensionError> {
         if sources.is_empty() {
             return Err(ExtensionError::Unavailable {
                 message: format!(
@@ -425,9 +439,9 @@ impl MetadataRouter {
             });
         }
         let mut last_err = None;
-        for source in sources {
+        for (idx, source) in sources.iter().enumerate() {
             match source.fetch_title(ids, kind).await {
-                Ok(title) => return Ok(title),
+                Ok(title) => return Ok((title, idx == 0)),
                 Err(err) => {
                     last_err = Some(err);
                 }
@@ -525,12 +539,16 @@ impl MetadataSource for MetadataRouter {
             }
         }
 
-        let title = self
+        let (title, is_primary_source) = self
             .fetch_chain(self.config.sources_for(kind), ids, kind)
             .await?;
 
         let mut store_keys = if kind == MediaKind::Anime {
-            anime_store_cache_keys(ids, &title.external_ids)
+            if is_primary_source {
+                anime_store_cache_keys(ids, &title.external_ids)
+            } else {
+                show_cache_keys(&title.external_ids, "anime")
+            }
         } else {
             let mut keys = title_cache_keys(&title.external_ids, kind);
             for key in lookup_keys {
