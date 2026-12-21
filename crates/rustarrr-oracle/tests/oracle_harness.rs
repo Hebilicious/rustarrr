@@ -1,8 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use proptest::prelude::*;
-use rustarrr_domain::{MediaKind, ParsedRelease, QualitySource};
-use rustarrr_oracle::diff::{DiffField, combine_reports, diff_corpus, format_human_summary};
+use rustarrr_domain::{MediaKind, ParsedRelease, QualitySource, Resolution};
+use rustarrr_oracle::diff::{
+    DiffField, IntentionalDeviationKind, combine_reports, diff_corpus, format_human_summary,
+};
 use rustarrr_oracle::privacy;
 use rustarrr_oracle::schema::{CaseOrigin, ExpectationSource, OracleApp, OracleParseAnswer};
 use rustarrr_oracle::{
@@ -310,4 +312,88 @@ fn offline_diff_is_deterministic() {
     for corpus in &first.corpora {
         assert_eq!(corpus.field_accuracy.len(), DiffField::ALL.len());
     }
+}
+
+#[test]
+fn intentional_deviations_separate_honest_parsing_from_regressions() {
+    let dir = default_fixtures_dir();
+    let report = run_offline_diff(&dir, 15, 3).expect("offline diff");
+
+    assert!(report.intentional_deviation_cases > 0);
+    assert_eq!(
+        report.exact_matches + report.intentional_deviation_cases + report.regression_cases,
+        report.total_cases
+    );
+
+    for corpus in &report.corpora {
+        assert!(
+            corpus
+                .intentional_deviations
+                .iter()
+                .any(|d| d.kind == IntentionalDeviationKind::HonestUnknownSource
+                    && !d.provenance.is_empty()
+                    && !d.rationale.is_empty()),
+            "expected honest_unknown_source deviations in {:?}",
+            corpus.oracle_app
+        );
+        assert!(
+            corpus.intentional_deviations.iter().any(|d| d.kind
+                == IntentionalDeviationKind::HonestUnknownResolution
+                && !d.provenance.is_empty()
+                && !d.rationale.is_empty()),
+            "expected honest_unknown_resolution deviations in {:?}",
+            corpus.oracle_app
+        );
+
+        let src_acc = corpus
+            .field_accuracy
+            .iter()
+            .find(|f| f.field == DiffField::QualitySource)
+            .expect("quality_source accuracy");
+        assert_eq!(src_acc.effective_parity_pct, 100.0);
+
+        let res_acc = corpus
+            .field_accuracy
+            .iter()
+            .find(|f| f.field == DiffField::Resolution)
+            .expect("resolution accuracy");
+        assert_eq!(res_acc.effective_parity_pct, 100.0);
+    }
+
+    let sonarr =
+        load_parse_corpus(&dir.join("sonarr_parse_corpus.json")).expect("load sonarr corpus");
+    let lookup: HashMap<(&str, MediaKind), _> = sonarr
+        .cases
+        .iter()
+        .map(|c| ((c.raw_title.as_str(), c.media_kind), &c.expected))
+        .collect();
+
+    let broken_hdtv = diff_corpus(&sonarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
+        if title.to_ascii_lowercase().contains("hdtv") {
+            parsed.quality.source = QualitySource::Unknown;
+            parsed.quality.resolution = Resolution::Unknown;
+        }
+        parsed
+    });
+
+    assert!(
+        broken_hdtv.intentional_deviations.is_empty(),
+        "dropping explicit HDTV/resolution tokens must never classify as intentional deviation: {:?}",
+        broken_hdtv.intentional_deviations
+    );
+    assert!(
+        broken_hdtv
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::QualitySource && b.category == "Tv->Unknown"),
+        "explicit HDTV dropped to Unknown must be reported as a regression"
+    );
+    assert!(
+        broken_hdtv
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::Resolution),
+        "explicit resolution dropped to Unknown must be reported as a regression"
+    );
 }

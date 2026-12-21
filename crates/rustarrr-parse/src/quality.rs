@@ -59,7 +59,7 @@ pub fn parse_quality(meta: &str, kind: MediaKind, anime_version: u8) -> Quality 
     let explicit_res = detect_resolution(meta);
     let is_movie = matches!(kind, MediaKind::Movie);
 
-    let (source, resolution) = if is_movie && RE_BR_DISK.is_match(meta) {
+    let (source, resolution) = if RE_BR_DISK.is_match(meta) {
         (QualitySource::BrDisk, Resolution::Fhd1080)
     } else if is_movie && RE_CAM.is_match(meta) {
         (QualitySource::Cam, Resolution::Unknown)
@@ -72,56 +72,19 @@ pub fn parse_quality(meta: &str, kind: MediaKind, anime_version: u8) -> Quality 
     } else if RE_REMUX.is_match(meta)
         && (RE_BLURAY.is_match(meta) || explicit_res != Resolution::Unknown)
     {
-        let res = if explicit_res == Resolution::Unknown {
-            Resolution::Fhd1080
-        } else {
-            explicit_res
-        };
-        (QualitySource::BlurayRaw, res)
+        (QualitySource::BlurayRaw, explicit_res)
     } else if RE_BLURAY.is_match(meta) {
-        let res = if explicit_res == Resolution::Unknown && !is_movie {
-            Resolution::Hd720
-        } else {
-            explicit_res
-        };
-        (QualitySource::Bluray, res)
+        (QualitySource::Bluray, explicit_res)
     } else if RE_WEBRIP.is_match(meta) {
-        let res = if explicit_res == Resolution::Unknown {
-            Resolution::Sd480
-        } else {
-            explicit_res
-        };
-        (QualitySource::WebRip, res)
+        (QualitySource::WebRip, explicit_res)
     } else if RE_WEBDL.is_match(meta) && !RE_WEBDL_RIP.is_match(meta) {
-        let res = if explicit_res == Resolution::Unknown {
-            Resolution::Sd480
-        } else {
-            explicit_res
-        };
-        (QualitySource::WebDl, res)
+        (QualitySource::WebDl, explicit_res)
     } else if RE_TV.is_match(meta) {
-        let res = if explicit_res == Resolution::Unknown {
-            Resolution::Sd480
-        } else {
-            explicit_res
-        };
-        (QualitySource::Tv, res)
-    } else if RE_DVDSCR.is_match(meta) {
-        let res = if explicit_res == Resolution::Unknown {
-            Resolution::Sd480
-        } else {
-            explicit_res
-        };
-        (QualitySource::Dvd, res)
-    } else if RE_DVD.is_match(meta) {
-        let res = if explicit_res == Resolution::Unknown && !is_movie {
-            Resolution::Sd480
-        } else {
-            explicit_res
-        };
-        (QualitySource::Dvd, res)
-    } else if explicit_res != Resolution::Unknown {
         (QualitySource::Tv, explicit_res)
+    } else if RE_DVDSCR.is_match(meta) || RE_DVD.is_match(meta) {
+        (QualitySource::Dvd, explicit_res)
+    } else if explicit_res != Resolution::Unknown {
+        (QualitySource::Unknown, explicit_res)
     } else {
         (QualitySource::Unknown, Resolution::Unknown)
     };

@@ -108,6 +108,65 @@ fn default_min_upgrade_format_score() -> i32 {
     1
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoringMode {
+    #[default]
+    QualityFirst,
+    NativeAttributeWeighted,
+    ScoreFirst,
+}
+
+impl ScoringMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::QualityFirst => "quality_first",
+            Self::NativeAttributeWeighted => "native_attribute_weighted",
+            Self::ScoreFirst => "score_first",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProperUpgradePolicy {
+    #[default]
+    LegacyAnyGroup,
+    SameGroupOrHigherScore,
+    HigherScoreOnly,
+    Disabled,
+}
+
+impl ProperUpgradePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyAnyGroup => "legacy_any_group",
+            Self::SameGroupOrHigherScore => "same_group_or_higher_score",
+            Self::HigherScoreOnly => "higher_score_only",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MultiSeasonPolicy {
+    #[default]
+    AllContainedWanted,
+    AnyWantedOverlap,
+    ExactMatch,
+}
+
+impl MultiSeasonPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AllContainedWanted => "all_contained_wanted",
+            Self::AnyWantedOverlap => "any_wanted_overlap",
+            Self::ExactMatch => "exact_match",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QualityProfile {
     pub name: String,
@@ -119,6 +178,61 @@ pub struct QualityProfile {
     pub min_upgrade_format_score: i32,
     pub items: Vec<QualityProfileItem>,
     pub format_scores: BTreeMap<String, i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeQualityProfile {
+    #[serde(flatten)]
+    pub profile: QualityProfile,
+    #[serde(default)]
+    pub scoring_mode: ScoringMode,
+    #[serde(default)]
+    pub proper_upgrade_policy: ProperUpgradePolicy,
+    #[serde(default)]
+    pub multi_season_policy: MultiSeasonPolicy,
+    #[serde(default)]
+    pub quality_weights: BTreeMap<String, i32>,
+}
+
+impl NativeQualityProfile {
+    pub fn from_legacy(profile: QualityProfile) -> Self {
+        Self {
+            profile,
+            scoring_mode: ScoringMode::QualityFirst,
+            proper_upgrade_policy: ProperUpgradePolicy::LegacyAnyGroup,
+            multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
+            quality_weights: BTreeMap::new(),
+        }
+    }
+
+    pub fn native(
+        name: impl Into<String>,
+        items: Vec<QualityProfileItem>,
+        quality_weights: BTreeMap<String, i32>,
+    ) -> Self {
+        Self {
+            profile: QualityProfile {
+                name: name.into(),
+                upgrade_allowed: true,
+                cutoff_name: None,
+                min_format_score: 0,
+                cutoff_format_score: 10_000,
+                min_upgrade_format_score: 1,
+                items,
+                format_scores: BTreeMap::new(),
+            },
+            scoring_mode: ScoringMode::NativeAttributeWeighted,
+            proper_upgrade_policy: ProperUpgradePolicy::SameGroupOrHigherScore,
+            multi_season_policy: MultiSeasonPolicy::AllContainedWanted,
+            quality_weights,
+        }
+    }
+}
+
+impl From<QualityProfile> for NativeQualityProfile {
+    fn from(profile: QualityProfile) -> Self {
+        Self::from_legacy(profile)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +262,18 @@ pub struct ReleaseEvaluationInput {
     #[serde(default)]
     pub assume_original_language_if_unknown: bool,
     pub existing: Option<ExistingRelease>,
+    #[serde(default)]
+    pub existing_release_group: Option<String>,
+    #[serde(default)]
+    pub wanted_seasons: Vec<u32>,
+    #[serde(default)]
+    pub scoring_mode: Option<ScoringMode>,
+    #[serde(default)]
+    pub proper_upgrade_policy: Option<ProperUpgradePolicy>,
+    #[serde(default)]
+    pub multi_season_policy: Option<MultiSeasonPolicy>,
+    #[serde(default)]
+    pub quality_weights: BTreeMap<String, i32>,
 }
 
 impl ReleaseEvaluationInput {
@@ -163,7 +289,17 @@ impl ReleaseEvaluationInput {
             original_language: None,
             assume_original_language_if_unknown: false,
             existing: None,
+            existing_release_group: None,
+            wanted_seasons: Vec::new(),
+            scoring_mode: None,
+            proper_upgrade_policy: None,
+            multi_season_policy: None,
+            quality_weights: BTreeMap::new(),
         }
+    }
+
+    pub fn native(release: ParsedRelease) -> Self {
+        Self::new(AppDialect::Radarr, release)
     }
 
     pub fn effective_resolution_px(&self) -> u32 {
@@ -176,6 +312,10 @@ impl ReleaseEvaluationInput {
             .unwrap_or_else(|| QualityModifier::infer_from_source(self.release.quality.source))
     }
 
+    pub fn effective_source_name(&self) -> &'static str {
+        canonical_source_name(self.release.quality.source, self.effective_modifier())
+    }
+
     pub fn effective_quality_name(&self) -> String {
         self.quality_name.clone().unwrap_or_else(|| {
             canonical_quality_name(
@@ -184,6 +324,23 @@ impl ReleaseEvaluationInput {
                 Some(self.effective_modifier()),
             )
         })
+    }
+
+    pub fn effective_native_quality_name(&self) -> String {
+        self.quality_name.clone().unwrap_or_else(|| {
+            canonical_native_quality_name(&self.release.quality, Some(self.effective_modifier()))
+        })
+    }
+
+    pub fn effective_seasons(&self) -> Vec<u32> {
+        if !self.release.seasons.is_empty() {
+            let mut seasons = self.release.seasons.clone();
+            seasons.sort_unstable();
+            seasons.dedup();
+            seasons
+        } else {
+            self.release.season.into_iter().collect()
+        }
     }
 
     pub fn effective_languages(&self) -> Vec<String> {
@@ -261,6 +418,72 @@ pub fn resolution_px(resolution: Resolution) -> u32 {
         Resolution::Hd720 => 720,
         Resolution::Fhd1080 => 1080,
         Resolution::Uhd2160 => 2160,
+    }
+}
+
+pub fn canonical_source_name(source: QualitySource, modifier: QualityModifier) -> &'static str {
+    match (source, modifier) {
+        (QualitySource::BlurayRaw, _) | (QualitySource::Bluray, QualityModifier::Remux) => {
+            "bluray_remux"
+        }
+        (QualitySource::BrDisk, _) | (QualitySource::Bluray, QualityModifier::BrDisk) => "br_disk",
+        (QualitySource::Tv, QualityModifier::RawHd) => "tv_raw",
+        (QualitySource::Bluray, _) => "bluray",
+        (QualitySource::WebDl, _) => "web_dl",
+        (QualitySource::WebRip, _) => "web_rip",
+        (QualitySource::Tv, _) => "tv",
+        (QualitySource::Dvd, _) => "dvd",
+        (QualitySource::Cam, _) => "cam",
+        (QualitySource::Telesync, _) => "telesync",
+        (QualitySource::Telecine, _) => "telecine",
+        (QualitySource::Workprint, _) => "workprint",
+        (QualitySource::Unknown, _) => "unknown",
+    }
+}
+
+fn resolution_label(resolution: Resolution) -> &'static str {
+    match resolution {
+        Resolution::Unknown => "Unknown",
+        Resolution::Sd480 => "480p",
+        Resolution::Sd576 => "576p",
+        Resolution::Hd720 => "720p",
+        Resolution::Fhd1080 => "1080p",
+        Resolution::Uhd2160 => "2160p",
+    }
+}
+
+pub fn canonical_native_quality_name(
+    quality: &Quality,
+    modifier: Option<QualityModifier>,
+) -> String {
+    let modifier = modifier.unwrap_or_else(|| QualityModifier::infer_from_source(quality.source));
+    let source = canonical_source_name(quality.source, modifier);
+
+    match (source, quality.resolution, modifier) {
+        ("unknown", Resolution::Unknown, _) => "Unknown".to_owned(),
+        ("unknown", res, _) => format!("Unknown-{}", resolution_label(res)),
+        ("workprint", _, _) => "WORKPRINT".to_owned(),
+        ("cam", _, _) => "CAM".to_owned(),
+        ("telesync", _, _) => "TELESYNC".to_owned(),
+        ("telecine", _, _) => "TELECINE".to_owned(),
+        ("br_disk", _, _) => "BR-DISK".to_owned(),
+        ("tv_raw", _, _) => "Raw-HD".to_owned(),
+        ("dvd", _, QualityModifier::Regional) => "REGIONAL".to_owned(),
+        ("dvd", _, QualityModifier::Screener) => "DVDSCR".to_owned(),
+        ("dvd", _, QualityModifier::Remux) => "DVD-R".to_owned(),
+        ("dvd", _, _) => "DVD".to_owned(),
+        ("bluray_remux", Resolution::Unknown, _) => "Remux-Unknown".to_owned(),
+        ("bluray_remux", res, _) => format!("Remux-{}", resolution_label(res)),
+        ("bluray", Resolution::Unknown, _) => "Bluray-Unknown".to_owned(),
+        ("bluray", res, _) => format!("Bluray-{}", resolution_label(res)),
+        ("web_dl", Resolution::Unknown, _) => "WEBDL-Unknown".to_owned(),
+        ("web_dl", res, _) => format!("WEBDL-{}", resolution_label(res)),
+        ("web_rip", Resolution::Unknown, _) => "WEBRip-Unknown".to_owned(),
+        ("web_rip", res, _) => format!("WEBRip-{}", resolution_label(res)),
+        ("tv", Resolution::Unknown, _) => "HDTV-Unknown".to_owned(),
+        ("tv", Resolution::Sd480 | Resolution::Sd576, _) => "SDTV".to_owned(),
+        ("tv", res, _) => format!("HDTV-{}", resolution_label(res)),
+        _ => "Unknown".to_owned(),
     }
 }
 

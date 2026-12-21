@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use rustarrr_domain::{ParsedRelease, Quality, QualitySource, Resolution};
+use rustarrr_domain::{ParsedRelease, Quality, QualitySource, ReleaseType, Resolution};
 use rustarrr_policy::{
-    AppDialect, CfSpecification, CustomFormatSpec, ExistingRelease, PlayCacheEntry,
-    PlaysCacheInput, PlaysCachePolicy, QualityProfile, QualityProfileItem, ReleaseEvaluationInput,
-    ScoringEngine,
+    AppDialect, CfSpecification, CustomFormatSpec, ExistingRelease, MultiSeasonPolicy,
+    NativeQualityProfile, PlayCacheEntry, PlaysCacheInput, PlaysCachePolicy, ProperUpgradePolicy,
+    QualityProfile, QualityProfileItem, ReleaseEvaluationInput, ScoringEngine, ScoringMode,
 };
 use serde_json::json;
 
@@ -455,5 +455,104 @@ proptest! {
             prop_assert_eq!(plan.freed_bytes, evictable_total);
             prop_assert!(plan.over_cap_after_eviction);
         }
+    }
+
+    #[test]
+    fn native_scoring_proper_policy_and_multi_season_packs_match_reference_model(
+        pack_mask in 1u8..64,
+        wanted_mask in 0u8..64,
+        policy_idx in 0u8..3,
+        same_group in any::<bool>(),
+        cand_proper in any::<bool>(),
+        cand_weight in 0i32..=2000,
+        ex_score in 0i32..=2500,
+        cutoff_score in 0i32..=2500,
+        min_upgrade in 1i32..=200,
+    ) {
+        let multi_season_policy = match policy_idx {
+            0 => MultiSeasonPolicy::AllContainedWanted,
+            1 => MultiSeasonPolicy::AnyWantedOverlap,
+            _ => MultiSeasonPolicy::ExactMatch,
+        };
+        let pack_seasons: Vec<u32> = (0..6u32).filter(|i| (pack_mask & (1 << i)) != 0).map(|i| i + 1).collect();
+        let wanted_seasons: Vec<u32> = (0..6u32).filter(|i| (wanted_mask & (1 << i)) != 0).map(|i| i + 1).collect();
+
+        let mut profile = NativeQualityProfile::native(
+            "PropNative",
+            vec![
+                QualityProfileItem::leaf("WEBDL-1080p", true),
+                QualityProfileItem::leaf("Bluray-1080p", true),
+            ],
+            BTreeMap::from([("WEBDL-1080p".to_owned(), cand_weight)]),
+        );
+        profile.scoring_mode = ScoringMode::NativeAttributeWeighted;
+        profile.proper_upgrade_policy = ProperUpgradePolicy::SameGroupOrHigherScore;
+        profile.multi_season_policy = multi_season_policy;
+        profile.profile.cutoff_format_score = cutoff_score;
+        profile.profile.min_upgrade_format_score = min_upgrade;
+
+        let engine = ScoringEngine::from_rego_modules(vec![]).expect("compile engine");
+        let release = ParsedRelease {
+            raw_title: "Show.S01.1080p.WEB-DL-GRP".to_owned(),
+            season: pack_seasons.first().copied(),
+            seasons: pack_seasons.clone(),
+            release_type: ReleaseType::SeasonPack,
+            quality: Quality {
+                source: QualitySource::WebDl,
+                resolution: Resolution::Fhd1080,
+                proper: cand_proper,
+                ..Quality::default()
+            },
+            release_group: Some(if same_group { "NTb" } else { "Other" }.to_owned()),
+            ..ParsedRelease::default()
+        };
+        let mut input = ReleaseEvaluationInput::native(release);
+        input.wanted_seasons = wanted_seasons.clone();
+        input.existing = Some(ExistingRelease {
+            quality_name: "WEBDL-1080p".to_owned(),
+            cf_score: ex_score,
+            proper: false,
+            repack: false,
+            real: 0,
+        });
+        input.existing_release_group = Some("NTb".to_owned());
+
+        let decision = engine.evaluate_native(&profile, &input).expect("eval native");
+        prop_assert_eq!(
+            decision.matched_rules.iter().map(|r| r.score).sum::<i32>(),
+            decision.total_score
+        );
+        prop_assert_eq!(decision.total_score, cand_weight);
+
+        let is_rev_upgrade = cand_proper && ((same_group && cand_weight >= ex_score) || cand_weight > ex_score);
+        let mut expected_rejs = Vec::new();
+        if !is_rev_upgrade {
+            if ex_score >= cutoff_score {
+                expected_rejs.push("cf_score_cutoff_already_met".to_owned());
+            } else if cand_weight - ex_score < min_upgrade {
+                expected_rejs.push("not_an_upgrade_cf_score".to_owned());
+            }
+        }
+        if !wanted_seasons.is_empty() {
+            let p_set: BTreeSet<u32> = pack_seasons.iter().copied().collect();
+            let w_set: BTreeSet<u32> = wanted_seasons.iter().copied().collect();
+            let has_overlap = !p_set.is_disjoint(&w_set);
+            if !has_overlap {
+                expected_rejs.push("pack_no_wanted_seasons".to_owned());
+            } else {
+                if matches!(
+                    multi_season_policy,
+                    MultiSeasonPolicy::AllContainedWanted | MultiSeasonPolicy::ExactMatch
+                ) && !p_set.is_subset(&w_set)
+                {
+                    expected_rejs.push("pack_contains_unwanted_seasons".to_owned());
+                }
+                if multi_season_policy == MultiSeasonPolicy::ExactMatch && !w_set.is_subset(&p_set) {
+                    expected_rejs.push("pack_missing_wanted_seasons".to_owned());
+                }
+            }
+        }
+        prop_assert_eq!(&decision.rejections, &expected_rejs);
+        prop_assert_eq!(decision.accepted, expected_rejs.is_empty());
     }
 }

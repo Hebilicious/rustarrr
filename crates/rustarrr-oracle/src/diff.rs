@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use rustarrr_domain::{MediaKind, ParsedRelease, Quality};
+use rustarrr_domain::{MediaKind, ParsedRelease, Quality, QualitySource, ReleaseType, Resolution};
 use serde::{Deserialize, Serialize};
 
 use crate::schema::{OracleApp, OracleParseAnswer, ParseCorpusFixture};
@@ -57,12 +57,51 @@ impl DiffField {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntentionalDeviationKind {
+    HonestUnknownSource,
+    HonestUnknownResolution,
+    MultiSeasonPackClassification,
+}
+
+impl IntentionalDeviationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HonestUnknownSource => "honest_unknown_source",
+            Self::HonestUnknownResolution => "honest_unknown_resolution",
+            Self::MultiSeasonPackClassification => "multi_season_pack_classification",
+        }
+    }
+
+    pub fn rationale(self) -> &'static str {
+        match self {
+            Self::HonestUnknownSource => {
+                "Resolution-only releases without a source token emit QualitySource::Unknown instead of legacy *arr fabricated QualitySource::Tv (HDTV)."
+            }
+            Self::HonestUnknownResolution => {
+                "Bare source-only releases without a resolution token emit Resolution::Unknown instead of legacy *arr fabricated Sd480/Hd720."
+            }
+            Self::MultiSeasonPackClassification => {
+                "Multi-season pack titles classify as ReleaseType::SeasonPack with populated seasons instead of legacy Sonarr SingleEpisode."
+            }
+        }
+    }
+
+    pub fn provenance(self) -> &'static str {
+        "RARR-25: shift-left outcome-based honest parsing"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldAccuracy {
     pub field: DiffField,
     pub matched: usize,
+    #[serde(default)]
+    pub intentional_deviations: usize,
     pub total: usize,
     pub parity_pct: f64,
+    pub effective_parity_pct: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +120,16 @@ pub struct MismatchBucket {
     pub samples: Vec<MismatchSample>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntentionalDeviationBucket {
+    pub kind: IntentionalDeviationKind,
+    pub field: DiffField,
+    pub rationale: String,
+    pub provenance: String,
+    pub count: usize,
+    pub samples: Vec<MismatchSample>,
+}
+
 pub const UNSUPPORTED_ORACLE_R1_FIELDS: &[&str] =
     &["video_codec", "hdr", "audio_codec", "audio_channels"];
 
@@ -91,8 +140,12 @@ pub struct CorpusDiffReport {
     pub total_cases: usize,
     pub exact_matches: usize,
     pub parity_pct: f64,
+    pub intentional_deviation_cases: usize,
+    pub effective_parity_pct: f64,
+    pub regression_cases: usize,
     pub unsupported_oracle_fields: Vec<String>,
     pub field_accuracy: Vec<FieldAccuracy>,
+    pub intentional_deviations: Vec<IntentionalDeviationBucket>,
     pub top_mismatches: Vec<MismatchBucket>,
 }
 
@@ -101,6 +154,9 @@ pub struct CombinedDiffReport {
     pub total_cases: usize,
     pub exact_matches: usize,
     pub parity_pct: f64,
+    pub intentional_deviation_cases: usize,
+    pub effective_parity_pct: f64,
+    pub regression_cases: usize,
     pub corpora: Vec<CorpusDiffReport>,
 }
 
@@ -115,41 +171,81 @@ where
 {
     let mut field_matches: BTreeMap<DiffField, usize> =
         DiffField::ALL.iter().map(|&f| (f, 0)).collect();
+    let mut field_intentional: BTreeMap<DiffField, usize> =
+        DiffField::ALL.iter().map(|&f| (f, 0)).collect();
     let mut buckets: BTreeMap<(DiffField, String), MismatchBucket> = BTreeMap::new();
+    let mut deviation_buckets: BTreeMap<
+        (IntentionalDeviationKind, DiffField),
+        IntentionalDeviationBucket,
+    > = BTreeMap::new();
 
     let total_cases = fixture.cases.len();
     let mut exact_matches = 0usize;
+    let mut intentional_deviation_cases = 0usize;
+    let mut regression_cases = 0usize;
 
     for case in &fixture.cases {
         let actual = parse_fn(&case.raw_title, case.media_kind);
-        let diffs = compare_fields(&case.expected, &actual);
+        let diffs = compare_fields(&case.raw_title, &case.expected, &actual);
 
         if diffs.is_empty() {
             exact_matches += 1;
+        } else if diffs.iter().all(|d| d.intentional_deviation.is_some()) {
+            intentional_deviation_cases += 1;
+        } else {
+            regression_cases += 1;
         }
 
         for &field in DiffField::ALL {
-            if !diffs.iter().any(|d| d.field == field) {
+            let mut saw_diff = false;
+            let mut saw_regression = false;
+            for d in diffs.iter().filter(|d| d.field == field) {
+                saw_diff = true;
+                if d.intentional_deviation.is_none() {
+                    saw_regression = true;
+                }
+            }
+            if !saw_diff {
                 *field_matches.entry(field).or_default() += 1;
+            } else if !saw_regression {
+                *field_intentional.entry(field).or_default() += 1;
             }
         }
 
         for diff in diffs {
-            let key = (diff.field, diff.category.clone());
-            let bucket = buckets.entry(key).or_insert_with(|| MismatchBucket {
-                category: diff.category,
-                field: diff.field,
-                count: 0,
-                samples: Vec::new(),
-            });
-            bucket.count += 1;
-            if bucket.samples.len() < samples_per_bucket {
-                bucket.samples.push(MismatchSample {
-                    case_id: case.id.clone(),
-                    raw_title: case.raw_title.clone(),
-                    expected: diff.expected,
-                    actual: diff.actual,
+            let sample = MismatchSample {
+                case_id: case.id.clone(),
+                raw_title: case.raw_title.clone(),
+                expected: diff.expected,
+                actual: diff.actual,
+            };
+            if let Some(kind) = diff.intentional_deviation {
+                let bucket = deviation_buckets
+                    .entry((kind, diff.field))
+                    .or_insert_with(|| IntentionalDeviationBucket {
+                        kind,
+                        field: diff.field,
+                        rationale: kind.rationale().to_owned(),
+                        provenance: kind.provenance().to_owned(),
+                        count: 0,
+                        samples: Vec::new(),
+                    });
+                bucket.count += 1;
+                if bucket.samples.len() < samples_per_bucket {
+                    bucket.samples.push(sample);
+                }
+            } else {
+                let key = (diff.field, diff.category.clone());
+                let bucket = buckets.entry(key).or_insert_with(|| MismatchBucket {
+                    category: diff.category,
+                    field: diff.field,
+                    count: 0,
+                    samples: Vec::new(),
                 });
+                bucket.count += 1;
+                if bucket.samples.len() < samples_per_bucket {
+                    bucket.samples.push(sample);
+                }
             }
         }
     }
@@ -158,14 +254,26 @@ where
         .iter()
         .map(|&field| {
             let matched = field_matches.get(&field).copied().unwrap_or(0);
+            let intentional = field_intentional.get(&field).copied().unwrap_or(0);
             FieldAccuracy {
                 field,
                 matched,
+                intentional_deviations: intentional,
                 total: total_cases,
                 parity_pct: pct(matched, total_cases),
+                effective_parity_pct: pct(matched + intentional, total_cases),
             }
         })
         .collect();
+
+    let mut intentional_deviations: Vec<IntentionalDeviationBucket> =
+        deviation_buckets.into_values().collect();
+    intentional_deviations.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| a.field.cmp(&b.field))
+    });
 
     let mut top_mismatches: Vec<MismatchBucket> = buckets.into_values().collect();
     top_mismatches.sort_by(|a, b| {
@@ -182,11 +290,15 @@ where
         total_cases,
         exact_matches,
         parity_pct: pct(exact_matches, total_cases),
+        intentional_deviation_cases,
+        effective_parity_pct: pct(exact_matches + intentional_deviation_cases, total_cases),
+        regression_cases,
         unsupported_oracle_fields: UNSUPPORTED_ORACLE_R1_FIELDS
             .iter()
             .map(|s| (*s).to_owned())
             .collect(),
         field_accuracy,
+        intentional_deviations,
         top_mismatches,
     }
 }
@@ -194,10 +306,16 @@ where
 pub fn combine_reports(corpora: Vec<CorpusDiffReport>) -> CombinedDiffReport {
     let total_cases: usize = corpora.iter().map(|c| c.total_cases).sum();
     let exact_matches: usize = corpora.iter().map(|c| c.exact_matches).sum();
+    let intentional_deviation_cases: usize =
+        corpora.iter().map(|c| c.intentional_deviation_cases).sum();
+    let regression_cases: usize = corpora.iter().map(|c| c.regression_cases).sum();
     CombinedDiffReport {
         total_cases,
         exact_matches,
         parity_pct: pct(exact_matches, total_cases),
+        intentional_deviation_cases,
+        effective_parity_pct: pct(exact_matches + intentional_deviation_cases, total_cases),
+        regression_cases,
         corpora,
     }
 }
@@ -206,19 +324,27 @@ pub fn format_human_summary(report: &CombinedDiffReport) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Oracle Parity Summary: {}/{} exact matches ({:.2}%)",
-        report.exact_matches, report.total_cases, report.parity_pct
+        "Oracle Parity Summary: {}/{} exact matches ({:.2}%), {} intentional deviations -> {:.2}% effective, {} regressions",
+        report.exact_matches,
+        report.total_cases,
+        report.parity_pct,
+        report.intentional_deviation_cases,
+        report.effective_parity_pct,
+        report.regression_cases
     );
 
     for corpus in &report.corpora {
         let _ = writeln!(
             out,
-            "\n[{:?} {}] {}/{} exact ({:.2}%)",
+            "\n[{:?} {}] {}/{} exact ({:.2}%), {} intentional deviations -> {:.2}% effective, {} regressions",
             corpus.oracle_app,
             corpus.oracle_version,
             corpus.exact_matches,
             corpus.total_cases,
-            corpus.parity_pct
+            corpus.parity_pct,
+            corpus.intentional_deviation_cases,
+            corpus.effective_parity_pct,
+            corpus.regression_cases
         );
         if !corpus.unsupported_oracle_fields.is_empty() {
             let _ = writeln!(
@@ -229,17 +355,51 @@ pub fn format_human_summary(report: &CombinedDiffReport) -> String {
         }
         let _ = writeln!(out, "  Per-field accuracy:");
         for fa in &corpus.field_accuracy {
-            let _ = writeln!(
-                out,
-                "    {:18} {:4}/{:<4} ({:6.2}%)",
-                fa.field.as_str(),
-                fa.matched,
-                fa.total,
-                fa.parity_pct
-            );
+            if fa.intentional_deviations > 0 {
+                let _ = writeln!(
+                    out,
+                    "    {:18} {:4}/{:<4} ({:6.2}%, +{} intentional -> {:6.2}%)",
+                    fa.field.as_str(),
+                    fa.matched,
+                    fa.total,
+                    fa.parity_pct,
+                    fa.intentional_deviations,
+                    fa.effective_parity_pct
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    {:18} {:4}/{:<4} ({:6.2}%)",
+                    fa.field.as_str(),
+                    fa.matched,
+                    fa.total,
+                    fa.parity_pct
+                );
+            }
+        }
+        if !corpus.intentional_deviations.is_empty() {
+            let _ = writeln!(out, "  Intentional outcome-based deviations:");
+            for bucket in &corpus.intentional_deviations {
+                let _ = writeln!(
+                    out,
+                    "    {:4}x [{}] {} ({})",
+                    bucket.count,
+                    bucket.field.as_str(),
+                    bucket.kind.as_str(),
+                    bucket.provenance
+                );
+                let _ = writeln!(out, "          rationale: {}", bucket.rationale);
+                for sample in &bucket.samples {
+                    let _ = writeln!(
+                        out,
+                        "          {} | legacy_oracle={} rustarrr={} | {}",
+                        sample.case_id, sample.expected, sample.actual, sample.raw_title
+                    );
+                }
+            }
         }
         if !corpus.top_mismatches.is_empty() {
-            let _ = writeln!(out, "  Top mismatch buckets:");
+            let _ = writeln!(out, "  Regression mismatch buckets:");
             for bucket in &corpus.top_mismatches {
                 let _ = writeln!(
                     out,
@@ -267,10 +427,18 @@ struct FieldDiff {
     category: String,
     expected: String,
     actual: String,
+    intentional_deviation: Option<IntentionalDeviationKind>,
 }
 
-fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<FieldDiff> {
+fn compare_fields(
+    raw_title: &str,
+    expected: &OracleParseAnswer,
+    actual: &ParsedRelease,
+) -> Vec<FieldDiff> {
     let mut diffs = Vec::new();
+    let is_multi_season_pack_deviation = actual.release_type == ReleaseType::SeasonPack
+        && actual.seasons.len() > 1
+        && expected.release_type != ReleaseType::SeasonPack;
 
     if !eq_ci_trimmed(&expected.title, &actual.title) {
         let category = if actual.title.trim().is_empty() && !expected.title.trim().is_empty() {
@@ -280,11 +448,23 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
         } else {
             "title_mismatch".to_owned()
         };
+        let exp_lower = expected.title.trim().to_ascii_lowercase();
+        let act_lower = actual.title.trim().to_ascii_lowercase();
+        let intentional_deviation = if is_multi_season_pack_deviation
+            && !act_lower.is_empty()
+            && exp_lower.starts_with(&act_lower)
+            && exp_lower.ends_with("season")
+        {
+            Some(IntentionalDeviationKind::MultiSeasonPackClassification)
+        } else {
+            None
+        };
         diffs.push(FieldDiff {
             field: DiffField::Title,
             category,
             expected: expected.title.clone(),
             actual: actual.title.clone(),
+            intentional_deviation,
         });
     }
 
@@ -299,6 +479,7 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: category.to_owned(),
             expected: fmt_opt(expected.year),
             actual: fmt_opt(actual.year),
+            intentional_deviation: None,
         });
     }
 
@@ -313,6 +494,7 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: category.to_owned(),
             expected: fmt_opt(expected.season),
             actual: fmt_opt(actual.season),
+            intentional_deviation: None,
         });
     }
 
@@ -324,11 +506,21 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             (true, false) => "unexpected_episodes",
             _ => "wrong_episodes",
         };
+        let intentional_deviation = if is_multi_season_pack_deviation
+            && act_eps.is_empty()
+            && exp_eps.len() == 1
+            && actual.seasons.get(1).copied() == exp_eps.first().copied()
+        {
+            Some(IntentionalDeviationKind::MultiSeasonPackClassification)
+        } else {
+            None
+        };
         diffs.push(FieldDiff {
             field: DiffField::Episodes,
             category: category.to_owned(),
             expected: format!("{exp_eps:?}"),
             actual: format!("{act_eps:?}"),
+            intentional_deviation,
         });
     }
 
@@ -345,28 +537,54 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: category.to_owned(),
             expected: format!("{exp_abs:?}"),
             actual: format!("{act_abs:?}"),
+            intentional_deviation: None,
         });
     }
 
     if expected.release_type != actual.release_type {
+        let intentional_deviation = if is_multi_season_pack_deviation {
+            Some(IntentionalDeviationKind::MultiSeasonPackClassification)
+        } else {
+            None
+        };
         diffs.push(FieldDiff {
             field: DiffField::ReleaseType,
             category: format!("{:?}->{:?}", expected.release_type, actual.release_type),
             expected: format!("{:?}", expected.release_type),
             actual: format!("{:?}", actual.release_type),
+            intentional_deviation,
         });
     }
 
     if expected.quality.source != actual.quality.source {
+        let intentional_deviation = if expected.quality.source == QualitySource::Tv
+            && actual.quality.source == QualitySource::Unknown
+            && actual.quality.resolution != Resolution::Unknown
+            && !has_explicit_tv_source_token(raw_title)
+        {
+            Some(IntentionalDeviationKind::HonestUnknownSource)
+        } else {
+            None
+        };
         diffs.push(FieldDiff {
             field: DiffField::QualitySource,
             category: format!("{:?}->{:?}", expected.quality.source, actual.quality.source),
             expected: format!("{:?}", expected.quality.source),
             actual: format!("{:?}", actual.quality.source),
+            intentional_deviation,
         });
     }
 
     if expected.quality.resolution != actual.quality.resolution {
+        let intentional_deviation = if actual.quality.resolution == Resolution::Unknown
+            && expected.quality.resolution != Resolution::Unknown
+            && actual.quality.source != QualitySource::Unknown
+            && !has_explicit_resolution_token(raw_title)
+        {
+            Some(IntentionalDeviationKind::HonestUnknownResolution)
+        } else {
+            None
+        };
         diffs.push(FieldDiff {
             field: DiffField::Resolution,
             category: format!(
@@ -375,6 +593,7 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             ),
             expected: format!("{:?}", expected.quality.resolution),
             actual: format!("{:?}", actual.quality.resolution),
+            intentional_deviation,
         });
     }
 
@@ -386,6 +605,7 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: format!("{exp_rev}->{act_rev}"),
             expected: exp_rev,
             actual: act_rev,
+            intentional_deviation: None,
         });
     }
 
@@ -403,6 +623,7 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: category.to_owned(),
             expected: fmt_opt_str(expected.release_group.as_deref()),
             actual: fmt_opt_str(actual.release_group.as_deref()),
+            intentional_deviation: None,
         });
     }
 
@@ -419,6 +640,7 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: category.to_owned(),
             expected: format!("{exp_langs:?}"),
             actual: format!("{act_langs:?}"),
+            intentional_deviation: None,
         });
     }
 
@@ -433,10 +655,46 @@ fn compare_fields(expected: &OracleParseAnswer, actual: &ParsedRelease) -> Vec<F
             category: category.to_owned(),
             expected: fmt_opt_str(expected.edition.as_deref()),
             actual: fmt_opt_str(actual.edition.as_deref()),
+            intentional_deviation: None,
         });
     }
 
     diffs
+}
+
+fn has_explicit_tv_source_token(raw_title: &str) -> bool {
+    raw_title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            matches!(
+                tok.to_ascii_lowercase().as_str(),
+                "hdtv" | "pdtv" | "sdtv" | "dsr" | "tvrip" | "hdtvrip"
+            )
+        })
+}
+
+fn has_explicit_resolution_token(raw_title: &str) -> bool {
+    raw_title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            matches!(
+                tok.to_ascii_lowercase().as_str(),
+                "2160p"
+                    | "3840x2160"
+                    | "1080p"
+                    | "1080i"
+                    | "1920x1080"
+                    | "720p"
+                    | "1280x720"
+                    | "576p"
+                    | "576i"
+                    | "480p"
+                    | "480i"
+                    | "640x480"
+            )
+        })
 }
 
 fn eq_ci_trimmed(a: &str, b: &str) -> bool {

@@ -13,6 +13,36 @@ pub const CF_HELPERS_REGO: &str = r#"package rustarrr.cf_helpers
 
 import rego.v1
 
+known_web_anime_groups := {
+    "subsplease",
+    "erai-raws",
+    "horriblesubs",
+    "ember",
+    "judas",
+    "asw",
+    "subsplus+",
+    "toonshub",
+    "varyg",
+    "dkb",
+}
+
+lower_release_group := lower(input.release.release_group) if {
+    is_string(input.release.release_group)
+    input.release.release_group != ""
+} else := ""
+
+is_known_web_anime_group if {
+    lower_release_group in known_web_anime_groups
+}
+
+is_original_language_missing if {
+    is_string(input.original_language)
+    input.original_language != ""
+    input.original_language != "unknown"
+    count(input.release.languages) > 0
+    not input.original_language in input.release.languages
+}
+
 title_matches(pattern) if {
     regex.match(pattern, input.release.raw_title)
 }
@@ -27,26 +57,6 @@ edition_matches(pattern) if {
     is_string(input.release.edition)
     input.release.edition != ""
     regex.match(pattern, input.release.edition)
-}
-
-source_matches("radarr", "bluray") if {
-    input.release.source in {"bluray", "bluray_raw", "br_disk"}
-}
-
-source_matches(_, "tv_raw") if {
-    input.release.source == "tv"
-    input.release.quality_modifier == "rawhd"
-}
-
-source_matches("radarr", target) if {
-    target != "bluray"
-    target != "tv_raw"
-    input.release.source == target
-}
-
-source_matches("sonarr", target) if {
-    target != "tv_raw"
-    input.release.source == target
 }
 
 resolution_matches(target_px) if {
@@ -208,7 +218,8 @@ pub(crate) fn compile_custom_formats_scoped(
     let mut out = String::new();
     out.push_str("package rustarrr.cf\n\n");
     out.push_str("import rego.v1\n");
-    out.push_str("import data.rustarrr.cf_helpers as h\n\n");
+    out.push_str("import data.rustarrr.cf_helpers as h\n");
+    out.push_str("import data.rustarrr.rules as r\n\n");
 
     let mut emitted_any_cf = false;
 
@@ -323,9 +334,17 @@ fn compile_spec_lines(
         "SourceSpecification" => {
             let raw = require_field(cf_name, spec, "value")?;
             let target = resolve_source_value(dialect, raw)?;
-            let d_lit = rego_string(dialect.as_str())?;
-            let t_lit = rego_string(target)?;
-            Ok(vec![format!("h.source_matches({d_lit}, {t_lit})")])
+            let expr = match (dialect, target) {
+                (AppDialect::Radarr, "bluray") => {
+                    r#"r.source_in(["bluray", "bluray_remux", "br_disk"])"#.to_owned()
+                }
+                (AppDialect::Radarr, "tv") => r#"r.source_in(["tv", "tv_raw"])"#.to_owned(),
+                _ => {
+                    let t_lit = rego_string(target)?;
+                    format!("r.source_matches({t_lit})")
+                }
+            };
+            Ok(vec![expr])
         }
         "ResolutionSpecification" => {
             let raw = require_field(cf_name, spec, "value")?;
@@ -473,7 +492,7 @@ pub fn resolve_source_value(dialect: AppDialect, raw: &JsonValue) -> PolicyResul
             (AppDialect::Sonarr, 4) => Ok("web_rip"),
             (AppDialect::Sonarr, 5) => Ok("dvd"),
             (AppDialect::Sonarr, 6) => Ok("bluray"),
-            (AppDialect::Sonarr, 7) => Ok("bluray_raw"),
+            (AppDialect::Sonarr, 7) => Ok("bluray_remux"),
             _ => Err(PolicyError::UnknownSourceValue {
                 dialect: dialect.as_str(),
                 value: id.to_string(),
@@ -495,7 +514,7 @@ pub fn resolve_source_value(dialect: AppDialect, raw: &JsonValue) -> PolicyResul
             "web" | "webdl" => Ok("web_dl"),
             "webrip" => Ok("web_rip"),
             "bluray" => Ok("bluray"),
-            "blurayraw" => Ok("bluray_raw"),
+            "blurayraw" | "blurayremux" => Ok("bluray_remux"),
             "brdisk" => Ok("br_disk"),
             _ => Err(PolicyError::UnknownSourceValue {
                 dialect: dialect.as_str(),
