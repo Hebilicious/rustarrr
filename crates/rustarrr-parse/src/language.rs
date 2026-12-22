@@ -100,31 +100,7 @@ pub fn parse_languages(meta: &str) -> Vec<String> {
             out.insert(lang);
         }
     }
-    if has_audio_cjk_chinese(meta, &tokens) {
-        out.insert("Chinese");
-    }
-
     out.into_iter().map(str::to_owned).collect()
-}
-
-fn has_audio_cjk_chinese(meta: &str, tokens: &[Token]) -> bool {
-    for marker in CJK_CHINESE_MARKERS {
-        for (start, matched) in meta.match_indices(marker) {
-            let end = start + matched.len();
-            let followed_by_sub = tokens.iter().find(|t| t.start >= end).is_some_and(|t| {
-                is_inline_sep(&meta[end..t.start]) && is_subtitle_marker(&t.lower)
-            });
-            let preceded_by_prefix_sub = tokens.iter().rfind(|t| t.end <= start).is_some_and(|t| {
-                is_prefix_intro_sep(&meta[t.end..start])
-                    && is_subtitle_marker(&t.lower)
-                    && can_be_prefix_marker(&t.lower)
-            });
-            if !followed_by_sub && !preceded_by_prefix_sub {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn is_tighter_suffix_binding(
@@ -155,8 +131,19 @@ fn tokenize(meta: &str) -> Vec<Token> {
                 end: idx,
                 lower: meta[start..idx].to_ascii_lowercase(),
             });
+        } else if let Some(&marker) = CJK_CHINESE_MARKERS
+            .iter()
+            .find(|m| meta[idx..].starts_with(**m))
+        {
+            let end = idx + marker.len();
+            tokens.push(Token {
+                start: idx,
+                end,
+                lower: marker.to_owned(),
+            });
+            idx = end;
         } else {
-            idx += 1;
+            idx += meta[idx..].chars().next().map_or(1, char::len_utf8);
         }
     }
     tokens
@@ -265,7 +252,8 @@ fn is_subtitle_list_language(tok: &str) -> bool {
 fn audio_language(tok: &str) -> Option<&'static str> {
     match tok {
         "arabic" | "ara" => Some("Arabic"),
-        "chinese" | "cht" | "chs" | "mandarin" => Some("Chinese"),
+        "chinese" | "cht" | "chs" | "mandarin" | "简繁" | "中文" | "国语" | "粵語" | "台語"
+        | "闽南语" => Some("Chinese"),
         "danish" | "dan" => Some("Danish"),
         "dutch" | "nld" => Some("Dutch"),
         "english" | "eng" | "en" => Some("English"),

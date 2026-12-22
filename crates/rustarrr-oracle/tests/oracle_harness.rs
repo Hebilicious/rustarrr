@@ -492,6 +492,10 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
                 "synthetic-sub-hyphen-eng-japanese",
                 "Show.S01E01.1080p.Sub-Eng.Japanese.WEB-DL-GRP",
             ),
+            make_suffix_case(
+                "synthetic-eng-embedded-subs-japanese",
+                "Show.S01E01.1080p.Eng.Embedded.Subs.Japanese.WEB-DL-GRP",
+            ),
         ],
     };
     let dropped_japanese_after_eng_subs =
@@ -504,10 +508,10 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
         dropped_japanese_after_eng_subs
             .intentional_deviations
             .is_empty(),
-        "dropping genuine Japanese audio after Eng-Subs, Eng Subs, or Sub-Eng must never classify as subtitle exclusion: {:?}",
+        "dropping genuine Japanese audio after Eng-Subs, Eng Subs, Sub-Eng, or Eng.Embedded.Subs must never classify as subtitle exclusion: {:?}",
         dropped_japanese_after_eng_subs.intentional_deviations
     );
-    assert_eq!(dropped_japanese_after_eng_subs.regression_cases, 3);
+    assert_eq!(dropped_japanese_after_eng_subs.regression_cases, 4);
 
     let dropped_explicit_tv = diff_corpus(&sonarr, 15, 3, |title, kind| {
         let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);

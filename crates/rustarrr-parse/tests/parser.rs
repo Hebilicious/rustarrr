@@ -394,6 +394,11 @@ fn separates_audio_from_subtitle_language_tags_and_parses_japanese_codes() {
             &["Chinese"],
         ),
         (
+            "Show.S01E01.1080p.Eng-Subs.中文.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Chinese"],
+        ),
+        (
             "Show.S01E01.1080p.Multi-Subs.Japanese.WEB-DL-GRP",
             MediaKind::Series,
             &["Japanese"],
