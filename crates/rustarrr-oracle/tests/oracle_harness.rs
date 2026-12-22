@@ -491,6 +491,11 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
                 &["Japanese"],
             ),
             make_synthetic_case(
+                "synthetic-bracket-sub-hyphen-eng-japanese",
+                "Show.S01E01.1080p.[Sub-Eng.Japanese].WEB-DL-GRP",
+                &["Japanese"],
+            ),
+            make_synthetic_case(
                 "synthetic-jpn-subs-only",
                 "Show.S01E01.1080p.JPN.Subs.WEB-DL-GRP",
                 &[],
@@ -516,7 +521,7 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
         "dropping genuine audio or fabricating Japanese from JPN.Subs must never classify as intentional deviation: {:?}",
         synthetic_regressions.intentional_deviations
     );
-    assert_eq!(synthetic_regressions.regression_cases, 3);
+    assert_eq!(synthetic_regressions.regression_cases, 4);
 
     let dropped_explicit_tv = diff_corpus(&sonarr, 15, 3, |title, kind| {
         let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
