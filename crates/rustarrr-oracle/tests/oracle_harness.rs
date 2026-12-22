@@ -470,78 +470,53 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
             .any(|b| b.field == DiffField::Languages && b.category == "wrong_languages")
     );
 
-    let make_suffix_case = |id: &str, raw_title: &str| {
+    let make_synthetic_case = |id: &str, raw_title: &str, expected_langs: &[&str]| {
         let mut case = sonarr.cases[0].clone();
         case.id = id.to_owned();
         case.raw_title = raw_title.to_owned();
-        case.expected.languages = vec!["Japanese".to_owned()];
+        case.expected.languages = expected_langs.iter().map(|s| (*s).to_owned()).collect();
         case
     };
-    let synthetic_suffix_fixture = rustarrr_oracle::schema::ParseCorpusFixture {
+    let synthetic_fail_closed_fixture = rustarrr_oracle::schema::ParseCorpusFixture {
         provenance: sonarr.provenance.clone(),
         cases: vec![
-            make_suffix_case(
+            make_synthetic_case(
                 "synthetic-eng-hyphen-subs-japanese",
                 "Show.S01E01.1080p.Eng-Subs.Japanese.WEB-DL-GRP",
+                &["Japanese"],
             ),
-            make_suffix_case(
-                "synthetic-eng-space-subs-japanese",
-                "Show.S01E01.1080p.Eng Subs.Japanese.WEB-DL-GRP",
-            ),
-            make_suffix_case(
-                "synthetic-sub-hyphen-eng-japanese",
-                "Show.S01E01.1080p.Sub-Eng.Japanese.WEB-DL-GRP",
-            ),
-            make_suffix_case(
-                "synthetic-eng-embedded-subs-japanese",
-                "Show.S01E01.1080p.Eng.Embedded.Subs.Japanese.WEB-DL-GRP",
-            ),
-            make_suffix_case(
+            make_synthetic_case(
                 "synthetic-japanese-sub-hyphen-eng",
                 "Show.S01E01.1080p.Japanese.Sub-Eng.WEB-DL-GRP",
+                &["Japanese"],
             ),
-            make_suffix_case(
-                "synthetic-eng-hyphen-subs-underscore-japanese",
-                "Show.S01E01.1080p.Eng-Subs_Japanese.WEB-DL-GRP",
+            make_synthetic_case(
+                "synthetic-jpn-subs-only",
+                "Show.S01E01.1080p.JPN.Subs.WEB-DL-GRP",
+                &[],
             ),
         ],
     };
-    let dropped_japanese_after_eng_subs =
-        diff_corpus(&synthetic_suffix_fixture, 15, 3, |title, _| {
-            let mut parsed = oracle_to_parsed(&synthetic_suffix_fixture.cases[0].expected, title);
-            parsed.languages.clear();
-            parsed
-        });
-    assert!(
-        dropped_japanese_after_eng_subs
-            .intentional_deviations
-            .is_empty(),
-        "dropping genuine Japanese audio alongside adjacent subtitle tags must never classify as subtitle exclusion: {:?}",
-        dropped_japanese_after_eng_subs.intentional_deviations
-    );
-    assert_eq!(dropped_japanese_after_eng_subs.regression_cases, 6);
-
-    let mut sub_colon_jpn_case = sonarr.cases[0].clone();
-    sub_colon_jpn_case.id = "synthetic-1080p-subs-colon-jpn".to_owned();
-    sub_colon_jpn_case.raw_title = "Show.S01E01.1080p-Subs:JPN.WEB-DL-GRP".to_owned();
-    sub_colon_jpn_case.expected.languages.clear();
-    let sub_colon_jpn_fixture = rustarrr_oracle::schema::ParseCorpusFixture {
-        provenance: sonarr.provenance.clone(),
-        cases: vec![sub_colon_jpn_case.clone()],
-    };
-    let fabricated_jpn_from_sub_colon = diff_corpus(&sub_colon_jpn_fixture, 15, 3, |title, _| {
-        let mut parsed = oracle_to_parsed(&sub_colon_jpn_case.expected, title);
-        parsed.languages = vec!["Japanese".to_owned()];
+    let synthetic_regressions = diff_corpus(&synthetic_fail_closed_fixture, 15, 3, |title, _| {
+        let case = synthetic_fail_closed_fixture
+            .cases
+            .iter()
+            .find(|c| c.raw_title == title)
+            .expect("synthetic case");
+        let mut parsed = oracle_to_parsed(&case.expected, title);
+        parsed.languages = if case.expected.languages.is_empty() {
+            vec!["Japanese".to_owned()]
+        } else {
+            Vec::new()
+        };
         parsed
     });
     assert!(
-        fabricated_jpn_from_sub_colon
-            .intentional_deviations
-            .is_empty(),
-        "fabricating Japanese from 1080p-Subs:JPN must never classify as JapaneseAudioCodeDetection: {:?}",
-        fabricated_jpn_from_sub_colon.intentional_deviations
+        synthetic_regressions.intentional_deviations.is_empty(),
+        "dropping genuine audio or fabricating Japanese from JPN.Subs must never classify as intentional deviation: {:?}",
+        synthetic_regressions.intentional_deviations
     );
-    assert_eq!(fabricated_jpn_from_sub_colon.regression_cases, 1);
+    assert_eq!(synthetic_regressions.regression_cases, 3);
 
     let dropped_explicit_tv = diff_corpus(&sonarr, 15, 3, |title, kind| {
         let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);

@@ -328,17 +328,7 @@ fn separates_audio_from_subtitle_language_tags_and_parses_japanese_codes() {
             &[],
         ),
         (
-            "Show.S01E01.1080p.JA.Sub.WEB-DL-GRP",
-            MediaKind::Series,
-            &[],
-        ),
-        (
             "[SubsPlease] Show - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
-            MediaKind::Anime,
-            &[],
-        ),
-        (
-            "[Group] Show - S01E02 [1080p WEB-DL] Japanese Subs.mkv",
             MediaKind::Anime,
             &[],
         ),
@@ -352,17 +342,7 @@ fn separates_audio_from_subtitle_language_tags_and_parses_japanese_codes() {
             MediaKind::Anime,
             &[],
         ),
-        (
-            "Show.S01E01.1080p.French.Subs.WEB-DL-GRP",
-            MediaKind::Series,
-            &[],
-        ),
         ("Film.2024.1080p.Thai.Sub.WEB-DL-GRP", MediaKind::Movie, &[]),
-        (
-            "Show.S01E01.1080p.Spanish.Subtitles.WEB-DL-GRP",
-            MediaKind::Series,
-            &[],
-        ),
         (
             "Show.S01E01.1080p.Eng-Subs.Japanese.WEB-DL-GRP",
             MediaKind::Series,

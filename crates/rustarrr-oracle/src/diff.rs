@@ -837,7 +837,7 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
             && !sep.contains(".-.")
             && sep
                 .chars()
-                .all(|c| matches!(c, ' ' | '.' | '_' | '-' | '/' | '+' | '&' | ':'))
+                .all(|c| matches!(c, ' ' | '.' | '_' | '-' | '/' | '+' | '&'))
     };
 
     let mut is_sub_tok = vec![false; spans.len()];
@@ -850,28 +850,8 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
         let next_sep = (i + 1 < spans.len()).then(|| &raw_title[spans[i].1..spans[i + 1].0]);
         let prev_is_lang =
             i > 0 && prev_sep.is_some_and(is_inline) && is_known_lang_or_sub_code(&spans[i - 1].2);
-        let next_binds_tighter = matches!(
-            (prev_sep, next_sep),
-            (prev, Some("-")) if prev != Some("-")
-        ) || matches!(
-            (prev_sep, next_sep),
-            (prev, Some("_")) if prev != Some("_")
-        );
-        let prev_binds_tighter = match (prev_sep, next_sep) {
-            (Some("-"), next) if next != Some("-") => true,
-            (Some("_"), next) if next != Some("_") => true,
-            (Some(" "), Some(".")) => {
-                i.checked_sub(2)
-                    .map(|p| &raw_title[spans[p].1..spans[i - 1].0])
-                    != Some(" ")
-            }
-            _ => false,
-        };
-        let prefix_allowed = !(prev_is_lang && prev_binds_tighter)
-            && (i == 0
-                || !prev_sep.is_some_and(is_inline)
-                || next_sep.is_some_and(|s| s.contains(':'))
-                || (prev_is_lang && (prev_sep == next_sep || next_binds_tighter)));
+        let prefix_allowed =
+            i == 0 || !prev_sep.is_some_and(is_inline) || (prev_is_lang && prev_sep == next_sep);
         let next_inline = i + 1 < spans.len()
             && next_sep.is_some_and(is_inline)
             && is_known_lang_or_sub_code(&spans[i + 1].2)
@@ -879,27 +859,15 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
                 && is_inline(&raw_title[spans[i + 1].1..spans[i + 2].0])
                 && is_sub_word(&spans[i + 2].2));
         if tok != "subbed" && prefix_allowed && next_inline {
-            let tight_sep = match next_sep {
-                Some("-") => Some("-"),
-                Some("_") if next_binds_tighter => Some("_"),
-                _ => None,
-            };
             let mut j = i + 1;
             while j < spans.len()
+                && is_inline(&raw_title[spans[j - 1].1..spans[j].0])
                 && is_known_lang_or_sub_code(&spans[j].2)
-                && if j == i + 1 {
-                    next_sep.is_some_and(is_inline)
-                } else if let Some(ts) = tight_sep {
-                    let sep = &raw_title[spans[j - 1].1..spans[j].0];
-                    sep == ts || matches!(sep, "/" | "+" | "&")
-                } else {
-                    is_inline(&raw_title[spans[j - 1].1..spans[j].0])
-                }
             {
                 is_sub_tok[j] = true;
                 j += 1;
             }
-        } else if prev_is_lang && (!next_inline || prev_binds_tighter) {
+        } else if prev_is_lang && !next_inline {
             is_sub_tok[i - 1] = true;
         }
     }
@@ -929,29 +897,7 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
 }
 
 fn is_known_lang_or_sub_code(tok: &str) -> bool {
-    oracle_lang_name(tok).is_some()
-        || matches!(
-            tok,
-            "spa"
-                | "it"
-                | "fr"
-                | "de"
-                | "es"
-                | "pt"
-                | "ru"
-                | "ko"
-                | "zh"
-                | "nl"
-                | "sv"
-                | "no"
-                | "da"
-                | "fi"
-                | "pl"
-                | "tr"
-                | "ar"
-                | "hi"
-                | "th"
-        )
+    oracle_lang_name(tok).is_some() || tok == "spa"
 }
 
 fn oracle_lang_name(tok: &str) -> Option<&'static str> {

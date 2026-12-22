@@ -35,10 +35,10 @@ pub fn parse_languages(meta: &str) -> Vec<String> {
             && is_subtitle_list_language(&tokens[i - 1].lower)
             && is_tighter_suffix_binding(prev_prev_sep, prev_sep, next_sep);
 
-        let next_is_prefix_lang = can_be_prefix_marker(tok)
+        let next_is_prefix_lang = tok != "subbed"
             && !preceded_by_qualifier
             && !tightly_bound_suffix
-            && next_sep.is_some_and(is_prefix_intro_sep)
+            && next_sep.is_some_and(is_inline_sep)
             && is_consumable_prefix_lang(meta, &tokens, i + 1);
 
         if next_is_prefix_lang {
@@ -46,10 +46,8 @@ pub fn parse_languages(meta: &str) -> Vec<String> {
             let mut j = i + 1;
             while j < tokens.len() {
                 let sep = &meta[tokens[j - 1].end..tokens[j].start];
-                let sep_ok = if j == i + 1 {
-                    is_prefix_intro_sep(sep)
-                } else if hyphen_only {
-                    is_tight_list_sep(sep)
+                let sep_ok = if hyphen_only {
+                    matches!(sep, "-" | "/" | "+" | "&")
                 } else {
                     is_inline_sep(sep)
                 };
@@ -77,17 +75,6 @@ pub fn parse_languages(meta: &str) -> Vec<String> {
             }
             if is_subtitle_list_language(&tokens[prev].lower) {
                 suppressed[prev] = true;
-                while prev > 0 {
-                    let join_sep = &meta[tokens[prev - 1].end..tokens[prev].start];
-                    if is_explicit_list_joiner(join_sep)
-                        && is_subtitle_list_language(&tokens[prev - 1].lower)
-                    {
-                        prev -= 1;
-                        suppressed[prev] = true;
-                    } else {
-                        break;
-                    }
-                }
             }
         }
     }
@@ -155,7 +142,7 @@ fn is_consumable_prefix_lang(meta: &str, tokens: &[Token], idx: usize) -> bool {
     }
     if idx + 1 < tokens.len()
         && is_inline_sep(&meta[tokens[idx].end..tokens[idx + 1].start])
-        && (is_subtitle_marker(&tokens[idx + 1].lower) || is_audio_marker(&tokens[idx + 1].lower))
+        && is_subtitle_marker(&tokens[idx + 1].lower)
     {
         return false;
     }
@@ -171,21 +158,6 @@ fn is_inline_sep(sep: &str) -> bool {
             .all(|c| matches!(c, ' ' | '.' | '_' | '-' | '/' | '+' | '&'))
 }
 
-fn is_prefix_intro_sep(sep: &str) -> bool {
-    is_inline_sep(sep)
-        || (!sep.is_empty() && sep.contains(':') && sep.chars().all(|c| matches!(c, ' ' | ':')))
-}
-
-fn is_tight_list_sep(sep: &str) -> bool {
-    matches!(sep, "-" | "/" | "+" | "&")
-}
-
-fn is_explicit_list_joiner(sep: &str) -> bool {
-    !sep.is_empty()
-        && sep.chars().any(|c| matches!(c, '/' | '+' | '&'))
-        && sep.chars().all(|c| matches!(c, ' ' | '/' | '+' | '&'))
-}
-
 fn is_subtitle_marker(tok: &str) -> bool {
     matches!(
         tok,
@@ -199,14 +171,6 @@ fn is_subtitle_marker(tok: &str) -> bool {
             | "hardsub"
             | "hardsubs"
     )
-}
-
-fn can_be_prefix_marker(tok: &str) -> bool {
-    tok != "subbed"
-}
-
-fn is_audio_marker(tok: &str) -> bool {
-    matches!(tok, "dub" | "dubbed" | "audio")
 }
 
 fn is_style_sub_qualifier(tok: &str) -> bool {
