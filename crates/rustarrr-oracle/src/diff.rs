@@ -850,10 +850,27 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
         let next_sep = (i + 1 < spans.len()).then(|| &raw_title[spans[i].1..spans[i + 1].0]);
         let prev_is_lang =
             i > 0 && prev_sep.is_some_and(is_inline) && is_known_lang_or_sub_code(&spans[i - 1].2);
+        let next_binds_tighter = matches!(
+            (prev_sep, next_sep),
+            (prev, Some("-")) if prev != Some("-")
+        ) || matches!(
+            (prev_sep, next_sep),
+            (prev, Some("_")) if prev != Some("_")
+        );
+        let prev_binds_tighter = match (prev_sep, next_sep) {
+            (Some("-"), next) if next != Some("-") => true,
+            (Some("_"), next) if next != Some("_") => true,
+            (Some(" "), Some(".")) => {
+                i.checked_sub(2)
+                    .map(|p| &raw_title[spans[p].1..spans[i - 1].0])
+                    != Some(" ")
+            }
+            _ => false,
+        };
         let prefix_allowed = i == 0
             || !prev_sep.is_some_and(is_inline)
             || next_sep.is_some_and(|s| s.contains(':'))
-            || (prev_is_lang && prev_sep == next_sep);
+            || (prev_is_lang && (prev_sep == next_sep || next_binds_tighter));
         let next_inline = i + 1 < spans.len()
             && next_sep.is_some_and(is_inline)
             && is_known_lang_or_sub_code(&spans[i + 1].2)
@@ -879,7 +896,7 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
                 is_sub_tok[j] = true;
                 j += 1;
             }
-        } else if prev_is_lang {
+        } else if prev_is_lang && (!next_inline || prev_binds_tighter) {
             is_sub_tok[i - 1] = true;
         }
     }
