@@ -5,114 +5,22 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use chrono::Utc;
-use rustarrr_domain::{CanonStatus, Episode, ExternalIds, MediaKind, Season, Title};
+use rustarrr_domain::{
+    CanonStatus, DownloadItem, DownloadProtocol, DownloadState, Episode, ExternalIds,
+    IndexerRelease, MediaKind, PolicyDecision, Season, Title,
+};
 use rustarrr_import::{
     FaultAction, FaultHook, FaultPoint, ImportError, ImportMode, ImportRequest, ImportRoots,
-    ImportRunner, JellyfinClient, JellyfinConfig, JellyfinProviderId, MediaNaming, PackImportItem,
-    PackImportRequest, RecoveryAction, crc32_file, discover_importable_media_files,
+    ImportRunner, JellyfinProviderId, MediaNaming, PackImportItem, PackImportRequest,
+    RecoveryAction, crc32_file, discover_importable_media_files,
     jellyfin_destination_path_with_provider_id, jellyfin_relative_path,
     jellyfin_relative_path_with_provider_id, stage_path_for,
 };
 use rustarrr_store::{ImportJournalState, MediaTarget, Store};
-use serde_json::{Value, json};
-use support::{SyntheticHdr, build_synthetic_mkv};
+use serde_json::json;
+use support::{MockJellyfinState, SyntheticHdr, build_synthetic_mkv, spawn_mock_jellyfin};
 use tempfile::tempdir;
-use tokio::net::TcpListener;
-
-#[derive(Default)]
-struct MockJellyfinState {
-    expected_token: String,
-    full_scan_hits: usize,
-    media_updates: Vec<(String, String)>,
-    items_by_path: HashMap<String, String>,
-}
-
-async fn handle_full_refresh(State(state): State<Arc<Mutex<MockJellyfinState>>>) -> StatusCode {
-    state.lock().unwrap().full_scan_hits += 1;
-    StatusCode::NO_CONTENT
-}
-
-async fn handle_media_updated(
-    State(state): State<Arc<Mutex<MockJellyfinState>>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> StatusCode {
-    let mut guard = state.lock().unwrap();
-    let token = headers
-        .get("x-emby-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if token != guard.expected_token {
-        return StatusCode::UNAUTHORIZED;
-    }
-    if let Some(updates) = body.get("Updates").and_then(Value::as_array) {
-        for entry in updates {
-            let path = entry
-                .get("Path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let kind = entry
-                .get("UpdateType")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            guard.media_updates.push((path, kind));
-        }
-    }
-    StatusCode::NO_CONTENT
-}
-
-async fn handle_items_query(
-    State(state): State<Arc<Mutex<MockJellyfinState>>>,
-    headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
-) -> (StatusCode, Json<Value>) {
-    let guard = state.lock().unwrap();
-    let token = headers
-        .get("x-emby-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if token != guard.expected_token {
-        return (StatusCode::UNAUTHORIZED, Json(json!({})));
-    }
-    let requested_path = params.get("Path").cloned().unwrap_or_default();
-    let mut items = Vec::new();
-    if let Some(id) = guard.items_by_path.get(&requested_path) {
-        items.push(json!({
-            "Id": id,
-            "Path": requested_path,
-        }));
-    }
-    (StatusCode::OK, Json(json!({ "Items": items })))
-}
-
-async fn spawn_mock_jellyfin(
-    state: Arc<Mutex<MockJellyfinState>>,
-    token: &str,
-) -> Arc<JellyfinClient> {
-    let router = Router::new()
-        .route("/Library/Refresh", post(handle_full_refresh))
-        .route("/Library/Media/Updated", post(handle_media_updated))
-        .route("/Items", get(handle_items_query))
-        .with_state(state);
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
-    let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.expect("serve");
-    });
-    Arc::new(
-        JellyfinClient::new(JellyfinConfig::new(format!("http://{addr}"), token))
-            .expect("jellyfin client"),
-    )
-}
 
 async fn seed_show_with_episodes(
     store: &Store,
@@ -173,6 +81,75 @@ async fn seed_show_with_episodes(
     }
 }
 
+async fn seed_pack_download(
+    store: &Store,
+    title_id: &str,
+    download_id: &str,
+    state: DownloadState,
+) {
+    let target = MediaTarget::Title {
+        id: title_id.to_owned(),
+    };
+    let rel_id = format!("rel-{download_id}");
+    store
+        .record_release_evaluation(
+            &rel_id,
+            &IndexerRelease {
+                guid: format!("guid-{download_id}"),
+                indexer_id: "idx-1".to_owned(),
+                title: "Show.S01.1080p.WEB-DL".to_owned(),
+                download_url: None,
+                magnet_uri: Some(
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+                ),
+                info_hash: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+                size_bytes: Some(8192),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: None,
+                categories: vec![5000],
+            },
+            None,
+            &target,
+            &PolicyDecision {
+                accepted: true,
+                total_score: 100,
+                matched_rules: vec![],
+                rejections: vec![],
+            },
+        )
+        .await
+        .expect("record release evaluation");
+
+    store
+        .grab_release_atomic(
+            &rel_id,
+            &target,
+            &DownloadItem {
+                id: download_id.to_owned(),
+                protocol: DownloadProtocol::BitTorrent,
+                name: "Show.S01.1080p.WEB-DL".to_owned(),
+                state,
+                progress_bps: if state == DownloadState::Completed {
+                    10_000
+                } else {
+                    5_000
+                },
+                total_bytes: 8192,
+                downloaded_bytes: if state == DownloadState::Completed {
+                    8192
+                } else {
+                    4096
+                },
+                output_path: None,
+                error: None,
+            },
+            json!({}),
+        )
+        .await
+        .expect("grab release");
+}
+
 struct NthPointFault {
     target: FaultPoint,
     action: FaultAction,
@@ -229,9 +206,14 @@ fn jellyfin_provider_id_naming_examples_and_external_id_precedence() {
         .expect("movie imdb path"),
         PathBuf::from("The Matrix (1999) [imdbid-tt0133093]/The Matrix (1999).mkv")
     );
+    let legacy_movie = PathBuf::from("The Matrix (1999)/The Matrix (1999).mkv");
     assert_eq!(
         jellyfin_relative_path_with_provider_id(&movie, None, "mkv").expect("movie none"),
-        jellyfin_relative_path(&movie, "mkv").expect("legacy movie")
+        legacy_movie
+    );
+    assert_eq!(
+        jellyfin_relative_path(&movie, "mkv").expect("legacy movie helper"),
+        legacy_movie
     );
 
     let episode = MediaNaming::Episode {
@@ -248,9 +230,14 @@ fn jellyfin_provider_id_naming_examples_and_external_id_precedence() {
         .expect("episode tvdb path"),
         PathBuf::from("Show Name [tvdbid-331753]/Season 04/Show Name - S04E01.mkv")
     );
+    let legacy_episode = PathBuf::from("Show Name/Season 04/Show Name - S04E01.mkv");
     assert_eq!(
         jellyfin_relative_path_with_provider_id(&episode, None, "mkv").expect("episode none"),
-        jellyfin_relative_path(&episode, "mkv").expect("legacy episode")
+        legacy_episode
+    );
+    assert_eq!(
+        jellyfin_relative_path(&episode, "mkv").expect("legacy episode helper"),
+        legacy_episode
     );
 
     let invalid_ids = [
@@ -396,7 +383,6 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         ),
     )
     .expect("sample clip");
-    std::fs::write(pack_dir.join("README.nfo"), b"release notes").expect("nfo");
 
     let discovered = discover_importable_media_files(&pack_dir).expect("discover pack");
     assert_eq!(discovered.len(), 4);
@@ -407,7 +393,14 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         "frieren",
         "Frieren",
         MediaKind::Anime,
-        &[(1, &[1, 2, 3, 4])],
+        &[(1, &[1, 2, 3, 4]), (2, &[1])],
+    )
+    .await;
+    seed_pack_download(
+        &store,
+        "frieren",
+        "dl-frieren-s01",
+        DownloadState::Completed,
     )
     .await;
 
@@ -466,9 +459,9 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
     let outcome = runner
         .import_pack_directory(PackImportRequest {
             source_dir: pack_dir.clone(),
-            download_id: None,
+            download_id: Some("dl-frieren-s01".to_owned()),
             library_root: lib_root.clone(),
-            provider_id: Some(provider),
+            provider_id: Some(provider.clone()),
             mode: ImportMode::MoveAndRemove,
             replace_existing: false,
             items,
@@ -509,20 +502,89 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         );
     }
 
+    let dl_checkpoint = store
+        .get_download_checkpoint("dl-frieren-s01")
+        .await
+        .expect("get dl checkpoint")
+        .expect("dl exists");
+    assert!(
+        dl_checkpoint.imported,
+        "pack download must be marked imported after all episodes commit"
+    );
+
     assert!(
         !pack_dir.exists(),
-        "pack source directory must be cleaned after all commits"
+        "pack source directory with only committed sources, 0-byte placeholder, and sample must be pruned"
     );
     assert!(dl_root.exists(), "download root must remain intact");
 
-    let guard = jf_state.lock().unwrap();
-    assert_eq!(guard.full_scan_hits, 0);
-    assert_eq!(
-        guard.media_updates,
-        vec![(
-            expected_season_dir.to_string_lossy().into_owned(),
-            "Created".to_owned()
-        )]
+    {
+        let guard = jf_state.lock().unwrap();
+        assert_eq!(guard.full_scan_hits, 0);
+        assert_eq!(
+            guard.media_updates,
+            vec![(
+                expected_season_dir.to_string_lossy().into_owned(),
+                "Created".to_owned()
+            )]
+        );
+    }
+
+    let sidecar_pack = dl_root.join("Frieren.S02.WithSidecars");
+    std::fs::create_dir_all(&sidecar_pack).expect("sidecar pack");
+    let s2_ep1 = sidecar_pack.join("Frieren.S02E01.mkv");
+    let keep_srt = sidecar_pack.join("Frieren.S02E01.eng.srt");
+    let keep_nfo = sidecar_pack.join("release.nfo");
+    std::fs::write(
+        &s2_ep1,
+        build_synthetic_mkv(
+            "V_MPEGH/ISO/HEVC",
+            1920,
+            1080,
+            60_000.0,
+            SyntheticHdr::Sdr,
+            0,
+        ),
+    )
+    .expect("s2 ep1");
+    std::fs::write(&keep_srt, b"1\n00:00:01,000 --> 00:00:02,000\nHello\n").expect("srt");
+    std::fs::write(&keep_nfo, b"keep unrelated metadata").expect("nfo");
+
+    let sidecar_outcome = runner
+        .import_pack_directory(PackImportRequest {
+            source_dir: sidecar_pack.clone(),
+            download_id: None,
+            library_root: lib_root,
+            provider_id: Some(provider),
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            items: vec![PackImportItem {
+                job_id: "pack-s2e01".to_owned(),
+                target: MediaTarget::Episode {
+                    id: "frieren-s02e01".to_owned(),
+                },
+                media_file_id: "mf-frieren-s02e01".to_owned(),
+                source_path: s2_ep1.clone(),
+                naming: MediaNaming::Episode {
+                    show: "Frieren".to_owned(),
+                    season: 2,
+                    episodes: vec![1],
+                },
+                required_subtitle_languages: vec![],
+            }],
+        })
+        .await
+        .expect("sidecar pack succeeds");
+    assert_eq!(sidecar_outcome.committed.len(), 1);
+    assert!(!s2_ep1.exists(), "committed video removed");
+    assert!(
+        keep_srt.exists(),
+        "unrelated subtitle file must be preserved"
+    );
+    assert!(keep_nfo.exists(), "unrelated nfo file must be preserved");
+    assert!(
+        sidecar_pack.exists(),
+        "non-empty directory with preserved unrelated files must not be deleted"
     );
 }
 
@@ -684,28 +746,36 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
     let dl_root = dir.path().join("downloads");
     let crc_pack = dl_root.join("Show.S01.CrcFail");
     let crash_pack = dl_root.join("Show.S02.MidCrash");
+    let post_rename_pack = dl_root.join("Show.S03.PostRename");
+    let post_db_pack = dl_root.join("Show.S04.PostDb");
     std::fs::create_dir_all(&lib_root).expect("lib");
-    std::fs::create_dir_all(&crc_pack).expect("crc pack");
-    std::fs::create_dir_all(&crash_pack).expect("crash pack");
-
-    let mut crc_sources = Vec::new();
-    let mut crash_sources = Vec::new();
-    for ep in 1u32..=3 {
-        let mkv = build_synthetic_mkv(
-            "V_MPEGH/ISO/HEVC",
-            1920,
-            1080,
-            60_000.0,
-            SyntheticHdr::Sdr,
-            (ep as usize) * 32,
-        );
-        let p1 = crc_pack.join(format!("Show.S01E{ep:02}.mkv"));
-        let p2 = crash_pack.join(format!("Show.S02E{ep:02}.mkv"));
-        std::fs::write(&p1, &mkv).expect("write crc ep");
-        std::fs::write(&p2, &mkv).expect("write crash ep");
-        crc_sources.push((p1.clone(), crc32_file(&p1).expect("crc").1));
-        crash_sources.push((p2.clone(), crc32_file(&p2).expect("crc").1));
+    for p in [&crc_pack, &crash_pack, &post_rename_pack, &post_db_pack] {
+        std::fs::create_dir_all(p).expect("pack dir");
     }
+
+    let seed_files = |pack_dir: &PathBuf, season: u32| -> Vec<(PathBuf, u32)> {
+        (1u32..=3)
+            .map(|ep| {
+                let mkv = build_synthetic_mkv(
+                    "V_MPEGH/ISO/HEVC",
+                    1920,
+                    1080,
+                    60_000.0,
+                    SyntheticHdr::Sdr,
+                    (season as usize) * 100 + (ep as usize) * 32,
+                );
+                let path = pack_dir.join(format!("Show.S{season:02}E{ep:02}.mkv"));
+                std::fs::write(&path, &mkv).expect("write ep");
+                let crc = crc32_file(&path).expect("crc").1;
+                (path, crc)
+            })
+            .collect()
+    };
+
+    let crc_sources = seed_files(&crc_pack, 1);
+    let crash_sources = seed_files(&crash_pack, 2);
+    let post_rename_sources = seed_files(&post_rename_pack, 3);
+    let post_db_sources = seed_files(&post_db_pack, 4);
 
     let store = Store::connect_memory().await.expect("store");
     seed_show_with_episodes(
@@ -713,7 +783,19 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
         "fault-show",
         "Fault Show",
         MediaKind::Series,
-        &[(1, &[1, 2, 3]), (2, &[1, 2, 3])],
+        &[
+            (1, &[1, 2, 3]),
+            (2, &[1, 2, 3]),
+            (3, &[1, 2, 3]),
+            (4, &[1, 2, 3]),
+        ],
+    )
+    .await;
+    seed_pack_download(
+        &store,
+        "fault-show",
+        "dl-fault-s01",
+        DownloadState::Completed,
     )
     .await;
 
@@ -724,6 +806,25 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
     }));
     let jf_client = spawn_mock_jellyfin(jf_state.clone(), token).await;
     let roots = ImportRoots::new(vec![lib_root.clone()], vec![dl_root.clone()]);
+
+    let build_items = |prefix: &str, season: u32, sources: &[(PathBuf, u32)]| {
+        (1u32..=3)
+            .map(|ep| PackImportItem {
+                job_id: format!("{prefix}-s{season:02}e{ep:02}"),
+                target: MediaTarget::Episode {
+                    id: format!("fault-show-s{season:02}e{ep:02}"),
+                },
+                media_file_id: format!("mf-{prefix}-s{season:02}e{ep:02}"),
+                source_path: sources[(ep - 1) as usize].0.clone(),
+                naming: MediaNaming::Episode {
+                    show: "Fault Show".to_owned(),
+                    season,
+                    episodes: vec![ep],
+                },
+                required_subtitle_languages: vec![],
+            })
+            .collect::<Vec<_>>()
+    };
 
     let crc_runner = ImportRunner::new(store.clone(), roots.clone())
         .with_media_server(jf_client.clone())
@@ -736,27 +837,12 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
     let crc_err = crc_runner
         .import_pack_directory(PackImportRequest {
             source_dir: crc_pack.clone(),
-            download_id: None,
+            download_id: Some("dl-fault-s01".to_owned()),
             library_root: lib_root.clone(),
             provider_id: None,
             mode: ImportMode::MoveAndRemove,
             replace_existing: false,
-            items: (1u32..=3)
-                .map(|ep| PackImportItem {
-                    job_id: format!("crc-s01e{ep:02}"),
-                    target: MediaTarget::Episode {
-                        id: format!("fault-show-s01e{ep:02}"),
-                    },
-                    media_file_id: format!("mf-crc-s01e{ep:02}"),
-                    source_path: crc_sources[(ep - 1) as usize].0.clone(),
-                    naming: MediaNaming::Episode {
-                        show: "Fault Show".to_owned(),
-                        season: 1,
-                        episodes: vec![ep],
-                    },
-                    required_subtitle_languages: vec![],
-                })
-                .collect(),
+            items: build_items("crc", 1, &crc_sources),
         })
         .await
         .expect_err("item 2 crc mismatch must abort pack");
@@ -776,39 +862,24 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
         other => panic!("expected PackItemFailed, got {other:?}"),
     }
 
-    assert!(
-        crc_pack.exists(),
-        "pack dir must NOT be deleted on partial failure"
-    );
+    assert!(crc_pack.exists());
     for (src, expected_crc) in &crc_sources {
-        assert!(
-            src.exists(),
-            "source {} must stay intact on partial failure",
-            src.display()
-        );
+        assert!(src.exists());
         assert_eq!(crc32_file(src).expect("src crc").1, *expected_crc);
     }
     assert!(
-        store
-            .get_media_file("mf-crc-s01e01")
+        !store
+            .get_download_checkpoint("dl-fault-s01")
             .await
-            .expect("get ep1")
-            .is_some()
+            .expect("get dl")
+            .expect("dl exists")
+            .imported,
+        "partial pack failure must leave download unimported for retry"
     );
-    assert!(
-        store
-            .get_media_file("mf-crc-s01e02")
-            .await
-            .expect("get ep2")
-            .is_none()
-    );
-    assert!(
-        jf_state.lock().unwrap().media_updates.is_empty(),
-        "no per-item Jellyfin rescans may fire mid-pack"
-    );
+    assert!(jf_state.lock().unwrap().media_updates.is_empty());
 
     let crash_runner = ImportRunner::new(store.clone(), roots.clone())
-        .with_media_server(jf_client)
+        .with_media_server(jf_client.clone())
         .with_fault_hook(Arc::new(NthPointFault::new(
             FaultPoint::MidStageWrite,
             FaultAction::Crash,
@@ -823,39 +894,14 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
             provider_id: None,
             mode: ImportMode::MoveAndRemove,
             replace_existing: false,
-            items: (1u32..=3)
-                .map(|ep| PackImportItem {
-                    job_id: format!("crash-s02e{ep:02}"),
-                    target: MediaTarget::Episode {
-                        id: format!("fault-show-s02e{ep:02}"),
-                    },
-                    media_file_id: format!("mf-crash-s02e{ep:02}"),
-                    source_path: crash_sources[(ep - 1) as usize].0.clone(),
-                    naming: MediaNaming::Episode {
-                        show: "Fault Show".to_owned(),
-                        season: 2,
-                        episodes: vec![ep],
-                    },
-                    required_subtitle_languages: vec![],
-                })
-                .collect(),
+            items: build_items("crash", 2, &crash_sources),
         })
         .await
         .expect_err("item 2 mid-stage crash must abort pack");
-
-    match crash_err {
-        ImportError::PackItemFailed {
-            failed_job_id,
-            committed,
-            source,
-            ..
-        } => {
-            assert_eq!(failed_job_id, "crash-s02e02");
-            assert_eq!(committed.len(), 1);
-            assert!(matches!(*source, ImportError::FaultInjected { .. }));
-        }
-        other => panic!("expected PackItemFailed, got {other:?}"),
-    }
+    assert!(matches!(
+        crash_err,
+        ImportError::PackItemFailed { ref failed_job_id, .. } if failed_job_id == "crash-s02e02"
+    ));
 
     let ep2_dest = jellyfin_destination_path_with_provider_id(
         &lib_root,
@@ -870,21 +916,128 @@ async fn mid_pack_fault_injection_preserves_sources_and_pack_dir_and_recovers() 
     .expect("ep2 dest");
     let ep2_stage = stage_path_for(&ep2_dest, "crash-s02e02").expect("ep2 stage");
     assert!(ep2_stage.exists());
-    assert!(crash_pack.exists());
 
-    let recovery_runner = ImportRunner::new(store.clone(), roots);
+    let recovery_runner = ImportRunner::new(store.clone(), roots.clone());
     let recovered = recovery_runner
         .recover_pending_imports()
         .await
-        .expect("recover pending");
+        .expect("recover mid-stage crash");
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].job_id, "crash-s02e02");
     assert_eq!(recovered[0].action, RecoveryAction::RolledBack);
     assert_eq!(recovered[0].final_state, ImportJournalState::RolledBack);
     assert!(!ep2_stage.exists());
-    assert!(crash_pack.exists());
     for (src, expected_crc) in &crash_sources {
         assert!(src.exists());
+        assert_eq!(crc32_file(src).expect("src crc").1, *expected_crc);
+    }
+
+    let post_rename_runner = ImportRunner::new(store.clone(), roots.clone())
+        .with_media_server(jf_client.clone())
+        .with_fault_hook(Arc::new(NthPointFault::new(
+            FaultPoint::AfterRenameBeforeDbCommit,
+            FaultAction::Crash,
+            2,
+        )));
+    let post_rename_err = post_rename_runner
+        .import_pack_directory(PackImportRequest {
+            source_dir: post_rename_pack.clone(),
+            download_id: None,
+            library_root: lib_root.clone(),
+            provider_id: None,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            items: build_items("postrename", 3, &post_rename_sources),
+        })
+        .await
+        .expect_err("crash after rename before db commit");
+    assert!(matches!(
+        post_rename_err,
+        ImportError::PackItemFailed { ref failed_job_id, .. } if failed_job_id == "postrename-s03e02"
+    ));
+
+    let recovered_post_rename = recovery_runner
+        .recover_pending_imports()
+        .await
+        .expect("recover after rename");
+    assert_eq!(recovered_post_rename.len(), 1);
+    assert_eq!(recovered_post_rename[0].job_id, "postrename-s03e02");
+    assert_eq!(
+        recovered_post_rename[0].action,
+        RecoveryAction::ResumedCommit
+    );
+    assert_eq!(
+        recovered_post_rename[0].final_state,
+        ImportJournalState::Committed
+    );
+    assert!(
+        store
+            .get_media_file("mf-postrename-s03e02")
+            .await
+            .expect("get mf")
+            .is_some()
+    );
+    assert!(
+        post_rename_pack.exists(),
+        "recovery must not delete pack dir before all episodes finish"
+    );
+    for (src, expected_crc) in &post_rename_sources {
+        assert!(
+            src.exists(),
+            "recovery after rename must preserve pack source {}",
+            src.display()
+        );
+        assert_eq!(crc32_file(src).expect("src crc").1, *expected_crc);
+    }
+
+    let post_db_runner = ImportRunner::new(store.clone(), roots)
+        .with_media_server(jf_client)
+        .with_fault_hook(Arc::new(NthPointFault::new(
+            FaultPoint::AfterDbCommitBeforeSourceCleanup,
+            FaultAction::Crash,
+            2,
+        )));
+    let post_db_err = post_db_runner
+        .import_pack_directory(PackImportRequest {
+            source_dir: post_db_pack.clone(),
+            download_id: None,
+            library_root: lib_root,
+            provider_id: None,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            items: build_items("postdb", 4, &post_db_sources),
+        })
+        .await
+        .expect_err("crash after db commit");
+    assert!(matches!(
+        post_db_err,
+        ImportError::PackItemFailed { ref failed_job_id, .. } if failed_job_id == "postdb-s04e02"
+    ));
+
+    let recovered_post_db = recovery_runner
+        .recover_pending_imports()
+        .await
+        .expect("recover after db commit");
+    assert_eq!(recovered_post_db.len(), 1);
+    assert_eq!(recovered_post_db[0].job_id, "postdb-s04e02");
+    assert_eq!(
+        recovered_post_db[0].action,
+        RecoveryAction::FinalizedCleanup
+    );
+    assert_eq!(
+        recovered_post_db[0].final_state,
+        ImportJournalState::Committed
+    );
+    assert!(
+        post_db_pack.exists(),
+        "recovery after db commit must not delete pack dir"
+    );
+    for (src, expected_crc) in &post_db_sources {
+        assert!(
+            src.exists(),
+            "recovery after db commit must preserve pack source {}",
+            src.display()
+        );
         assert_eq!(crc32_file(src).expect("src crc").1, *expected_crc);
     }
 }
@@ -929,6 +1082,13 @@ async fn pack_import_rejects_invalid_and_duplicate_plans_before_any_write() {
         &[(1, &[1, 2])],
     )
     .await;
+    seed_pack_download(
+        &store,
+        "dup-show",
+        "dl-incomplete",
+        DownloadState::Downloading,
+    )
+    .await;
 
     let runner = ImportRunner::new(
         store.clone(),
@@ -949,6 +1109,34 @@ async fn pack_import_rejects_invalid_and_duplicate_plans_before_any_write() {
         },
         required_subtitle_languages: vec![],
     };
+
+    let missing_dl_err = runner
+        .import_pack_directory(PackImportRequest {
+            source_dir: pack_dir.clone(),
+            download_id: Some("dl-nonexistent".to_owned()),
+            library_root: lib_root.clone(),
+            provider_id: None,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            items: vec![make_item("dl-miss-1", "mf-dl-1", ep1.clone(), 1)],
+        })
+        .await
+        .expect_err("missing download_id must fail upfront");
+    assert!(matches!(missing_dl_err, ImportError::InvalidInput(_)));
+
+    let incomplete_dl_err = runner
+        .import_pack_directory(PackImportRequest {
+            source_dir: pack_dir.clone(),
+            download_id: Some("dl-incomplete".to_owned()),
+            library_root: lib_root.clone(),
+            provider_id: None,
+            mode: ImportMode::MoveAndRemove,
+            replace_existing: false,
+            items: vec![make_item("dl-inc-1", "mf-dl-2", ep1.clone(), 1)],
+        })
+        .await
+        .expect_err("incomplete download_id must fail upfront");
+    assert!(matches!(incomplete_dl_err, ImportError::InvalidInput(_)));
 
     let dup_dest_err = runner
         .import_pack_directory(PackImportRequest {

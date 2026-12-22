@@ -585,6 +585,11 @@ pub enum PackImportState {
     FinalizingSources {
         committed_count: usize,
     },
+    CleanupFailed {
+        committed_count: usize,
+        remaining_sources: usize,
+        reason: String,
+    },
     Completed {
         committed_count: usize,
         source_cleaned: bool,
@@ -610,12 +615,26 @@ impl PackImportState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackImportEvent {
-    ValidationSucceeded { total_items: usize },
-    ValidationFailed { reason: String },
-    ItemCommitted { index: usize },
-    ItemFailed { index: usize, reason: String },
+    ValidationSucceeded {
+        total_items: usize,
+    },
+    ValidationFailed {
+        reason: String,
+    },
+    ItemCommitted {
+        index: usize,
+    },
+    ItemFailed {
+        index: usize,
+        reason: String,
+    },
     RescanFinished,
     SourcesCleaned,
+    SourceCleanupFailed {
+        remaining_sources: usize,
+        reason: String,
+    },
+    RetrySourceCleanup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -730,6 +749,31 @@ impl PackImportMachine {
                 };
                 Ok(Vec::new())
             }
+            (
+                PackImportState::FinalizingSources { committed_count },
+                PackImportEvent::SourceCleanupFailed {
+                    remaining_sources,
+                    reason,
+                },
+            ) => {
+                self.state = PackImportState::CleanupFailed {
+                    committed_count: *committed_count,
+                    remaining_sources,
+                    reason,
+                };
+                Ok(Vec::new())
+            }
+            (
+                PackImportState::CleanupFailed {
+                    committed_count, ..
+                },
+                PackImportEvent::RetrySourceCleanup,
+            ) => {
+                self.state = PackImportState::FinalizingSources {
+                    committed_count: *committed_count,
+                };
+                Ok(vec![PackImportEffect::CleanupPackSources])
+            }
             _ => Err(TransitionError {
                 state: state_label,
                 event: event_label,
@@ -744,6 +788,7 @@ fn pack_state_name(state: &PackImportState) -> &'static str {
         PackImportState::CommittingItems { .. } => "committing_items",
         PackImportState::RescanningMediaServer { .. } => "rescanning_media_server",
         PackImportState::FinalizingSources { .. } => "finalizing_sources",
+        PackImportState::CleanupFailed { .. } => "cleanup_failed",
         PackImportState::Completed { .. } => "completed",
         PackImportState::PartiallyFailed { .. } => "partially_failed",
         PackImportState::Rejected { .. } => "rejected",
@@ -758,5 +803,7 @@ fn pack_event_name(event: &PackImportEvent) -> &'static str {
         PackImportEvent::ItemFailed { .. } => "item_failed",
         PackImportEvent::RescanFinished => "rescan_finished",
         PackImportEvent::SourcesCleaned => "sources_cleaned",
+        PackImportEvent::SourceCleanupFailed { .. } => "source_cleanup_failed",
+        PackImportEvent::RetrySourceCleanup => "retry_source_cleanup",
     }
 }

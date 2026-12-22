@@ -7,7 +7,7 @@ pub mod naming;
 pub mod probe;
 
 pub use delete::{DeleteFailure, DeletePlace, DeleteReport, LibraryDeleter};
-pub use error::{ImportError, ImportResult};
+pub use error::{ImportError, ImportResult, PackCleanupFailure};
 pub use importer::{
     FaultAction, FaultHook, FaultPoint, ImportOutcome, ImportRequest, ImportRoots, ImportRunner,
     NoopFaultHook, PackImportItem, PackImportOutcome, PackImportRequest, RecoveryAction,

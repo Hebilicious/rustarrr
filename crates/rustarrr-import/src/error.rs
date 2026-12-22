@@ -67,6 +67,20 @@ pub enum ImportError {
         #[source]
         source: Box<ImportError>,
     },
+
+    #[error("pack source cleanup failed after committing {committed_count} item(s) with {remaining_count} source file(s) remaining: {message}", committed_count = failure.committed.len(), remaining_count = failure.remaining_source_files.len(), message = failure.message)]
+    PackCleanupFailed { failure: Box<PackCleanupFailure> },
+}
+
+#[derive(Debug, Clone)]
+pub struct PackCleanupFailure {
+    pub committed: Vec<ImportOutcome>,
+    pub removed_source_files: Vec<PathBuf>,
+    pub remaining_source_files: Vec<PathBuf>,
+    pub pruned_source_dirs: Vec<PathBuf>,
+    pub rescanned_directories: Vec<PathBuf>,
+    pub jellyfin_sync_warnings: Vec<String>,
+    pub message: String,
 }
 
 pub type ImportResult<T> = Result<T, ImportError>;

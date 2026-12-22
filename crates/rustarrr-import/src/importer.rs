@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use chrono::Utc;
 use crc_turbo::{CrcAlgorithm, Digest};
-use rustarrr_domain::{MediaFile, MediaServer};
+use rustarrr_domain::{DownloadState, MediaFile, MediaServer};
 use rustarrr_store::{EventRecord, ImportJournalState, MediaTarget, Store};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::error::{ImportError, ImportResult};
+use crate::error::{ImportError, ImportResult, PackCleanupFailure};
 use crate::machine::{
     ImportEffect, ImportEvent, ImportMachine, ImportMode, PackImportEffect, PackImportEvent,
     PackImportMachine, PackImportState, RecoveryObservation,
@@ -40,15 +40,18 @@ const SAMPLE_PATH_MARKERS: &[&str] = &[
 
 const PROMO_CLIP_STEMS: &[&str] = &["rarbg", "rarbg.com", "rarbg.to", "rarbg_do_not_mirror"];
 
-fn is_importable_video_path(path: &Path) -> bool {
+fn has_video_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
     let lower_ext = ext.to_ascii_lowercase();
-    if !IMPORTABLE_VIDEO_EXTENSIONS
+    IMPORTABLE_VIDEO_EXTENSIONS
         .iter()
         .any(|candidate| *candidate == lower_ext)
-    {
+}
+
+fn is_sample_or_promo_video_path(path: &Path) -> bool {
+    if !has_video_extension(path) {
         return false;
     }
     let normalized = path.to_string_lossy().to_ascii_lowercase();
@@ -64,7 +67,7 @@ fn is_importable_video_path(path: &Path) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|token| SAMPLE_PATH_MARKERS.contains(&token))
         {
-            return false;
+            return true;
         }
     }
     let stem = Path::new(filename)
@@ -72,11 +75,14 @@ fn is_importable_video_path(path: &Path) -> bool {
         .and_then(|s| s.to_str())
         .unwrap_or(filename);
     if PROMO_CLIP_STEMS.contains(&stem) {
-        return false;
+        return true;
     }
-    !stem
-        .split(|c: char| !c.is_ascii_alphanumeric())
+    stem.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|token| SAMPLE_PATH_MARKERS.contains(&token))
+}
+
+fn is_importable_video_path(path: &Path) -> bool {
+    has_video_extension(path) && !is_sample_or_promo_video_path(path)
 }
 
 pub fn discover_importable_media_files(dir: &Path) -> ImportResult<Vec<PathBuf>> {
@@ -498,40 +504,39 @@ fn has_symlink_in_relative_path(base: &Path, relative: &Path) -> ImportResult<bo
     Ok(false)
 }
 
-fn remove_tree_no_follow(root: &Path, dir: &Path) -> ImportResult<Vec<PathBuf>> {
-    let resolved = ensure_contained_within(root, dir)?;
-    if std::fs::symlink_metadata(&resolved)?
-        .file_type()
-        .is_symlink()
-    {
-        return Err(ImportError::PathContainment {
-            path: dir.to_path_buf(),
-        });
+fn cleanup_authorized_pack_leftovers(canonical_source_dir: &Path) -> ImportResult<Vec<PathBuf>> {
+    let mut visited_dirs = Vec::new();
+    let mut stack = vec![canonical_source_dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        visited_dirs.push(current.clone());
+        for entry in std::fs::read_dir(&current)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let rel = path.strip_prefix(canonical_source_dir).unwrap_or(&path);
+            if meta.len() == 0 || is_sample_or_promo_video_path(rel) {
+                remove_file_if_exists(&path)?;
+            }
+        }
     }
-    let mut removed_dirs = Vec::new();
-    remove_tree_no_follow_inner(&resolved, &mut removed_dirs)?;
-    Ok(removed_dirs)
+    Ok(visited_dirs)
 }
 
-fn remove_tree_no_follow_inner(dir: &Path, removed_dirs: &mut Vec<PathBuf>) -> ImportResult<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            remove_file_if_exists(&path)?;
-        } else {
-            remove_tree_no_follow_inner(&path, removed_dirs)?;
-        }
-    }
-    match std::fs::remove_dir(dir) {
-        Ok(()) => {
-            removed_dirs.push(dir.to_path_buf());
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
-    }
+struct PackCleanupOutcome {
+    removed_files: Vec<PathBuf>,
+    remaining_files: Vec<PathBuf>,
+    pruned_dirs: Vec<PathBuf>,
+    error: Option<String>,
 }
 
 fn consolidated_rescan_directories(
@@ -820,55 +825,124 @@ impl ImportRunner {
         download_root: &Path,
         canonical_source_dir: &Path,
         committed_sources: &[PathBuf],
-    ) -> ImportResult<(Vec<PathBuf>, Vec<PathBuf>)> {
+    ) -> PackCleanupOutcome {
         let mut removed_files = Vec::with_capacity(committed_sources.len());
+        let mut remaining_files = Vec::new();
         let mut parent_dirs = BTreeSet::new();
+        let mut error = None;
+
         for source in committed_sources {
-            if let Ok(meta) = std::fs::symlink_metadata(source)
-                && meta.file_type().is_symlink()
-            {
-                return Err(ImportError::PathContainment {
-                    path: source.clone(),
-                });
-            }
-            let resolved = ensure_contained_within(canonical_source_dir, source)?;
-            remove_file_if_exists(&resolved)?;
-            removed_files.push(resolved.clone());
-            if let Some(parent) = resolved.parent() {
-                parent_dirs.insert(parent.to_path_buf());
+            let remove_result = (|| -> ImportResult<PathBuf> {
+                if let Ok(meta) = std::fs::symlink_metadata(source)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err(ImportError::PathContainment {
+                        path: source.clone(),
+                    });
+                }
+                let resolved = ensure_contained_within(canonical_source_dir, source)?;
+                remove_file_if_exists(&resolved)?;
+                Ok(resolved)
+            })();
+            match remove_result {
+                Ok(resolved) => {
+                    if let Some(parent) = resolved.parent() {
+                        parent_dirs.insert(parent.to_path_buf());
+                    }
+                    removed_files.push(resolved);
+                }
+                Err(err) => {
+                    remaining_files.push(source.clone());
+                    if error.is_none() {
+                        error = Some(err.to_string());
+                    }
+                }
             }
         }
 
-        let remaining_media = discover_importable_media_files(canonical_source_dir)?;
         let mut pruned_dirs = BTreeSet::new();
-        if remaining_media.is_empty() {
-            let parent_of_pack = canonical_source_dir.parent().map(Path::to_path_buf);
-            for dir in remove_tree_no_follow(download_root, canonical_source_dir)? {
-                pruned_dirs.insert(dir);
-            }
-            if let Some(parent) = parent_of_pack {
-                for dir in prune_empty_ancestors(download_root, &parent)? {
-                    pruned_dirs.insert(dir);
+        if error.is_none() {
+            let prune_result = (|| -> ImportResult<()> {
+                let remaining_media = discover_importable_media_files(canonical_source_dir)?;
+                if remaining_media.is_empty() {
+                    let mut dirs = cleanup_authorized_pack_leftovers(canonical_source_dir)?;
+                    dirs.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+                    for dir in dirs {
+                        for pruned in prune_empty_ancestors(download_root, &dir)? {
+                            pruned_dirs.insert(pruned);
+                        }
+                    }
+                } else {
+                    let mut sorted_parents: Vec<PathBuf> = parent_dirs.into_iter().collect();
+                    sorted_parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+                    for parent in sorted_parents {
+                        for pruned in prune_empty_ancestors(canonical_source_dir, &parent)? {
+                            pruned_dirs.insert(pruned);
+                        }
+                    }
                 }
-            }
-        } else {
-            let mut sorted_parents: Vec<PathBuf> = parent_dirs.into_iter().collect();
-            sorted_parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
-            for parent in sorted_parents {
-                for dir in prune_empty_ancestors(canonical_source_dir, &parent)? {
-                    pruned_dirs.insert(dir);
-                }
+                Ok(())
+            })();
+            if let Err(err) = prune_result {
+                error = Some(err.to_string());
             }
         }
 
-        Ok((removed_files, pruned_dirs.into_iter().collect()))
+        PackCleanupOutcome {
+            removed_files,
+            remaining_files,
+            pruned_dirs: pruned_dirs.into_iter().collect(),
+            error,
+        }
     }
 
-    fn validate_pack_request(&self, request: &PackImportRequest) -> ImportResult<ValidatedPack> {
+    async fn validate_pack_download(&self, download_id: &str) -> ImportResult<()> {
+        let Some(checkpoint) = self.store.get_download_checkpoint(download_id).await? else {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` not found"
+            )));
+        };
+        if checkpoint.imported {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` is already marked imported"
+            )));
+        }
+        if checkpoint.item.state != DownloadState::Completed {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` must be completed before pack import (current state: {:?})",
+                checkpoint.item.state
+            )));
+        }
+        Ok(())
+    }
+
+    async fn finalize_pack_download(&self, download_id: &str) -> ImportResult<()> {
+        let Some(mut checkpoint) = self.store.get_download_checkpoint(download_id).await? else {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` not found during pack finalization"
+            )));
+        };
+        if checkpoint.imported {
+            return Ok(());
+        }
+        checkpoint.imported = true;
+        self.store
+            .update_existing_download_checkpoint_atomic(&checkpoint, None)
+            .await?;
+        Ok(())
+    }
+
+    async fn validate_pack_request(
+        &self,
+        request: &PackImportRequest,
+    ) -> ImportResult<ValidatedPack> {
         if request.items.is_empty() {
             return Err(ImportError::InvalidInput(
                 "pack import requires at least one item".to_owned(),
             ));
+        }
+        if let Some(download_id) = request.download_id.as_deref() {
+            self.validate_pack_download(download_id).await?;
         }
         let canonical_library_root = self.validate_library_root(&request.library_root)?;
 
@@ -1071,7 +1145,7 @@ impl ImportRunner {
         request: PackImportRequest,
     ) -> ImportResult<PackImportOutcome> {
         let mut pack_machine = PackImportMachine::new(request.mode);
-        let validated = match self.validate_pack_request(&request) {
+        let validated = match self.validate_pack_request(&request).await {
             Ok(validated) => validated,
             Err(err) => {
                 let _ = pack_machine.transition(PackImportEvent::ValidationFailed {
@@ -1100,7 +1174,7 @@ impl ImportRunner {
                         let single_req = ImportRequest {
                             job_id: item.job_id.clone(),
                             target: item.target.clone(),
-                            download_id: request.download_id.clone(),
+                            download_id: None,
                             media_file_id: item.media_file_id.clone(),
                             source_path: item.canonical_source.clone(),
                             library_root: validated.canonical_library_root.clone(),
@@ -1139,6 +1213,9 @@ impl ImportRunner {
                         }
                     }
                     PackImportEffect::RescanConsolidatedDirectories => {
+                        if let Some(download_id) = request.download_id.as_deref() {
+                            self.finalize_pack_download(download_id).await?;
+                        }
                         let (dirs, warnings) = self
                             .sync_pack_media_server(
                                 &validated.canonical_library_root,
@@ -1156,13 +1233,30 @@ impl ImportRunner {
                             .iter()
                             .map(|item| item.canonical_source.clone())
                             .collect();
-                        let (removed, pruned) = self.cleanup_pack_sources(
+                        let cleanup = self.cleanup_pack_sources(
                             &validated.download_root,
                             &validated.canonical_source_dir,
                             &committed_sources,
-                        )?;
-                        removed_source_files = removed;
-                        pruned_source_dirs = pruned;
+                        );
+                        if let Some(message) = cleanup.error {
+                            let _ = pack_machine.transition(PackImportEvent::SourceCleanupFailed {
+                                remaining_sources: cleanup.remaining_files.len(),
+                                reason: message.clone(),
+                            });
+                            return Err(ImportError::PackCleanupFailed {
+                                failure: Box::new(PackCleanupFailure {
+                                    committed,
+                                    removed_source_files: cleanup.removed_files,
+                                    remaining_source_files: cleanup.remaining_files,
+                                    pruned_source_dirs: cleanup.pruned_dirs,
+                                    rescanned_directories,
+                                    jellyfin_sync_warnings,
+                                    message,
+                                }),
+                            });
+                        }
+                        removed_source_files = cleanup.removed_files;
+                        pruned_source_dirs = cleanup.pruned_dirs;
                         next_effects
                             .extend(pack_machine.transition(PackImportEvent::SourcesCleaned)?);
                     }
@@ -1244,6 +1338,12 @@ impl ImportRunner {
             )));
         }
 
+        let journal_mode = match post_commit {
+            PostCommitPolicy::ImmediateSyncAndCleanup => request.mode,
+            PostCommitPolicy::DeferToPackFinalization => ImportMode::Hardlink {
+                allow_copy_fallback: true,
+            },
+        };
         let mut machine = ImportMachine::planned(
             request.job_id.clone(),
             request.target.clone(),
@@ -1252,7 +1352,7 @@ impl ImportRunner {
             canonical_source.to_string_lossy().into_owned(),
             stage_path.to_string_lossy().into_owned(),
             dest_path.to_string_lossy().into_owned(),
-            request.mode,
+            journal_mode,
             request.required_subtitle_languages.clone(),
             Utc::now(),
         );
