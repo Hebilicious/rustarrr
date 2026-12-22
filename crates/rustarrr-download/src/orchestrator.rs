@@ -170,11 +170,7 @@ impl ManagedJob {
         };
 
         match self.machine.protocol() {
-            DownloadProtocol::RealDebrid => magnet_hash()
-                .or_else(bytes_hash)
-                .or_else(url_magnet_hash)
-                .or_else(explicit_hash),
-            DownloadProtocol::BitTorrent | DownloadProtocol::QBittorrent => {
+            DownloadProtocol::QBittorrent => {
                 if self.torrent_bytes.is_some() {
                     bytes_hash()
                 } else {
@@ -182,6 +178,9 @@ impl ManagedJob {
                         .or_else(url_magnet_hash)
                         .or_else(explicit_hash)
                 }
+            }
+            DownloadProtocol::RealDebrid | DownloadProtocol::BitTorrent => {
+                explicit_hash().or_else(magnet_hash).or_else(bytes_hash)
             }
         }
     }
