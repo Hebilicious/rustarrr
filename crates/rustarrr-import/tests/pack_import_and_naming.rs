@@ -646,8 +646,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
             .await
             .expect_err("read-only pack dir must fail source cleanup");
 
-        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o755))
-            .expect("restore pack dir permissions");
+        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o000))
+            .expect("make pack dir inaccessible for transient metadata error");
 
         let failure = match cleanup_err {
             ImportError::PackCleanupFailed { failure } => *failure,
@@ -656,12 +656,25 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         assert!(failure.can_retry_source_cleanup());
         assert_eq!(failure.committed().len(), 1);
         assert_eq!(failure.remaining_source_files().len(), 1);
+
+        let transient_err = runner
+            .retry_pack_source_cleanup(failure)
+            .await
+            .expect_err("transient metadata error must fail closed and renew retry token");
+        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o755))
+            .expect("restore pack dir permissions");
+        let renewed_failure = match transient_err {
+            ImportError::PackCleanupFailed { failure } => *failure,
+            other => panic!("expected renewed PackCleanupFailed, got {other:?}"),
+        };
+        assert!(renewed_failure.can_retry_source_cleanup());
+        assert_eq!(renewed_failure.remaining_source_files().len(), 1);
         assert!(retry_ep.exists());
 
         let retried = runner
-            .retry_pack_source_cleanup(failure)
+            .retry_pack_source_cleanup(renewed_failure)
             .await
-            .expect("verified cleanup retry succeeds");
+            .expect("verified cleanup retry succeeds after restoring permissions");
         assert!(retried.source_cleaned);
         assert_eq!(retried.committed.len(), 1);
         assert_eq!(retried.removed_source_files.len(), 1);
@@ -726,7 +739,16 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
             .retry_pack_source_cleanup(replaced_failure)
             .await
             .expect_err("retry must refuse deleting replaced content");
-        assert!(matches!(mismatch_err, ImportError::ChecksumMismatch { .. }));
+        let mismatch_failure = match mismatch_err {
+            ImportError::PackCleanupFailed { failure } => *failure,
+            other => panic!("expected PackCleanupFailed with checksum mismatch, got {other:?}"),
+        };
+        assert!(
+            mismatch_failure.message().contains("crc32"),
+            "unexpected message: {}",
+            mismatch_failure.message()
+        );
+        assert!(mismatch_failure.can_retry_source_cleanup());
         assert_eq!(
             std::fs::read(&replaced_ep).expect("read preserved replacement"),
             replacement_bytes
