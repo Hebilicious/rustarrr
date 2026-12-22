@@ -638,6 +638,9 @@ proptest! {
             (1u64..99_999_999u64).prop_map(|n| Some(JellyfinProviderId::Imdb(format!("tt{n:07}")))),
         ],
     ) {
+        let title_has_safe_alnum = raw_title.chars().any(|c| c.is_ascii_alphanumeric())
+            && !raw_title.contains('\0');
+        let episodes_valid = is_movie || !episodes.is_empty();
         let naming = if is_movie {
             MediaNaming::Movie {
                 title: raw_title,
@@ -666,8 +669,15 @@ proptest! {
         });
 
         let result = jellyfin_relative_path_with_provider_id(&naming, provider.as_ref(), "mkv");
-        if matches!(expected_tag, Some(Err(()))) {
+        let tag_valid = !matches!(expected_tag, Some(Err(())));
+        if !tag_valid {
             prop_assert!(result.is_err());
+        } else if title_has_safe_alnum && episodes_valid {
+            prop_assert!(
+                result.is_ok(),
+                "valid naming+provider must succeed: {:?}",
+                result
+            );
         }
         if let Ok(path) = result {
             prop_assert!(path.is_relative());
@@ -688,6 +698,7 @@ proptest! {
     #[test]
     fn pack_import_machine_enforces_deferred_cleanup_and_single_rescan_invariants(
         (mode, is_hardlink_mode) in arb_mode(),
+        has_download in any::<bool>(),
         total_items in 0usize..8usize,
         events in prop::collection::vec(
             prop_oneof![
@@ -698,6 +709,11 @@ proptest! {
                     index,
                     reason: "failed".to_owned(),
                 }),
+                Just(PackImportEvent::DownloadFinalized),
+                (1usize..8usize).prop_map(|remaining_sources| PackImportEvent::DownloadFinalizationFailed {
+                    remaining_sources,
+                    reason: "removed".to_owned(),
+                }),
                 Just(PackImportEvent::RescanFinished),
                 Just(PackImportEvent::SourcesCleaned),
                 (1usize..8usize).prop_map(|remaining_sources| PackImportEvent::SourceCleanupFailed {
@@ -706,200 +722,157 @@ proptest! {
                 }),
                 Just(PackImportEvent::RetrySourceCleanup),
             ],
-            1..30,
+            1..35,
         ),
     ) {
-        let mut machine = PackImportMachine::new(mode);
-        let mut model_state = PackImportState::Validating;
-        let mut expected_total = 0usize;
-        let mut any_item_or_validation_failed = false;
-        let mut rescan_count = 0usize;
-        let mut cleanup_attempts = 0usize;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum RefPhase {
+            Validating,
+            Committing,
+            DownloadFinalize,
+            Rescanning,
+            Cleaning,
+            CleanupFailed,
+            Done,
+            Failed,
+            Rejected,
+        }
+
+        let mut machine = PackImportMachine::new(mode, has_download);
+        let mut phase = RefPhase::Validating;
+        let mut total = 0usize;
+        let mut committed = 0usize;
+        let mut download_marks = 0usize;
+        let mut rescans = 0usize;
+        let mut cleanups = 0usize;
 
         let mut all_events = vec![PackImportEvent::ValidationSucceeded { total_items }];
         all_events.extend(events);
 
         for event in all_events {
-            let expected: Result<(PackImportState, Vec<PackImportEffect>), ()> =
-                match (&model_state, &event) {
-                    (
-                        PackImportState::Validating,
-                        PackImportEvent::ValidationSucceeded { total_items: n },
-                    ) if *n > 0 => Ok((
-                        PackImportState::CommittingItems {
-                            next_index: 0,
-                            total_items: *n,
-                            committed_count: 0,
-                        },
-                        vec![PackImportEffect::CommitItem { index: 0 }],
-                    )),
-                    (
-                        PackImportState::Validating,
-                        PackImportEvent::ValidationFailed { reason },
-                    ) => Ok((
-                        PackImportState::Rejected {
-                            reason: reason.clone(),
-                        },
-                        Vec::new(),
-                    )),
-                    (
-                        PackImportState::CommittingItems {
-                            next_index,
-                            total_items: total,
-                            committed_count,
-                        },
-                        PackImportEvent::ItemCommitted { index },
-                    ) if index == next_index => {
-                        let next_committed = committed_count + 1;
-                        if next_committed < *total {
-                            Ok((
-                                PackImportState::CommittingItems {
-                                    next_index: next_committed,
-                                    total_items: *total,
-                                    committed_count: next_committed,
-                                },
-                                vec![PackImportEffect::CommitItem {
-                                    index: next_committed,
-                                }],
-                            ))
-                        } else {
-                            Ok((
-                                PackImportState::RescanningMediaServer {
-                                    committed_count: next_committed,
-                                },
-                                vec![PackImportEffect::RescanConsolidatedDirectories],
-                            ))
-                        }
-                    }
-                    (
-                        PackImportState::CommittingItems {
-                            next_index,
-                            committed_count,
-                            ..
-                        },
-                        PackImportEvent::ItemFailed { index, reason },
-                    ) if index == next_index => Ok((
-                        PackImportState::PartiallyFailed {
-                            committed_count: *committed_count,
-                            failed_index: *index,
-                            reason: reason.clone(),
-                        },
-                        Vec::new(),
-                    )),
-                    (
-                        PackImportState::RescanningMediaServer { committed_count },
-                        PackImportEvent::RescanFinished,
-                    ) => {
-                        if !is_hardlink_mode {
-                            Ok((
-                                PackImportState::FinalizingSources {
-                                    committed_count: *committed_count,
-                                },
-                                vec![PackImportEffect::CleanupPackSources],
-                            ))
-                        } else {
-                            Ok((
-                                PackImportState::Completed {
-                                    committed_count: *committed_count,
-                                    source_cleaned: false,
-                                },
-                                Vec::new(),
-                            ))
-                        }
-                    }
-                    (
-                        PackImportState::FinalizingSources { committed_count },
-                        PackImportEvent::SourcesCleaned,
-                    ) => Ok((
-                        PackImportState::Completed {
-                            committed_count: *committed_count,
-                            source_cleaned: true,
-                        },
-                        Vec::new(),
-                    )),
-                    (
-                        PackImportState::FinalizingSources { committed_count },
-                        PackImportEvent::SourceCleanupFailed {
-                            remaining_sources,
-                            reason,
-                        },
-                    ) => Ok((
-                        PackImportState::CleanupFailed {
-                            committed_count: *committed_count,
-                            remaining_sources: *remaining_sources,
-                            reason: reason.clone(),
-                        },
-                        Vec::new(),
-                    )),
-                    (
-                        PackImportState::CleanupFailed {
-                            committed_count, ..
-                        },
-                        PackImportEvent::RetrySourceCleanup,
-                    ) => Ok((
-                        PackImportState::FinalizingSources {
-                            committed_count: *committed_count,
-                        },
-                        vec![PackImportEffect::CleanupPackSources],
-                    )),
-                    _ => Err(()),
-                };
+            let expected_accept = match (phase, &event) {
+                (RefPhase::Validating, PackImportEvent::ValidationSucceeded { total_items: n }) => *n > 0,
+                (RefPhase::Validating, PackImportEvent::ValidationFailed { .. }) => true,
+                (RefPhase::Committing, PackImportEvent::ItemCommitted { index })
+                | (RefPhase::Committing, PackImportEvent::ItemFailed { index, .. }) => *index == committed,
+                (RefPhase::DownloadFinalize, PackImportEvent::DownloadFinalized)
+                | (RefPhase::DownloadFinalize, PackImportEvent::DownloadFinalizationFailed { .. }) => true,
+                (RefPhase::Rescanning, PackImportEvent::RescanFinished) => true,
+                (RefPhase::Cleaning, PackImportEvent::SourcesCleaned)
+                | (RefPhase::Cleaning, PackImportEvent::SourceCleanupFailed { .. }) => true,
+                (RefPhase::CleanupFailed, PackImportEvent::RetrySourceCleanup) => !is_hardlink_mode,
+                _ => false,
+            };
 
+            let prev_state = machine.state.clone();
             let actual = machine.transition(event.clone());
-            match (expected, actual) {
-                (Ok((next_state, expected_effects)), Ok(actual_effects)) => {
-                    prop_assert_eq!(&actual_effects, &expected_effects);
-                    prop_assert_eq!(&machine.state, &next_state);
-                    model_state = next_state;
+            prop_assert_eq!(
+                actual.is_ok(),
+                expected_accept,
+                "event={:?} phase={:?}",
+                event,
+                phase
+            );
 
-                    match &event {
-                        PackImportEvent::ValidationSucceeded { total_items: n } => {
-                            expected_total = *n;
-                        }
-                        PackImportEvent::ValidationFailed { .. }
-                        | PackImportEvent::ItemFailed { .. } => {
-                            any_item_or_validation_failed = true;
-                        }
-                        _ => {}
-                    }
-                    for effect in &actual_effects {
-                        match effect {
-                            PackImportEffect::CommitItem { index } => {
-                                prop_assert!(!any_item_or_validation_failed);
-                                prop_assert!(*index < expected_total);
-                            }
-                            PackImportEffect::RescanConsolidatedDirectories => {
-                                rescan_count += 1;
-                                prop_assert!(!any_item_or_validation_failed);
-                                prop_assert_eq!(rescan_count, 1);
-                            }
-                            PackImportEffect::CleanupPackSources => {
-                                cleanup_attempts += 1;
-                                prop_assert!(!any_item_or_validation_failed);
-                                prop_assert!(!is_hardlink_mode);
-                                prop_assert_eq!(rescan_count, 1);
-                            }
-                        }
+            if !expected_accept {
+                prop_assert_eq!(&machine.state, &prev_state);
+                continue;
+            }
+
+            let effects = actual.expect("accepted by reference model");
+            match event {
+                PackImportEvent::ValidationSucceeded { total_items: n } => {
+                    total = n;
+                    phase = RefPhase::Committing;
+                    prop_assert_eq!(effects, vec![PackImportEffect::CommitItem { index: 0 }]);
+                }
+                PackImportEvent::ValidationFailed { .. } => {
+                    phase = RefPhase::Rejected;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(machine.state.is_terminal());
+                }
+                PackImportEvent::ItemCommitted { .. } => {
+                    committed += 1;
+                    if committed < total {
+                        prop_assert_eq!(effects, vec![PackImportEffect::CommitItem { index: committed }]);
+                    } else if has_download {
+                        phase = RefPhase::DownloadFinalize;
+                        download_marks += 1;
+                        prop_assert_eq!(committed, total);
+                        prop_assert_eq!(effects, vec![PackImportEffect::MarkDownloadImported]);
+                    } else {
+                        phase = RefPhase::Rescanning;
+                        rescans += 1;
+                        prop_assert_eq!(committed, total);
+                        prop_assert_eq!(effects, vec![PackImportEffect::RescanConsolidatedDirectories]);
                     }
                 }
-                (Err(()), Err(_)) => {
-                    prop_assert_eq!(&machine.state, &model_state);
+                PackImportEvent::ItemFailed { .. } => {
+                    phase = RefPhase::Failed;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(machine.state.is_terminal());
                 }
-                (expected_res, actual_res) => {
-                    prop_assert!(
-                        false,
-                        "model/implementation mismatch on event {event:?}: expected {expected_res:?}, got {actual_res:?}"
+                PackImportEvent::DownloadFinalized => {
+                    phase = RefPhase::Rescanning;
+                    rescans += 1;
+                    prop_assert_eq!(committed, total);
+                    prop_assert_eq!(effects, vec![PackImportEffect::RescanConsolidatedDirectories]);
+                }
+                PackImportEvent::DownloadFinalizationFailed { .. } => {
+                    phase = RefPhase::CleanupFailed;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(!machine.state.is_terminal());
+                }
+                PackImportEvent::RescanFinished => {
+                    prop_assert_eq!(committed, total);
+                    if !is_hardlink_mode {
+                        phase = RefPhase::Cleaning;
+                        cleanups += 1;
+                        prop_assert_eq!(effects, vec![PackImportEffect::CleanupPackSources]);
+                    } else {
+                        phase = RefPhase::Done;
+                        prop_assert!(effects.is_empty());
+                        prop_assert_eq!(
+                            &machine.state,
+                            &PackImportState::Completed {
+                                committed_count: committed,
+                                source_cleaned: false,
+                            }
+                        );
+                    }
+                }
+                PackImportEvent::SourcesCleaned => {
+                    phase = RefPhase::Done;
+                    prop_assert!(effects.is_empty());
+                    prop_assert_eq!(
+                        &machine.state,
+                        &PackImportState::Completed {
+                            committed_count: committed,
+                            source_cleaned: true,
+                        }
                     );
                 }
+                PackImportEvent::SourceCleanupFailed { .. } => {
+                    phase = RefPhase::CleanupFailed;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(!machine.state.is_terminal());
+                }
+                PackImportEvent::RetrySourceCleanup => {
+                    phase = RefPhase::Cleaning;
+                    cleanups += 1;
+                    prop_assert_eq!(committed, total);
+                    prop_assert_eq!(effects, vec![PackImportEffect::CleanupPackSources]);
+                }
             }
-        }
 
-        if any_item_or_validation_failed {
-            prop_assert_eq!(cleanup_attempts, 0);
-            prop_assert_eq!(rescan_count, 0);
-        }
-        if is_hardlink_mode {
-            prop_assert_eq!(cleanup_attempts, 0);
+            prop_assert!(rescans <= 1);
+            prop_assert!(download_marks <= usize::from(has_download));
+            if is_hardlink_mode || matches!(phase, RefPhase::Failed | RefPhase::Rejected) {
+                prop_assert_eq!(cleanups, 0);
+            }
+            if matches!(phase, RefPhase::Failed | RefPhase::Rejected) {
+                prop_assert_eq!(rescans, 0);
+            }
         }
     }
 }

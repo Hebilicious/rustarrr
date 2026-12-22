@@ -579,6 +579,9 @@ pub enum PackImportState {
         total_items: usize,
         committed_count: usize,
     },
+    FinalizingDownload {
+        committed_count: usize,
+    },
     RescanningMediaServer {
         committed_count: usize,
     },
@@ -628,6 +631,11 @@ pub enum PackImportEvent {
         index: usize,
         reason: String,
     },
+    DownloadFinalized,
+    DownloadFinalizationFailed {
+        remaining_sources: usize,
+        reason: String,
+    },
     RescanFinished,
     SourcesCleaned,
     SourceCleanupFailed {
@@ -640,6 +648,7 @@ pub enum PackImportEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackImportEffect {
     CommitItem { index: usize },
+    MarkDownloadImported,
     RescanConsolidatedDirectories,
     CleanupPackSources,
 }
@@ -647,14 +656,33 @@ pub enum PackImportEffect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackImportMachine {
     pub mode: ImportMode,
+    pub has_download: bool,
     pub state: PackImportState,
 }
 
 impl PackImportMachine {
-    pub fn new(mode: ImportMode) -> Self {
+    pub fn new(mode: ImportMode, has_download: bool) -> Self {
         Self {
             mode,
+            has_download,
             state: PackImportState::Validating,
+        }
+    }
+
+    pub fn for_cleanup_retry(
+        mode: ImportMode,
+        committed_count: usize,
+        remaining_sources: usize,
+        reason: String,
+    ) -> Self {
+        Self {
+            mode,
+            has_download: false,
+            state: PackImportState::CleanupFailed {
+                committed_count,
+                remaining_sources,
+                reason,
+            },
         }
     }
 
@@ -699,6 +727,11 @@ impl PackImportMachine {
                     Ok(vec![PackImportEffect::CommitItem {
                         index: new_committed,
                     }])
+                } else if self.has_download {
+                    self.state = PackImportState::FinalizingDownload {
+                        committed_count: new_committed,
+                    };
+                    Ok(vec![PackImportEffect::MarkDownloadImported])
                 } else {
                     self.state = PackImportState::RescanningMediaServer {
                         committed_count: new_committed,
@@ -717,6 +750,29 @@ impl PackImportMachine {
                 self.state = PackImportState::PartiallyFailed {
                     committed_count: *committed_count,
                     failed_index: index,
+                    reason,
+                };
+                Ok(Vec::new())
+            }
+            (
+                PackImportState::FinalizingDownload { committed_count },
+                PackImportEvent::DownloadFinalized,
+            ) => {
+                self.state = PackImportState::RescanningMediaServer {
+                    committed_count: *committed_count,
+                };
+                Ok(vec![PackImportEffect::RescanConsolidatedDirectories])
+            }
+            (
+                PackImportState::FinalizingDownload { committed_count },
+                PackImportEvent::DownloadFinalizationFailed {
+                    remaining_sources,
+                    reason,
+                },
+            ) => {
+                self.state = PackImportState::CleanupFailed {
+                    committed_count: *committed_count,
+                    remaining_sources,
                     reason,
                 };
                 Ok(Vec::new())
@@ -768,7 +824,7 @@ impl PackImportMachine {
                     committed_count, ..
                 },
                 PackImportEvent::RetrySourceCleanup,
-            ) => {
+            ) if self.mode.removes_source() => {
                 self.state = PackImportState::FinalizingSources {
                     committed_count: *committed_count,
                 };
@@ -786,6 +842,7 @@ fn pack_state_name(state: &PackImportState) -> &'static str {
     match state {
         PackImportState::Validating => "validating",
         PackImportState::CommittingItems { .. } => "committing_items",
+        PackImportState::FinalizingDownload { .. } => "finalizing_download",
         PackImportState::RescanningMediaServer { .. } => "rescanning_media_server",
         PackImportState::FinalizingSources { .. } => "finalizing_sources",
         PackImportState::CleanupFailed { .. } => "cleanup_failed",
@@ -801,6 +858,8 @@ fn pack_event_name(event: &PackImportEvent) -> &'static str {
         PackImportEvent::ValidationFailed { .. } => "validation_failed",
         PackImportEvent::ItemCommitted { .. } => "item_committed",
         PackImportEvent::ItemFailed { .. } => "item_failed",
+        PackImportEvent::DownloadFinalized => "download_finalized",
+        PackImportEvent::DownloadFinalizationFailed { .. } => "download_finalization_failed",
         PackImportEvent::RescanFinished => "rescan_finished",
         PackImportEvent::SourcesCleaned => "sources_cleaned",
         PackImportEvent::SourceCleanupFailed { .. } => "source_cleanup_failed",

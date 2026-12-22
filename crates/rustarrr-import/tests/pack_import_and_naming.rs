@@ -535,6 +535,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
     let s2_ep1 = sidecar_pack.join("Frieren.S02E01.mkv");
     let keep_srt = sidecar_pack.join("Frieren.S02E01.eng.srt");
     let keep_nfo = sidecar_pack.join("release.nfo");
+    let keep_zero_marker = sidecar_pack.join(".keep");
+    let keep_zero_srt = sidecar_pack.join("empty.srt");
     std::fs::write(
         &s2_ep1,
         build_synthetic_mkv(
@@ -549,6 +551,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
     .expect("s2 ep1");
     std::fs::write(&keep_srt, b"1\n00:00:01,000 --> 00:00:02,000\nHello\n").expect("srt");
     std::fs::write(&keep_nfo, b"keep unrelated metadata").expect("nfo");
+    std::fs::write(&keep_zero_marker, b"").expect("0-byte marker");
+    std::fs::write(&keep_zero_srt, b"").expect("0-byte srt");
 
     let sidecar_outcome = runner
         .import_pack_directory(PackImportRequest {
@@ -583,9 +587,29 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
     );
     assert!(keep_nfo.exists(), "unrelated nfo file must be preserved");
     assert!(
+        keep_zero_marker.exists(),
+        "0-byte non-video marker file must be preserved"
+    );
+    assert!(
+        keep_zero_srt.exists(),
+        "0-byte non-video subtitle file must be preserved"
+    );
+    assert!(
         sidecar_pack.exists(),
         "non-empty directory with preserved unrelated files must not be deleted"
     );
+
+    let retry_pack = dl_root.join("Retry.Cleanup.Pack");
+    std::fs::create_dir_all(&retry_pack).expect("retry pack");
+    let retry_ep = retry_pack.join("Retry.S01E01.mkv");
+    std::fs::write(&retry_ep, b"leftover committed source").expect("write retry ep");
+    let (retried_removed, retried_pruned) = runner
+        .retry_pack_source_cleanup(&retry_pack, std::slice::from_ref(&retry_ep))
+        .expect("retry pack source cleanup");
+    assert_eq!(retried_removed.len(), 1);
+    assert!(!retry_ep.exists());
+    assert!(!retry_pack.exists());
+    assert!(!retried_pruned.is_empty());
 }
 
 #[tokio::test]

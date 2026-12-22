@@ -524,7 +524,8 @@ fn cleanup_authorized_pack_leftovers(canonical_source_dir: &Path) -> ImportResul
                 continue;
             }
             let rel = path.strip_prefix(canonical_source_dir).unwrap_or(&path);
-            if meta.len() == 0 || is_sample_or_promo_video_path(rel) {
+            if has_video_extension(&path) && (meta.len() == 0 || is_sample_or_promo_video_path(rel))
+            {
                 remove_file_if_exists(&path)?;
             }
         }
@@ -926,9 +927,15 @@ impl ImportRunner {
             return Ok(());
         }
         checkpoint.imported = true;
-        self.store
+        let updated = self
+            .store
             .update_existing_download_checkpoint_atomic(&checkpoint, None)
             .await?;
+        if updated.is_none() {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` was removed before pack finalization completed"
+            )));
+        }
         Ok(())
     }
 
@@ -1144,7 +1151,7 @@ impl ImportRunner {
         &self,
         request: PackImportRequest,
     ) -> ImportResult<PackImportOutcome> {
-        let mut pack_machine = PackImportMachine::new(request.mode);
+        let mut pack_machine = PackImportMachine::new(request.mode, request.download_id.is_some());
         let validated = match self.validate_pack_request(&request).await {
             Ok(validated) => validated,
             Err(err) => {
@@ -1212,10 +1219,46 @@ impl ImportRunner {
                             }
                         }
                     }
-                    PackImportEffect::RescanConsolidatedDirectories => {
-                        if let Some(download_id) = request.download_id.as_deref() {
-                            self.finalize_pack_download(download_id).await?;
+                    PackImportEffect::MarkDownloadImported => {
+                        let download_id = request.download_id.as_deref().ok_or_else(|| {
+                            ImportError::InvalidInput(
+                                "missing download_id during pack download finalization".to_owned(),
+                            )
+                        })?;
+                        match self.finalize_pack_download(download_id).await {
+                            Ok(()) => {
+                                next_effects.extend(
+                                    pack_machine.transition(PackImportEvent::DownloadFinalized)?,
+                                );
+                            }
+                            Err(err) => {
+                                let remaining_source_files: Vec<PathBuf> = validated
+                                    .items
+                                    .iter()
+                                    .map(|item| item.canonical_source.clone())
+                                    .collect();
+                                let message = err.to_string();
+                                let _ = pack_machine.transition(
+                                    PackImportEvent::DownloadFinalizationFailed {
+                                        remaining_sources: remaining_source_files.len(),
+                                        reason: message.clone(),
+                                    },
+                                );
+                                return Err(ImportError::PackCleanupFailed {
+                                    failure: Box::new(PackCleanupFailure {
+                                        committed,
+                                        removed_source_files,
+                                        remaining_source_files,
+                                        pruned_source_dirs,
+                                        rescanned_directories,
+                                        jellyfin_sync_warnings,
+                                        message,
+                                    }),
+                                });
+                            }
                         }
+                    }
+                    PackImportEffect::RescanConsolidatedDirectories => {
                         let (dirs, warnings) = self
                             .sync_pack_media_server(
                                 &validated.canonical_library_root,
@@ -1281,6 +1324,49 @@ impl ImportRunner {
             rescanned_directories,
             jellyfin_sync_warnings,
         })
+    }
+
+    pub fn retry_pack_source_cleanup(
+        &self,
+        source_dir: &Path,
+        remaining_sources: &[PathBuf],
+    ) -> ImportResult<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let (download_root, canonical_source_dir) =
+            find_containing_root(&self.roots.download_roots, source_dir).ok_or_else(|| {
+                ImportError::PathContainment {
+                    path: source_dir.to_path_buf(),
+                }
+            })?;
+        let mut pack_machine = PackImportMachine::for_cleanup_retry(
+            ImportMode::MoveAndRemove,
+            remaining_sources.len(),
+            remaining_sources.len(),
+            "retrying pack source cleanup".to_owned(),
+        );
+        let effects = pack_machine.transition(PackImportEvent::RetrySourceCleanup)?;
+        debug_assert_eq!(effects, vec![PackImportEffect::CleanupPackSources]);
+
+        let cleanup =
+            self.cleanup_pack_sources(&download_root, &canonical_source_dir, remaining_sources);
+        if let Some(message) = cleanup.error {
+            let _ = pack_machine.transition(PackImportEvent::SourceCleanupFailed {
+                remaining_sources: cleanup.remaining_files.len(),
+                reason: message.clone(),
+            });
+            return Err(ImportError::PackCleanupFailed {
+                failure: Box::new(PackCleanupFailure {
+                    committed: Vec::new(),
+                    removed_source_files: cleanup.removed_files,
+                    remaining_source_files: cleanup.remaining_files,
+                    pruned_source_dirs: cleanup.pruned_dirs,
+                    rescanned_directories: Vec::new(),
+                    jellyfin_sync_warnings: Vec::new(),
+                    message,
+                }),
+            });
+        }
+        let _ = pack_machine.transition(PackImportEvent::SourcesCleaned)?;
+        Ok((cleanup.removed_files, cleanup.pruned_dirs))
     }
 
     async fn import_file_inner(
