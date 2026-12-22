@@ -358,7 +358,90 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
             .find(|f| f.field == DiffField::Resolution)
             .expect("resolution accuracy");
         assert_eq!(res_acc.effective_parity_pct, 100.0);
+
+        let lang_acc = corpus
+            .field_accuracy
+            .iter()
+            .find(|f| f.field == DiffField::Languages)
+            .expect("languages accuracy");
+        assert_eq!(lang_acc.effective_parity_pct, 100.0);
+
+        assert!(
+            corpus.intentional_deviations.iter().any(|d| d.kind
+                == IntentionalDeviationKind::SubtitleLanguageExclusion
+                && d.provenance.starts_with("RARR-28")
+                && !d.rationale.is_empty()),
+            "expected subtitle_language_exclusion deviations in {:?}",
+            corpus.oracle_app
+        );
     }
+
+    let radarr_report = report
+        .corpora
+        .iter()
+        .find(|c| c.oracle_app == OracleApp::Radarr)
+        .expect("radarr report");
+    assert!(radarr_report.intentional_deviations.iter().any(|d| d.kind
+        == IntentionalDeviationKind::Uhd4kResolutionDetection
+        && d.provenance.starts_with("RARR-28")));
+    assert!(radarr_report.intentional_deviations.iter().any(|d| d.kind
+        == IntentionalDeviationKind::BrDiskResolutionPreservation
+        && d.provenance.starts_with("RARR-28")));
+
+    let sonarr_report = report
+        .corpora
+        .iter()
+        .find(|c| c.oracle_app == OracleApp::Sonarr)
+        .expect("sonarr report");
+    assert!(sonarr_report.intentional_deviations.iter().any(|d| d.kind
+        == IntentionalDeviationKind::JapaneseAudioCodeDetection
+        && d.provenance.starts_with("RARR-28")));
+
+    let radarr =
+        load_parse_corpus(&dir.join("radarr_parse_corpus.json")).expect("load radarr corpus");
+    let radarr_lookup: HashMap<(&str, MediaKind), _> = radarr
+        .cases
+        .iter()
+        .map(|c| ((c.raw_title.as_str(), c.media_kind), &c.expected))
+        .collect();
+
+    let dropped_4k_to_unknown = diff_corpus(&radarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(radarr_lookup[&(title, kind)], title);
+        if title.contains(".4K.") {
+            parsed.quality.resolution = Resolution::Unknown;
+        }
+        parsed
+    });
+    assert!(
+        dropped_4k_to_unknown.intentional_deviations.is_empty(),
+        "dropping standalone 4K to Unknown must never classify as intentional deviation: {:?}",
+        dropped_4k_to_unknown.intentional_deviations
+    );
+    assert!(
+        dropped_4k_to_unknown
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::Resolution && b.category == "Sd480->Unknown")
+    );
+
+    let dropped_real_audio_lang = diff_corpus(&radarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(radarr_lookup[&(title, kind)], title);
+        if title.contains("ITA SUB ITA ENG") {
+            parsed.languages.clear();
+        }
+        parsed
+    });
+    assert!(
+        dropped_real_audio_lang.intentional_deviations.is_empty(),
+        "dropping audio ITA alongside subtitle languages must never classify as subtitle exclusion: {:?}",
+        dropped_real_audio_lang.intentional_deviations
+    );
+    assert!(
+        dropped_real_audio_lang
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::Languages && b.category == "missing_languages")
+    );
 
     let sonarr =
         load_parse_corpus(&dir.join("sonarr_parse_corpus.json")).expect("load sonarr corpus");
@@ -367,6 +450,25 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
         .iter()
         .map(|c| ((c.raw_title.as_str(), c.media_kind), &c.expected))
         .collect();
+
+    let fabricated_japanese = diff_corpus(&sonarr, 15, 3, |title, kind| {
+        let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
+        if title.contains("FRENCH.1080p") {
+            parsed.languages.push("Japanese".to_owned());
+        }
+        parsed
+    });
+    assert!(
+        fabricated_japanese.intentional_deviations.is_empty(),
+        "fabricating Japanese without a jpn/jap/ja audio code must never classify as intentional deviation: {:?}",
+        fabricated_japanese.intentional_deviations
+    );
+    assert!(
+        fabricated_japanese
+            .top_mismatches
+            .iter()
+            .any(|b| b.field == DiffField::Languages && b.category == "wrong_languages")
+    );
 
     let dropped_explicit_tv = diff_corpus(&sonarr, 15, 3, |title, kind| {
         let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);

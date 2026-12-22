@@ -63,6 +63,10 @@ pub enum IntentionalDeviationKind {
     HonestUnknownSource,
     HonestUnknownResolution,
     MultiSeasonPackClassification,
+    Uhd4kResolutionDetection,
+    BrDiskResolutionPreservation,
+    SubtitleLanguageExclusion,
+    JapaneseAudioCodeDetection,
 }
 
 impl IntentionalDeviationKind {
@@ -71,6 +75,10 @@ impl IntentionalDeviationKind {
             Self::HonestUnknownSource => "honest_unknown_source",
             Self::HonestUnknownResolution => "honest_unknown_resolution",
             Self::MultiSeasonPackClassification => "multi_season_pack_classification",
+            Self::Uhd4kResolutionDetection => "uhd_4k_resolution_detection",
+            Self::BrDiskResolutionPreservation => "br_disk_resolution_preservation",
+            Self::SubtitleLanguageExclusion => "subtitle_language_exclusion",
+            Self::JapaneseAudioCodeDetection => "japanese_audio_code_detection",
         }
     }
 
@@ -85,11 +93,35 @@ impl IntentionalDeviationKind {
             Self::MultiSeasonPackClassification => {
                 "Multi-season pack titles classify as ReleaseType::SeasonPack with populated seasons instead of legacy Sonarr SingleEpisode."
             }
+            Self::Uhd4kResolutionDetection => {
+                "Standalone 4K/UHD tokens without an explicit numeric resolution emit Resolution::Uhd2160 instead of legacy *arr fabricated lower resolution."
+            }
+            Self::BrDiskResolutionPreservation => {
+                "Movie BR-DISK releases preserve their explicit resolution (such as 2160p UHD) instead of legacy Radarr hardcoded Fhd1080."
+            }
+            Self::SubtitleLanguageExclusion => {
+                "Subtitle-only language tags (such as Eng-Subs, RUS SUB, Japanese Sub, or SUB ITA ENG) are excluded from audio languages instead of legacy *arr misclassification."
+            }
+            Self::JapaneseAudioCodeDetection => {
+                "Delimited Japanese audio codes (jpn/jap/ja) outside subtitle tags emit Japanese instead of legacy *arr omission."
+            }
         }
     }
 
     pub fn provenance(self) -> &'static str {
-        "RARR-25: shift-left outcome-based honest parsing"
+        match self {
+            Self::HonestUnknownSource
+            | Self::HonestUnknownResolution
+            | Self::MultiSeasonPackClassification => {
+                "RARR-25: shift-left outcome-based honest parsing"
+            }
+            Self::Uhd4kResolutionDetection
+            | Self::BrDiskResolutionPreservation
+            | Self::SubtitleLanguageExclusion
+            | Self::JapaneseAudioCodeDetection => {
+                "RARR-28: 4K/UHD resolution, movie BR-DISK resolution preservation, and audio/subtitle language separation"
+            }
+        }
     }
 }
 
@@ -582,6 +614,21 @@ fn compare_fields(
             && !has_explicit_resolution_token(raw_title)
         {
             Some(IntentionalDeviationKind::HonestUnknownResolution)
+        } else if expected.quality.source == QualitySource::BrDisk
+            && actual.quality.source == QualitySource::BrDisk
+            && expected.quality.resolution == Resolution::Fhd1080
+            && actual.quality.resolution == Resolution::Uhd2160
+            && (has_explicit_2160_token(raw_title)
+                || (!has_explicit_numeric_resolution_token(raw_title)
+                    && has_standalone_4k_uhd_token(raw_title)))
+        {
+            Some(IntentionalDeviationKind::BrDiskResolutionPreservation)
+        } else if actual.quality.resolution == Resolution::Uhd2160
+            && expected.quality.resolution != Resolution::Uhd2160
+            && !has_explicit_numeric_resolution_token(raw_title)
+            && has_standalone_4k_uhd_token(raw_title)
+        {
+            Some(IntentionalDeviationKind::Uhd4kResolutionDetection)
         } else {
             None
         };
@@ -635,12 +682,13 @@ fn compare_fields(
             (true, false) => "unexpected_languages",
             _ => "wrong_languages",
         };
+        let intentional_deviation = classify_language_deviation(raw_title, &exp_langs, &act_langs);
         diffs.push(FieldDiff {
             field: DiffField::Languages,
             category: category.to_owned(),
             expected: format!("{exp_langs:?}"),
             actual: format!("{act_langs:?}"),
-            intentional_deviation: None,
+            intentional_deviation,
         });
     }
 
@@ -674,7 +722,7 @@ fn has_explicit_tv_source_token(raw_title: &str) -> bool {
         })
 }
 
-fn has_explicit_resolution_token(raw_title: &str) -> bool {
+fn has_explicit_numeric_resolution_token(raw_title: &str) -> bool {
     raw_title
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|tok| !tok.is_empty())
@@ -695,6 +743,206 @@ fn has_explicit_resolution_token(raw_title: &str) -> bool {
                     | "640x480"
             )
         })
+}
+
+fn has_explicit_2160_token(raw_title: &str) -> bool {
+    raw_title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| matches!(tok.to_ascii_lowercase().as_str(), "2160p" | "3840x2160"))
+}
+
+fn has_standalone_4k_uhd_token(raw_title: &str) -> bool {
+    raw_title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| matches!(tok.to_ascii_lowercase().as_str(), "4k" | "uhd"))
+}
+
+fn has_explicit_resolution_token(raw_title: &str) -> bool {
+    has_explicit_numeric_resolution_token(raw_title) || has_standalone_4k_uhd_token(raw_title)
+}
+
+fn classify_language_deviation(
+    raw_title: &str,
+    exp_langs: &[String],
+    act_langs: &[String],
+) -> Option<IntentionalDeviationKind> {
+    let scan = scan_title_language_positions(raw_title);
+
+    let act_is_strict_subset =
+        act_langs.len() < exp_langs.len() && act_langs.iter().all(|l| exp_langs.contains(l));
+    if act_is_strict_subset {
+        let all_removed_are_subtitle_only = exp_langs
+            .iter()
+            .filter(|l| !act_langs.contains(l))
+            .all(|l| {
+                scan.subtitle_langs.contains(l.as_str()) && !scan.audio_langs.contains(l.as_str())
+            });
+        if all_removed_are_subtitle_only {
+            return Some(IntentionalDeviationKind::SubtitleLanguageExclusion);
+        }
+    }
+
+    let added_only_japanese = act_langs.len() == exp_langs.len() + 1
+        && exp_langs.iter().all(|l| act_langs.contains(l))
+        && act_langs.iter().any(|l| l == "japanese")
+        && !exp_langs.iter().any(|l| l == "japanese");
+    if added_only_japanese && scan.has_audio_japanese_code {
+        return Some(IntentionalDeviationKind::JapaneseAudioCodeDetection);
+    }
+
+    None
+}
+
+struct LanguagePositionScan {
+    audio_langs: std::collections::BTreeSet<&'static str>,
+    subtitle_langs: std::collections::BTreeSet<&'static str>,
+    has_audio_japanese_code: bool,
+}
+
+fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
+    let bytes = raw_title.as_bytes();
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx].is_ascii_alphanumeric() {
+            let start = idx;
+            while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+                idx += 1;
+            }
+            spans.push((start, idx, raw_title[start..idx].to_ascii_lowercase()));
+        } else {
+            idx += 1;
+        }
+    }
+
+    let is_sub_word = |tok: &str| {
+        matches!(
+            tok,
+            "sub"
+                | "subs"
+                | "subtitle"
+                | "subtitles"
+                | "subbed"
+                | "softsub"
+                | "softsubs"
+                | "hardsub"
+                | "hardsubs"
+        )
+    };
+    let is_inline = |sep: &str| {
+        !sep.is_empty()
+            && !sep.contains(" - ")
+            && !sep.contains(".-.")
+            && sep
+                .chars()
+                .all(|c| matches!(c, ' ' | '.' | '_' | '-' | '/' | '+' | '&' | ':'))
+    };
+
+    let mut is_sub_tok = vec![false; spans.len()];
+    for i in 0..spans.len() {
+        let tok = spans[i].2.as_str();
+        if !is_sub_word(tok) {
+            continue;
+        }
+        let next_inline = i + 1 < spans.len()
+            && is_inline(&raw_title[spans[i].1..spans[i + 1].0])
+            && is_known_lang_or_sub_code(&spans[i + 1].2)
+            && !(i + 2 < spans.len()
+                && is_inline(&raw_title[spans[i + 1].1..spans[i + 2].0])
+                && is_sub_word(&spans[i + 2].2));
+        if tok != "subbed" && next_inline {
+            let mut j = i + 1;
+            while j < spans.len()
+                && is_inline(&raw_title[spans[j - 1].1..spans[j].0])
+                && is_known_lang_or_sub_code(&spans[j].2)
+            {
+                is_sub_tok[j] = true;
+                j += 1;
+            }
+        } else if i > 0
+            && is_inline(&raw_title[spans[i - 1].1..spans[i].0])
+            && is_known_lang_or_sub_code(&spans[i - 1].2)
+        {
+            is_sub_tok[i - 1] = true;
+        }
+    }
+
+    let mut audio_langs = std::collections::BTreeSet::new();
+    let mut subtitle_langs = std::collections::BTreeSet::new();
+    let mut has_audio_japanese_code = false;
+
+    for (i, (_, _, tok)) in spans.iter().enumerate() {
+        if let Some(lang) = oracle_lang_name(tok) {
+            if is_sub_tok[i] {
+                subtitle_langs.insert(lang);
+            } else {
+                audio_langs.insert(lang);
+                if matches!(tok.as_str(), "jpn" | "jap" | "ja") {
+                    has_audio_japanese_code = true;
+                }
+            }
+        }
+    }
+
+    LanguagePositionScan {
+        audio_langs,
+        subtitle_langs,
+        has_audio_japanese_code,
+    }
+}
+
+fn is_known_lang_or_sub_code(tok: &str) -> bool {
+    oracle_lang_name(tok).is_some()
+        || matches!(
+            tok,
+            "spa"
+                | "it"
+                | "fr"
+                | "de"
+                | "es"
+                | "pt"
+                | "ru"
+                | "ko"
+                | "zh"
+                | "nl"
+                | "sv"
+                | "no"
+                | "da"
+                | "fi"
+                | "pl"
+                | "tr"
+                | "ar"
+                | "hi"
+                | "th"
+        )
+}
+
+fn oracle_lang_name(tok: &str) -> Option<&'static str> {
+    match tok {
+        "arabic" | "ara" => Some("arabic"),
+        "chinese" | "cht" | "chs" | "mandarin" => Some("chinese"),
+        "danish" | "dan" => Some("danish"),
+        "dutch" | "nld" => Some("dutch"),
+        "english" | "eng" | "en" => Some("english"),
+        "finnish" | "fin" => Some("finnish"),
+        "truefrench" | "french" | "vff" | "vfq" | "fre" => Some("french"),
+        "german" | "ger" | "deu" => Some("german"),
+        "hindi" | "hin" => Some("hindi"),
+        "italian" | "ita" => Some("italian"),
+        "japanese" | "jpn" | "jap" | "ja" => Some("japanese"),
+        "korean" | "kor" => Some("korean"),
+        "norwegian" | "nor" => Some("norwegian"),
+        "polish" | "pol" => Some("polish"),
+        "portuguese" | "por" => Some("portuguese"),
+        "russian" | "rus" => Some("russian"),
+        "spanish" | "esp" => Some("spanish"),
+        "swedish" | "swe" => Some("swedish"),
+        "thai" | "tha" => Some("thai"),
+        "turkish" | "tur" => Some("turkish"),
+        _ => None,
+    }
 }
 
 fn strip_trailing_legacy_season_fragment(title: &str) -> Option<&str> {

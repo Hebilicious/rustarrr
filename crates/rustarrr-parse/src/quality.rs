@@ -5,6 +5,8 @@ use rustarrr_domain::{MediaKind, Quality, QualitySource, Resolution};
 
 static RE_2160P: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(2160p|3840x2160)(?:[^a-z0-9]|$)").unwrap());
+static RE_4K_UHD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(4k|uhd)(?:[^a-z0-9]|$)").unwrap());
 static RE_1080P: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[^a-z0-9])(1080[pi]|1920x1080)(?:[^a-z0-9]|$)").unwrap()
 });
@@ -59,9 +61,7 @@ pub fn parse_quality(meta: &str, kind: MediaKind, anime_version: u8) -> Quality 
     let explicit_res = detect_resolution(meta);
     let is_movie = matches!(kind, MediaKind::Movie);
 
-    let (source, resolution) = if is_movie && RE_BR_DISK.is_match(meta) {
-        (QualitySource::BrDisk, Resolution::Fhd1080)
-    } else if RE_BR_DISK.is_match(meta) {
+    let (source, resolution) = if RE_BR_DISK.is_match(meta) {
         (QualitySource::BrDisk, explicit_res)
     } else if is_movie && RE_CAM.is_match(meta) {
         (QualitySource::Cam, Resolution::Unknown)
@@ -115,6 +115,8 @@ fn detect_resolution(meta: &str) -> Resolution {
         Resolution::Sd576
     } else if RE_480P.is_match(meta) {
         Resolution::Sd480
+    } else if RE_4K_UHD.is_match(meta) {
+        Resolution::Uhd2160
     } else {
         Resolution::Unknown
     }

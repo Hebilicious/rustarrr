@@ -10,7 +10,7 @@ static RE_ORDINAL_SEASON: LazyLock<Regex> =
 static RE_TRAILING_YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s._\-])\(?((?:19|20)\d{2})\)?$").unwrap());
 static RE_MOVIE_STOP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(2160p|1080[pi]|720p|576p|480p|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|hdtv|dvdrip|dvdscr|cam|hdcam|telesync|telecine|workprint)(?:$|[\s._\-\)\]])").unwrap()
+    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(2160p|1080[pi]|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|hdtv|dvdrip|dvdscr|cam|hdcam|telesync|telecine|workprint)(?:$|[\s._\-\)\]])").unwrap()
 });
 
 pub struct MovieTitleYear {
