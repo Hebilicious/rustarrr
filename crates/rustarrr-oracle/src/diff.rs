@@ -846,25 +846,53 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
         if !is_sub_word(tok) {
             continue;
         }
+        let prev_sep = i.checked_sub(1).map(|p| &raw_title[spans[p].1..spans[i].0]);
+        let next_sep = (i + 1 < spans.len()).then(|| &raw_title[spans[i].1..spans[i + 1].0]);
+        let prev_is_lang =
+            i > 0 && prev_sep.is_some_and(is_inline) && is_known_lang_or_sub_code(&spans[i - 1].2);
+        let prev_is_qualifier = i > 0
+            && prev_sep.is_some_and(is_inline)
+            && matches!(
+                spans[i - 1].2.as_str(),
+                "multi" | "multiple" | "dual" | "no" | "soft" | "hard" | "forced" | "matching"
+            );
+        let prev_binds_tighter = prev_is_lang
+            && match (prev_sep, next_sep) {
+                (Some("-"), next) if next != Some("-") => true,
+                (Some("_"), next) if next != Some("_") => true,
+                (Some(" "), Some(".")) => {
+                    i.checked_sub(2)
+                        .map(|p| &raw_title[spans[p].1..spans[i - 1].0])
+                        != Some(" ")
+                }
+                _ => false,
+            };
         let next_inline = i + 1 < spans.len()
-            && is_inline(&raw_title[spans[i].1..spans[i + 1].0])
+            && next_sep.is_some_and(is_inline)
             && is_known_lang_or_sub_code(&spans[i + 1].2)
             && !(i + 2 < spans.len()
                 && is_inline(&raw_title[spans[i + 1].1..spans[i + 2].0])
                 && is_sub_word(&spans[i + 2].2));
-        if tok != "subbed" && next_inline {
+        if tok != "subbed" && !prev_is_qualifier && !prev_binds_tighter && next_inline {
+            let hyphen_only = next_sep == Some("-");
             let mut j = i + 1;
             while j < spans.len()
-                && is_inline(&raw_title[spans[j - 1].1..spans[j].0])
                 && is_known_lang_or_sub_code(&spans[j].2)
+                && if j == i + 1 {
+                    next_sep.is_some_and(is_inline)
+                } else if hyphen_only {
+                    matches!(
+                        &raw_title[spans[j - 1].1..spans[j].0],
+                        "-" | "/" | "+" | "&"
+                    )
+                } else {
+                    is_inline(&raw_title[spans[j - 1].1..spans[j].0])
+                }
             {
                 is_sub_tok[j] = true;
                 j += 1;
             }
-        } else if i > 0
-            && is_inline(&raw_title[spans[i - 1].1..spans[i].0])
-            && is_known_lang_or_sub_code(&spans[i - 1].2)
-        {
+        } else if prev_is_lang {
             is_sub_tok[i - 1] = true;
         }
     }

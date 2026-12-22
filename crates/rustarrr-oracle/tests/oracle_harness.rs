@@ -470,6 +470,45 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
             .any(|b| b.field == DiffField::Languages && b.category == "wrong_languages")
     );
 
+    let make_suffix_case = |id: &str, raw_title: &str| {
+        let mut case = sonarr.cases[0].clone();
+        case.id = id.to_owned();
+        case.raw_title = raw_title.to_owned();
+        case.expected.languages = vec!["Japanese".to_owned()];
+        case
+    };
+    let synthetic_suffix_fixture = rustarrr_oracle::schema::ParseCorpusFixture {
+        provenance: sonarr.provenance.clone(),
+        cases: vec![
+            make_suffix_case(
+                "synthetic-eng-hyphen-subs-japanese",
+                "Show.S01E01.1080p.Eng-Subs.Japanese.WEB-DL-GRP",
+            ),
+            make_suffix_case(
+                "synthetic-eng-space-subs-japanese",
+                "Show.S01E01.1080p.Eng Subs.Japanese.WEB-DL-GRP",
+            ),
+            make_suffix_case(
+                "synthetic-sub-hyphen-eng-japanese",
+                "Show.S01E01.1080p.Sub-Eng.Japanese.WEB-DL-GRP",
+            ),
+        ],
+    };
+    let dropped_japanese_after_eng_subs =
+        diff_corpus(&synthetic_suffix_fixture, 15, 3, |title, _| {
+            let mut parsed = oracle_to_parsed(&synthetic_suffix_fixture.cases[0].expected, title);
+            parsed.languages.clear();
+            parsed
+        });
+    assert!(
+        dropped_japanese_after_eng_subs
+            .intentional_deviations
+            .is_empty(),
+        "dropping genuine Japanese audio after Eng-Subs, Eng Subs, or Sub-Eng must never classify as subtitle exclusion: {:?}",
+        dropped_japanese_after_eng_subs.intentional_deviations
+    );
+    assert_eq!(dropped_japanese_after_eng_subs.regression_cases, 3);
+
     let dropped_explicit_tv = diff_corpus(&sonarr, 15, 3, |title, kind| {
         let mut parsed = oracle_to_parsed(lookup[&(title, kind)], title);
         if title.to_ascii_lowercase().contains("hdtv") {

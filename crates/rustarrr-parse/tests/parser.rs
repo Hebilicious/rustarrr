@@ -369,6 +369,31 @@ fn separates_audio_from_subtitle_language_tags_and_parses_japanese_codes() {
             &["Japanese"],
         ),
         (
+            "Show.S01E01.1080p.Eng Subs.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.Eng_Subs.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.中文.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &[],
+        ),
+        (
+            "Show.S01E01.1080p.Sub.中文.WEB-DL-GRP",
+            MediaKind::Series,
+            &[],
+        ),
+        (
+            "Show.S01E01.1080p.中文.Eng.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Chinese"],
+        ),
+        (
             "Show.S01E01.1080p.Multi-Subs.Japanese.WEB-DL-GRP",
             MediaKind::Series,
             &["Japanese"],
