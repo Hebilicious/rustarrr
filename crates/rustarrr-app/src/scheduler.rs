@@ -516,7 +516,7 @@ pub async fn run_rss_sync_once(ctx: &AppContext) -> Result<RssSyncOutcome, Strin
         });
     }
 
-    let mut busy_targets = collect_busy_download_targets(ctx).await;
+    let mut busy_targets = collect_busy_download_targets(ctx).await?;
 
     let mut releases_by_title: HashMap<String, Vec<rustarrr_domain::IndexerRelease>> =
         HashMap::new();
@@ -659,13 +659,15 @@ pub async fn run_rss_sync_once(ctx: &AppContext) -> Result<RssSyncOutcome, Strin
         }
 
         if ctx.has_download_backend() {
+            let title_key = format!("title:{}", title.id);
             for (target_key, (_, guid)) in best_by_target {
                 let Some(_reservation) = ctx.try_reserve_grab_target(target_key.clone()).await
                 else {
                     continue;
                 };
-                if is_target_busy_in_store(ctx, &target_key).await {
-                    busy_targets.insert(target_key);
+                let current_busy = collect_busy_download_targets(ctx).await?;
+                if current_busy.contains(&target_key) || current_busy.contains(&title_key) {
+                    busy_targets = current_busy;
                     continue;
                 }
                 if let Ok(grabbed) = ctx
@@ -1032,12 +1034,12 @@ pub async fn auto_subtitles_for_media_file(
     }
 }
 
-async fn collect_busy_download_targets(ctx: &AppContext) -> BTreeSet<String> {
+async fn collect_busy_download_targets(ctx: &AppContext) -> Result<BTreeSet<String>, String> {
     let downloads = ctx
         .store()
         .list_downloads_with_targets()
         .await
-        .unwrap_or_default();
+        .map_err(|err| err.to_string())?;
     let mut busy = BTreeSet::new();
     for dl in downloads {
         if dl.imported || dl.item.state == DomainDownloadState::Failed {
@@ -1049,13 +1051,7 @@ async fn collect_busy_download_targets(ctx: &AppContext) -> BTreeSet<String> {
             busy.insert(format!("title:{tid}"));
         }
     }
-    busy
-}
-
-async fn is_target_busy_in_store(ctx: &AppContext, target_key: &str) -> bool {
-    collect_busy_download_targets(ctx)
-        .await
-        .contains(target_key)
+    Ok(busy)
 }
 
 pub async fn run_aired_episode_check_once(
@@ -1068,12 +1064,13 @@ pub async fn run_aired_episode_check_once(
         .await
         .map_err(|err| err.to_string())?;
 
-    let mut busy_targets = collect_busy_download_targets(ctx).await;
+    let mut busy_targets = collect_busy_download_targets(ctx).await?;
 
     let has_indexers = {
         let rt = ctx.indexers_lock().read().await;
         !rt.manager.is_empty()
     };
+    let can_attempt_search = !ctx.shadow_mode() && has_indexers && ctx.has_download_backend();
 
     let mut outcome = AiredCheckOutcome::default();
 
@@ -1087,12 +1084,12 @@ pub async fn run_aired_episode_check_once(
             .store()
             .list_episodes_for_title(&title.id)
             .await
-            .unwrap_or_default();
+            .map_err(|err| err.to_string())?;
         let media_files = ctx
             .store()
             .list_media_files_for_title(&title.id)
             .await
-            .unwrap_or_default();
+            .map_err(|err| err.to_string())?;
         let backed_episodes: BTreeSet<String> = media_files
             .into_iter()
             .filter_map(|mf| mf.episode_id)
@@ -1111,22 +1108,35 @@ pub async fn run_aired_episode_check_once(
             }
 
             let target_key = format!("episode:{}", ep.id);
-            let target_busy =
-                busy_targets.contains(&target_key) || busy_targets.contains(&title_key);
-            let can_search = !ctx.shadow_mode() && has_indexers && !target_busy;
+            let mut reservation = if can_attempt_search
+                && !busy_targets.contains(&target_key)
+                && !busy_targets.contains(&title_key)
+            {
+                ctx.try_reserve_grab_target(target_key.clone()).await
+            } else {
+                None
+            };
+            if reservation.is_some() {
+                let current_busy = collect_busy_download_targets(ctx).await?;
+                if current_busy.contains(&target_key) || current_busy.contains(&title_key) {
+                    busy_targets = current_busy;
+                    reservation = None;
+                }
+            }
+            let search_started = reservation.is_some();
 
             if !ctx
                 .store()
                 .has_event("episode.aired", &ep.id)
                 .await
-                .unwrap_or(false)
+                .map_err(|err| err.to_string())?
             {
                 let payload = EpisodeAiredPayload {
                     title_id: title.id.clone(),
                     episode_id: ep.id.clone(),
                     season_number: ep.season_number,
                     episode_number: ep.episode_number,
-                    search_started: can_search,
+                    search_started,
                 };
                 let payload_json = serde_json::to_value(&payload).map_err(|err| err.to_string())?;
                 if let Some(committed) = ctx
@@ -1140,17 +1150,9 @@ pub async fn run_aired_episode_check_once(
                 }
             }
 
-            if !can_search || !ctx.has_download_backend() {
-                continue;
-            }
-            let Some(_reservation) = ctx.try_reserve_grab_target(target_key.clone()).await else {
+            let Some(_reservation) = reservation else {
                 continue;
             };
-            let current_busy = collect_busy_download_targets(ctx).await;
-            if current_busy.contains(&target_key) || current_busy.contains(&title_key) {
-                busy_targets = current_busy;
-                continue;
-            }
 
             if let Ok(found) = ctx
                 .download_releases(DownloadReleasesInput {

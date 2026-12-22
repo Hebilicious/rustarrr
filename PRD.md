@@ -131,7 +131,7 @@ Dependencies point inward toward domain and policy: pure crates (`rustarrr-domai
 | `download.progressed`, `download.completed`, `download.failed` | A download moved, finished, failed, or fell back from Real-Debrid to BitTorrent |
 | `library.imported` | A file was verified and filed in the library |
 | `library.ready` | A newly imported file's required subtitles passed the subtitle guard (drives readiness notification) |
-| `episode.aired` | A monitored episode aired; `searchStarted` indicates whether an automatic release search began (`false` in shadow mode, without indexers, or while a download is already pending) |
+| `episode.aired` | A monitored episode aired; `searchStarted` is `true` only when the monitor holds the target reservation and starts a release search (`false` in shadow mode, without indexers or a download backend, or while a download or concurrent acquisition is already pending) |
 | `health.changed` | A health check changed |
 
 ### Behaviour

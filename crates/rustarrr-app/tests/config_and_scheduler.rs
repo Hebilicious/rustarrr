@@ -1451,6 +1451,200 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
     scheduler.shutdown().await;
     restarted_ctx.shutdown().await;
 
+    let shadow_store = Arc::new(Store::connect_memory().await.expect("shadow store"));
+    let shadow_base = AppContext::from_store(Arc::clone(&shadow_store), false)
+        .await
+        .expect("shadow ctx")
+        .with_import_roots(ImportRoots::new(
+            vec![lib_root.clone()],
+            vec![dl_root.clone()],
+        ));
+    shadow_base
+        .seed_native_defaults()
+        .await
+        .expect("seed native");
+    let (active_aired_ctx, _dl_shadow) =
+        attach_mock_downloads(shadow_base, dl_root.clone(), false).await;
+    shadow_store
+        .upsert_title(&Title {
+            id: "tvdb:82000".to_owned(),
+            kind: DomainMediaKind::Series,
+            name: "Shadow Recovery Show".to_owned(),
+            sort_name: "shadow recovery show".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                tvdb: Some(82000),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: Some("native-media".to_owned()),
+            root_path: Some(lib_root.to_string_lossy().into_owned()),
+            aired_episode_count: Some(1),
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed shadow show");
+    shadow_store
+        .upsert_season(&Season {
+            id: "tvdb:82000-s01".to_owned(),
+            title_id: "tvdb:82000".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("seed shadow season");
+    shadow_store
+        .upsert_episode(
+            "tvdb:82000-s01",
+            &Episode {
+                id: "ep-shadow-1".to_owned(),
+                title_id: "tvdb:82000".to_owned(),
+                season_number: 1,
+                episode_number: 1,
+                absolute_number: None,
+                name: Some("Pilot".to_owned()),
+                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
+                monitored: true,
+                canon_status: CanonStatus::Canon,
+            },
+        )
+        .await
+        .expect("seed shadow ep");
+    active_aired_ctx
+        .register_indexer(Arc::new(MockIndexer {
+            id: "idx-shadow-recovery".to_owned(),
+            fail: Arc::new(AtomicBool::new(false)),
+            releases: vec![IndexerRelease {
+                guid: "shadow-rec-rel-1".to_owned(),
+                indexer_id: "idx-shadow-recovery".to_owned(),
+                title: "Shadow.Recovery.Show.S01E01.1080p.WEB-DL.H265-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: Some(
+                    "magnet:?xt=urn:btih:4444444444444444444444444444444444444444".to_owned(),
+                ),
+                info_hash: Some("4444444444444444444444444444444444444444".to_owned()),
+                size_bytes: Some(1_400_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![5000],
+            }],
+        }))
+        .await;
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 23).expect("today");
+    let shadow_only_ctx = active_aired_ctx.with_shadow_mode(true);
+    let shadow_aired = run_aired_episode_check_once(&shadow_only_ctx, today)
+        .await
+        .expect("shadow aired check");
+    assert_eq!(shadow_aired.newly_emitted_episodes, vec!["ep-shadow-1"]);
+    assert!(shadow_aired.grabbed_download_ids.is_empty());
+    let aired_events = shadow_store.events_after(0).await.expect("shadow events");
+    let shadow_event = aired_events
+        .iter()
+        .find(|e| e.event_type == "episode.aired" && e.entity_id.as_deref() == Some("ep-shadow-1"))
+        .expect("episode.aired persisted");
+    assert_eq!(
+        shadow_event.payload["searchStarted"],
+        serde_json::json!(false)
+    );
+
+    let active_aired_only = run_aired_episode_check_once(&active_aired_ctx, today)
+        .await
+        .expect("isolated active aired check");
+    assert!(
+        active_aired_only.newly_emitted_episodes.is_empty(),
+        "episode.aired must stay deduped after shadow scan"
+    );
+    assert_eq!(
+        active_aired_only.grabbed_download_ids.len(),
+        1,
+        "aired monitor itself must acquire once leaving shadow mode"
+    );
+    active_aired_ctx.shutdown().await;
+
+    struct BarrierIndexer {
+        id: String,
+        releases: Vec<IndexerRelease>,
+        barrier: Arc<tokio::sync::Barrier>,
+        barrier_enabled: Arc<AtomicBool>,
+    }
+
+    impl rustarrr_domain::Indexer for BarrierIndexer {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        fn search<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _query: &'life1 rustarrr_domain::IndexerQuery,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Vec<IndexerRelease>, rustarrr_domain::ExtensionError>,
+                    > + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            let barrier = Arc::clone(&self.barrier);
+            let enabled = Arc::clone(&self.barrier_enabled);
+            let releases = self.releases.clone();
+            Box::pin(async move {
+                if enabled.load(std::sync::atomic::Ordering::SeqCst) {
+                    barrier.wait().await;
+                }
+                Ok(releases)
+            })
+        }
+
+        fn feed<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Vec<IndexerRelease>, rustarrr_domain::ExtensionError>,
+                    > + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let barrier = Arc::clone(&self.barrier);
+            let enabled = Arc::clone(&self.barrier_enabled);
+            let releases = self.releases.clone();
+            Box::pin(async move {
+                if enabled.load(std::sync::atomic::Ordering::SeqCst) {
+                    barrier.wait().await;
+                }
+                Ok(releases)
+            })
+        }
+
+        fn test<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<(), rustarrr_domain::ExtensionError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
     let race_store = Arc::new(Store::connect_memory().await.expect("race store"));
     let base = AppContext::from_store(Arc::clone(&race_store), false)
         .await
@@ -1507,10 +1701,12 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         )
         .await
         .expect("seed ep");
+    let barrier_enabled = Arc::new(AtomicBool::new(true));
     race_ctx
-        .register_indexer(Arc::new(MockIndexer {
+        .register_indexer(Arc::new(BarrierIndexer {
             id: "idx-race".to_owned(),
-            fail: Arc::new(AtomicBool::new(false)),
+            barrier: Arc::new(tokio::sync::Barrier::new(2)),
+            barrier_enabled: Arc::clone(&barrier_enabled),
             releases: vec![IndexerRelease {
                 guid: "race-rel-1".to_owned(),
                 indexer_id: "idx-race".to_owned(),
@@ -1529,28 +1725,18 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         }))
         .await;
 
-    let today = NaiveDate::from_ymd_opt(2026, 12, 23).expect("today");
-    let shadow_ctx = race_ctx.with_shadow_mode(true);
-    let shadow_aired = run_aired_episode_check_once(&shadow_ctx, today)
-        .await
-        .expect("shadow aired check");
-    assert_eq!(shadow_aired.newly_emitted_episodes, vec!["ep-race-1"]);
-    assert!(shadow_aired.grabbed_download_ids.is_empty());
-
     let (rss_res, aired_res) = tokio::join!(
         run_rss_sync_once(&race_ctx),
         run_aired_episode_check_once(&race_ctx, today)
     );
+    barrier_enabled.store(false, std::sync::atomic::Ordering::SeqCst);
     let rss_grabs = rss_res.expect("rss").grabbed_download_ids.len();
     let aired_res = aired_res.expect("aired");
-    assert!(
-        aired_res.newly_emitted_episodes.is_empty(),
-        "episode.aired must stay deduped after shadow scan"
-    );
+    assert_eq!(aired_res.newly_emitted_episodes, vec!["ep-race-1"]);
     assert_eq!(
         rss_grabs + aired_res.grabbed_download_ids.len(),
         1,
-        "concurrent RSS and aired workers must serialize acquisition and issue exactly one grab"
+        "barrier-synchronized RSS and aired workers must serialize acquisition and issue exactly one grab"
     );
 
     let downloads = race_store.list_downloads().await.expect("downloads");
@@ -1593,14 +1779,16 @@ async fn ambiguous_movie_dir_and_unresolved_pack_files_reject_without_marking_im
     let lib_root = tmp.path().join("library");
     let movie_dir = dl_root.join("Ambiguous.Movie.2026");
     let bad_pack_dir = dl_root.join("Partial.Pack.S01");
+    let overlap_pack_dir = dl_root.join("Overlap.Pack.S01");
     std::fs::create_dir_all(&movie_dir).expect("mkdir movie");
     std::fs::create_dir_all(&bad_pack_dir).expect("mkdir pack");
+    std::fs::create_dir_all(&overlap_pack_dir).expect("mkdir overlap pack");
     std::fs::create_dir_all(&lib_root).expect("mkdir lib");
 
     std::fs::write(movie_dir.join("01_bonus_extra.mkv"), build_test_mkv()).expect("bonus");
     std::fs::write(movie_dir.join("02_main_feature.mkv"), build_test_mkv()).expect("feature");
     std::fs::write(
-        bad_pack_dir.join("Partial.Pack.S01E01.1080p.WEB-DL.mkv"),
+        bad_pack_dir.join("Partial.Pack.S02E01.1080p.WEB-DL.mkv"),
         build_test_mkv(),
     )
     .expect("ep1");
@@ -1609,6 +1797,16 @@ async fn ambiguous_movie_dir_and_unresolved_pack_files_reject_without_marking_im
         build_test_mkv(),
     )
     .expect("unparseable");
+    std::fs::write(
+        overlap_pack_dir.join("Partial.Pack.S02E01-E02.1080p.WEB-DL.mkv"),
+        build_test_mkv(),
+    )
+    .expect("ep1-2");
+    std::fs::write(
+        overlap_pack_dir.join("Partial.Pack.S02E02.1080p.WEB-DL.mkv"),
+        build_test_mkv(),
+    )
+    .expect("ep2 dup");
 
     let store = Arc::new(Store::connect_memory().await.expect("store"));
     let ctx = AppContext::from_store(Arc::clone(&store), false)
@@ -1690,6 +1888,15 @@ async fn ambiguous_movie_dir_and_unresolved_pack_files_reject_without_marking_im
             .imported
     );
 
+    let seasons_before = store
+        .list_seasons_for_title("tvdb:83002")
+        .await
+        .expect("seasons before");
+    let episodes_before = store
+        .list_episodes_for_title("tvdb:83002")
+        .await
+        .expect("episodes before");
+
     let pack_err = ctx
         .library_import(LibraryImportInput {
             title_id: "tvdb:83002".to_owned(),
@@ -1707,6 +1914,54 @@ async fn ambiguous_movie_dir_and_unresolved_pack_files_reject_without_marking_im
             .await
             .expect("mfs")
             .is_empty()
+    );
+    assert_eq!(
+        store
+            .list_seasons_for_title("tvdb:83002")
+            .await
+            .expect("seasons")
+            .len(),
+        seasons_before.len(),
+        "rejected unresolved pack must not persist new seasons"
+    );
+    assert_eq!(
+        store
+            .list_episodes_for_title("tvdb:83002")
+            .await
+            .expect("episodes")
+            .len(),
+        episodes_before.len(),
+        "rejected unresolved pack must not persist new episodes"
+    );
+
+    let overlap_err = ctx
+        .library_import(LibraryImportInput {
+            title_id: "tvdb:83002".to_owned(),
+            source_path: overlap_pack_dir.to_string_lossy().into_owned(),
+            season: None,
+            episode: None,
+            hardlink: Some(false),
+        })
+        .await
+        .expect_err("pack with overlapping multi-episode target S02E02 must be rejected");
+    assert!(format!("{overlap_err:?}").contains("duplicate episode targets"));
+    assert_eq!(
+        store
+            .list_seasons_for_title("tvdb:83002")
+            .await
+            .expect("seasons")
+            .len(),
+        seasons_before.len(),
+        "rejected overlapping pack must not persist new seasons"
+    );
+    assert_eq!(
+        store
+            .list_episodes_for_title("tvdb:83002")
+            .await
+            .expect("episodes")
+            .len(),
+        episodes_before.len(),
+        "rejected overlapping pack must not persist new episodes"
     );
 
     ctx.shutdown().await;

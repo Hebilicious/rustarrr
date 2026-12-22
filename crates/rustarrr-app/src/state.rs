@@ -1681,8 +1681,15 @@ impl AppContext {
         let provider_id = self.jellyfin_provider_id_for(title.kind, &enriched_ids);
         let required_subtitle_languages = self.required_languages_for_title(&title.id).await;
 
-        let mut items = Vec::new();
-        let mut item_meta: Vec<PackItemMeta> = Vec::new();
+        struct PlannedPackItem {
+            path: PathBuf,
+            season_num: u32,
+            ep_nums: Vec<u32>,
+            first_ep: u32,
+            abs_num: Option<u32>,
+        }
+
+        let mut planned = Vec::new();
         let mut claimed_targets: BTreeSet<(u32, u32)> = BTreeSet::new();
         let mut unresolved_files: Vec<String> = Vec::new();
         let mut duplicate_targets: Vec<String> = Vec::new();
@@ -1754,35 +1761,23 @@ impl AppContext {
                 unresolved_files.push(name.to_owned());
                 continue;
             };
-            if !claimed_targets.insert((season_num, first_ep)) {
-                duplicate_targets.push(format!("{name} -> S{season_num:02}E{first_ep:02}"));
+            let mut conflicting = Vec::new();
+            for &ep_num in &ep_nums {
+                if !claimed_targets.insert((season_num, ep_num)) {
+                    conflicting.push(format!("S{season_num:02}E{ep_num:02}"));
+                }
+            }
+            if !conflicting.is_empty() {
+                duplicate_targets.push(format!("{name} -> {}", conflicting.join(", ")));
                 continue;
             }
 
-            let episode_id = self
-                .ensure_episode_record(title, &mut existing_eps, season_num, first_ep, abs_num)
-                .await?;
-            let media_file_id = self.alloc_id("file");
-            let job_id = self.alloc_id("imp");
-            items.push(PackImportItem {
-                job_id,
-                target: MediaTarget::Episode {
-                    id: episode_id.clone(),
-                },
-                media_file_id,
-                source_path: path.clone(),
-                naming: MediaNaming::Episode {
-                    show: title.name.clone(),
-                    season: season_num,
-                    episodes: ep_nums,
-                },
-                required_subtitle_languages: required_subtitle_languages.clone(),
-            });
-            item_meta.push(PackItemMeta {
-                src_path: path,
-                episode_id: Some(episode_id),
-                season: Some(season_num),
-                episode: Some(first_ep),
+            planned.push(PlannedPackItem {
+                path,
+                season_num,
+                ep_nums,
+                first_ep,
+                abs_num,
             });
         }
 
@@ -1805,12 +1800,48 @@ impl AppContext {
             )));
         }
 
-        if items.is_empty() {
+        if planned.is_empty() {
             return Err(MediaImportError::InvalidInput(format!(
                 "No media files in pack directory '{}' matched any episode for '{}'.",
                 source_dir.display(),
                 title.name
             )));
+        }
+
+        let mut items = Vec::with_capacity(planned.len());
+        let mut item_meta: Vec<PackItemMeta> = Vec::with_capacity(planned.len());
+        for entry in planned {
+            let episode_id = self
+                .ensure_episode_record(
+                    title,
+                    &mut existing_eps,
+                    entry.season_num,
+                    entry.first_ep,
+                    entry.abs_num,
+                )
+                .await?;
+            let media_file_id = self.alloc_id("file");
+            let job_id = self.alloc_id("imp");
+            items.push(PackImportItem {
+                job_id,
+                target: MediaTarget::Episode {
+                    id: episode_id.clone(),
+                },
+                media_file_id,
+                source_path: entry.path.clone(),
+                naming: MediaNaming::Episode {
+                    show: title.name.clone(),
+                    season: entry.season_num,
+                    episodes: entry.ep_nums,
+                },
+                required_subtitle_languages: required_subtitle_languages.clone(),
+            });
+            item_meta.push(PackItemMeta {
+                src_path: entry.path,
+                episode_id: Some(episode_id),
+                season: Some(entry.season_num),
+                episode: Some(entry.first_ep),
+            });
         }
 
         let mut runner = ImportRunner::new((*self.store).clone(), roots);
