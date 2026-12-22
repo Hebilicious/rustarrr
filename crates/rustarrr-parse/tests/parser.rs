@@ -191,6 +191,17 @@ fn parses_honest_quality_and_disambiguation_traps() {
     assert_eq!(br_disk.quality.source, QualitySource::BrDisk);
     assert_eq!(br_disk.quality.resolution, Resolution::Fhd1080);
 
+    let movie_uhd_br_disk = parse_release(
+        "Oppenheimer.2023.2160p.UHD.BluRay.BR-DISK-BDP",
+        MediaKind::Movie,
+    );
+    assert_eq!(movie_uhd_br_disk.quality.source, QualitySource::BrDisk);
+    assert_eq!(movie_uhd_br_disk.quality.resolution, Resolution::Uhd2160);
+
+    let movie_bare_br_disk = parse_release("Film.2024.BR-DISK-GRP", MediaKind::Movie);
+    assert_eq!(movie_bare_br_disk.quality.source, QualitySource::BrDisk);
+    assert_eq!(movie_bare_br_disk.quality.resolution, Resolution::Unknown);
+
     let series_uhd_bdmv = parse_release("Show.S01.2160p.BluRay.BDMV-GRP", MediaKind::Series);
     assert_eq!(series_uhd_bdmv.quality.source, QualitySource::BrDisk);
     assert_eq!(series_uhd_bdmv.quality.resolution, Resolution::Uhd2160);
@@ -223,6 +234,197 @@ fn parses_honest_quality_and_disambiguation_traps() {
 
     let after_webdl = parse_release("Film.2024.1080p.WEB-DL-FLUX", MediaKind::Movie);
     assert_eq!(after_webdl.release_group.as_deref(), Some("FLUX"));
+}
+
+#[test]
+fn parses_4k_uhd_resolution_and_downscale_precedence() {
+    let cases = [
+        (
+            "Film.2024.4K.WEB-DL.AV1-GRP",
+            MediaKind::Movie,
+            QualitySource::WebDl,
+            Resolution::Uhd2160,
+        ),
+        (
+            "Film.2024.UHD.BluRay.x265-GRP",
+            MediaKind::Movie,
+            QualitySource::Bluray,
+            Resolution::Uhd2160,
+        ),
+        (
+            "Film.4K.WEB-DL-GRP",
+            MediaKind::Movie,
+            QualitySource::WebDl,
+            Resolution::Uhd2160,
+        ),
+        (
+            "Oppenheimer.2023.UHD.BluRay.BR-DISK-BDP",
+            MediaKind::Movie,
+            QualitySource::BrDisk,
+            Resolution::Uhd2160,
+        ),
+        (
+            "Show.S01E01.4K.WEB-DL.H.265-GRP",
+            MediaKind::Series,
+            QualitySource::WebDl,
+            Resolution::Uhd2160,
+        ),
+        (
+            "Film.2024.1080p.UHD.BluRay.x265-GRP",
+            MediaKind::Movie,
+            QualitySource::Bluray,
+            Resolution::Fhd1080,
+        ),
+        (
+            "Film.2024.720p.4K.Remaster.BluRay.x264-GRP",
+            MediaKind::Movie,
+            QualitySource::Bluray,
+            Resolution::Hd720,
+        ),
+        (
+            "Show.S01E01.4Kids.WEB-DL.x264-GRP",
+            MediaKind::Series,
+            QualitySource::WebDl,
+            Resolution::Unknown,
+        ),
+    ];
+
+    for (raw, kind, expected_source, expected_res) in cases {
+        let parsed = parse_release(raw, kind);
+        assert_eq!(parsed.quality.source, expected_source, "source raw={raw}");
+        assert_eq!(
+            parsed.quality.resolution, expected_res,
+            "resolution raw={raw}"
+        );
+    }
+}
+
+#[test]
+fn separates_audio_from_subtitle_language_tags_and_parses_japanese_codes() {
+    let cases: &[(&str, MediaKind, &[&str])] = &[
+        (
+            "Show.S01E01.1080p.Japanese.Eng.Subs",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.JPN.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.JAP.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.JA.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.JPN.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &[],
+        ),
+        (
+            "[SubsPlease] Show - 01 (1080p) Japanese Sub [ABCDEF01].mkv",
+            MediaKind::Anime,
+            &[],
+        ),
+        (
+            "[Buzz-Subs] Show (2017) S02E12 (1080p WEB-DL) [Eng-Subs].mkv",
+            MediaKind::Anime,
+            &[],
+        ),
+        (
+            "[Pokefans] Show (2023) 162 [RUS SUB, 1080p].mkv",
+            MediaKind::Anime,
+            &[],
+        ),
+        ("Film.2024.1080p.Thai.Sub.WEB-DL-GRP", MediaKind::Movie, &[]),
+        (
+            "Show.S01E01.1080p.Eng-Subs.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.Eng Subs.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.Eng_Subs.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.中文.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &[],
+        ),
+        (
+            "Show.S01E01.1080p.Sub.中文.WEB-DL-GRP",
+            MediaKind::Series,
+            &[],
+        ),
+        (
+            "Show.S01E01.1080p.中文.Eng.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Chinese"],
+        ),
+        (
+            "Show.S01E01.1080p.Eng-Subs.中文.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Chinese"],
+        ),
+        (
+            "Show.S01E01.1080p.Multi-Subs.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.Eng.Subs.Fre.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &[],
+        ),
+        (
+            "Show.S01E01.1080p.Japanese.Eng.Soft.Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Show.S01E01.1080p.Sub-Eng.Japanese.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+        (
+            "Ore dake Level Up na Ken S2 [Bluray.1080p.AV1.AAC.ITA.Opus.JPN.Sub.Ita]",
+            MediaKind::Anime,
+            &["Italian", "Japanese"],
+        ),
+        (
+            "Film (2026) 1080p AV1 EAC3 ITA SUB ITA ENG GER SPA FRE -GRP",
+            MediaKind::Movie,
+            &["Italian"],
+        ),
+        (
+            "Film (2003) 1080p AV1 EAC3 ITA ENG SUB ITA ENG -GRP",
+            MediaKind::Movie,
+            &["English", "Italian"],
+        ),
+        (
+            "Show.S01E01.1080p.Japanese.Multi-Subs.WEB-DL-GRP",
+            MediaKind::Series,
+            &["Japanese"],
+        ),
+    ];
+
+    for &(raw, kind, expected) in cases {
+        let parsed = parse_release(raw, kind);
+        let expected_vec: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(parsed.languages, expected_vec, "raw={raw}");
+    }
 }
 
 #[test]
@@ -353,5 +555,72 @@ proptest! {
         prop_assert_eq!(dot.season, Some(season));
         prop_assert_eq!(dot.episodes, vec![episode]);
         prop_assert_eq!(dot.release_type, ReleaseType::SingleEpisode);
+    }
+
+    #[test]
+    fn explicit_numeric_resolution_always_beats_uhd_or_4k(
+        words in prop::collection::vec(arb_word(), 1..=3),
+        year in 1990u16..=2030u16,
+        (num_tok, expected_res) in prop_oneof![
+            Just(("480p", Resolution::Sd480)),
+            Just(("576p", Resolution::Sd576)),
+            Just(("720p", Resolution::Hd720)),
+            Just(("1080p", Resolution::Fhd1080)),
+            Just(("2160p", Resolution::Uhd2160)),
+        ],
+        uhd_tok in prop_oneof![Just("4K"), Just("UHD"), Just("4k"), Just("uhd")],
+        uhd_first in any::<bool>(),
+        source in prop_oneof![Just("BluRay"), Just("WEB-DL"), Just("BR-DISK")],
+    ) {
+        let title = words.join(".");
+        let raw_with_num = if uhd_first {
+            format!("{title}.{year}.{uhd_tok}.{num_tok}.{source}-GRP")
+        } else {
+            format!("{title}.{year}.{num_tok}.{uhd_tok}.{source}-GRP")
+        };
+        let parsed_with_num = parse_release(&raw_with_num, MediaKind::Movie);
+        prop_assert_eq!(parsed_with_num.quality.resolution, expected_res);
+
+        let raw_uhd_only = format!("{title}.{year}.{uhd_tok}.{source}-GRP");
+        let parsed_uhd_only = parse_release(&raw_uhd_only, MediaKind::Movie);
+        prop_assert_eq!(parsed_uhd_only.quality.resolution, Resolution::Uhd2160);
+    }
+
+    #[test]
+    fn subtitle_tags_never_leak_into_audio_languages(
+        words in prop::collection::vec(arb_word(), 1..=2),
+        (audio_tok, audio_lang) in prop_oneof![
+            Just(("Japanese", "Japanese")),
+            Just(("JPN", "Japanese")),
+            Just(("JAP", "Japanese")),
+            Just(("JA", "Japanese")),
+            Just(("French", "French")),
+            Just(("Korean", "Korean")),
+            Just(("Thai", "Thai")),
+            Just(("Italian", "Italian")),
+        ],
+        (sub_tok, sub_lang) in prop_oneof![
+            Just(("Eng", "English")),
+            Just(("English", "English")),
+            Just(("Spanish", "Spanish")),
+            Just(("German", "German")),
+            Just(("Russian", "Russian")),
+            Just(("Dutch", "Dutch")),
+            Just(("Swedish", "Swedish")),
+            Just(("Turkish", "Turkish")),
+        ],
+        sub_form in 0u8..=4u8,
+    ) {
+        prop_assume!(audio_lang != sub_lang);
+        let title = words.join(".");
+        let raw = match sub_form {
+            0 => format!("{title}.S01E01.1080p.{audio_tok}.{sub_tok}.Subs.WEB-DL-GRP"),
+            1 => format!("{title}.S01E01.1080p.{audio_tok}.[{sub_tok}-Sub].WEB-DL-GRP"),
+            2 => format!("{title}.S01E01.1080p.{audio_tok}.Sub.{sub_tok}.WEB-DL-GRP"),
+            3 => format!("{title}.S01E01.1080p.{sub_tok}-Subs.{audio_tok}.WEB-DL-GRP"),
+            _ => format!("{title}.S01E01.1080p.{audio_tok}.{sub_tok}.Subtitles.WEB-DL-GRP"),
+        };
+        let parsed = parse_release(&raw, MediaKind::Series);
+        prop_assert_eq!(parsed.languages, vec![audio_lang.to_owned()]);
     }
 }

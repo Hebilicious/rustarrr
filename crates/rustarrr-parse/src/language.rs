@@ -1,82 +1,241 @@
-use std::sync::LazyLock;
+use std::collections::BTreeSet;
 
-use regex::Regex;
+const CJK_CHINESE_MARKERS: &[&str] = &["简繁", "中文", "国语", "粵語", "台語", "闽南语"];
 
-static RE_ENGLISH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(english|eng|en)(?:[\s._-]?subs?)?(?:[^a-z0-9]|$)").unwrap()
-});
-static RE_FRENCH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(truefrench|french|vff|vfq|fre)(?:[^a-z0-9]|$)").unwrap()
-});
-static RE_GERMAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(german|ger|deu)(?:[^a-z0-9]|$)").unwrap());
-static RE_SPANISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(spanish|esp)(?:[^a-z0-9]|$)").unwrap());
-static RE_ITALIAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(italian|ita)(?:[^a-z0-9]|$)").unwrap());
-static RE_JAPANESE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(japanese)(?:[\s._-]?subs?)?(?:[^a-z0-9]|$)").unwrap()
-});
-static RE_KOREAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(korean|kor)(?:[^a-z0-9]|$)").unwrap());
-static RE_CHINESE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(chinese|cht|chs|mandarin)(?:[^a-z0-9]|$)|简繁|中文|国语|粵語|台語|闽南语")
-        .unwrap()
-});
-static RE_DANISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(danish|dan)(?:[^a-z0-9]|$)").unwrap());
-static RE_NORWEGIAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(norwegian|nor)(?:[^a-z0-9]|$)").unwrap());
-static RE_RUSSIAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(russian|rus)(?:[^a-z0-9]|$)").unwrap());
-static RE_HINDI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(hindi|hin)(?:[^a-z0-9]|$)").unwrap());
-static RE_THAI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(thai|tha)(?:[^a-z0-9]|$)").unwrap());
-static RE_PORTUGUESE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(portuguese|por)(?:[^a-z0-9]|$)").unwrap());
-static RE_POLISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(polish|pol)(?:[^a-z0-9]|$)").unwrap());
-static RE_DUTCH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(dutch|nld)(?:[^a-z0-9]|$)").unwrap());
-static RE_SWEDISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(swedish|swe)(?:[^a-z0-9]|$)").unwrap());
-static RE_FINNISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(finnish|fin)(?:[^a-z0-9]|$)").unwrap());
-static RE_TURKISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(turkish|tur)(?:[^a-z0-9]|$)").unwrap());
-static RE_ARABIC: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(arabic|ara)(?:[^a-z0-9]|$)").unwrap());
+struct Token {
+    start: usize,
+    end: usize,
+    lower: String,
+}
 
 pub fn parse_languages(meta: &str) -> Vec<String> {
-    let rules: &[(&str, &Regex)] = &[
-        ("Arabic", &RE_ARABIC),
-        ("Chinese", &RE_CHINESE),
-        ("Danish", &RE_DANISH),
-        ("Dutch", &RE_DUTCH),
-        ("English", &RE_ENGLISH),
-        ("Finnish", &RE_FINNISH),
-        ("French", &RE_FRENCH),
-        ("German", &RE_GERMAN),
-        ("Hindi", &RE_HINDI),
-        ("Italian", &RE_ITALIAN),
-        ("Japanese", &RE_JAPANESE),
-        ("Korean", &RE_KOREAN),
-        ("Norwegian", &RE_NORWEGIAN),
-        ("Polish", &RE_POLISH),
-        ("Portuguese", &RE_PORTUGUESE),
-        ("Russian", &RE_RUSSIAN),
-        ("Spanish", &RE_SPANISH),
-        ("Swedish", &RE_SWEDISH),
-        ("Thai", &RE_THAI),
-        ("Turkish", &RE_TURKISH),
-    ];
+    let tokens = tokenize(meta);
+    let mut suppressed = vec![false; tokens.len()];
 
-    let mut out = Vec::new();
-    for &(name, re) in rules {
-        if re.is_match(meta) {
-            out.push(name.to_owned());
+    for i in 0..tokens.len() {
+        let tok = tokens[i].lower.as_str();
+        if !is_subtitle_marker(tok) {
+            continue;
+        }
+        suppressed[i] = true;
+
+        let prev_sep = i
+            .checked_sub(1)
+            .map(|p| &meta[tokens[p].end..tokens[i].start]);
+        let next_sep = (i + 1 < tokens.len()).then(|| &meta[tokens[i].end..tokens[i + 1].start]);
+
+        let preceded_by_qualifier = i > 0
+            && prev_sep.is_some_and(is_inline_sep)
+            && is_subtitle_qualifier(&tokens[i - 1].lower);
+
+        let prev_prev_sep = i
+            .checked_sub(2)
+            .map(|p| &meta[tokens[p].end..tokens[i - 1].start]);
+        let tightly_bound_suffix = i > 0
+            && is_subtitle_list_language(&tokens[i - 1].lower)
+            && is_tighter_suffix_binding(prev_prev_sep, prev_sep, next_sep);
+
+        let next_is_prefix_lang = tok != "subbed"
+            && !preceded_by_qualifier
+            && !tightly_bound_suffix
+            && next_sep.is_some_and(is_inline_sep)
+            && is_consumable_prefix_lang(meta, &tokens, i + 1);
+
+        if next_is_prefix_lang {
+            let hyphen_only = next_sep == Some("-");
+            let mut j = i + 1;
+            while j < tokens.len() {
+                let sep = &meta[tokens[j - 1].end..tokens[j].start];
+                let sep_ok = if hyphen_only {
+                    matches!(sep, "-" | "/" | "+" | "&")
+                } else {
+                    is_inline_sep(sep)
+                };
+                if !sep_ok || !is_consumable_prefix_lang(meta, &tokens, j) {
+                    break;
+                }
+                suppressed[j] = true;
+                j += 1;
+            }
+            continue;
+        }
+
+        if i > 0 && prev_sep.is_some_and(is_inline_sep) {
+            let mut prev = i - 1;
+            if is_style_sub_qualifier(&tokens[prev].lower) {
+                suppressed[prev] = true;
+                if prev > 0
+                    && is_inline_sep(&meta[tokens[prev - 1].end..tokens[prev].start])
+                    && is_subtitle_list_language(&tokens[prev - 1].lower)
+                {
+                    prev -= 1;
+                } else {
+                    continue;
+                }
+            }
+            if is_subtitle_list_language(&tokens[prev].lower) {
+                suppressed[prev] = true;
+            }
         }
     }
-    out
+
+    let mut out = BTreeSet::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if !suppressed[idx]
+            && let Some(lang) = audio_language(&tok.lower)
+        {
+            out.insert(lang);
+        }
+    }
+    out.into_iter().map(str::to_owned).collect()
+}
+
+fn is_tighter_suffix_binding(
+    prev_prev_sep: Option<&str>,
+    prev_sep: Option<&str>,
+    next_sep: Option<&str>,
+) -> bool {
+    match (prev_sep, next_sep) {
+        (Some("-"), next) if next != Some("-") => true,
+        (Some("_"), next) if next != Some("_") => true,
+        (Some(" "), Some(".")) => prev_prev_sep != Some(" "),
+        _ => false,
+    }
+}
+
+fn tokenize(meta: &str) -> Vec<Token> {
+    let bytes = meta.as_bytes();
+    let mut tokens = Vec::new();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx].is_ascii_alphanumeric() {
+            let start = idx;
+            while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+                idx += 1;
+            }
+            tokens.push(Token {
+                start,
+                end: idx,
+                lower: meta[start..idx].to_ascii_lowercase(),
+            });
+        } else if let Some(&marker) = CJK_CHINESE_MARKERS
+            .iter()
+            .find(|m| meta[idx..].starts_with(**m))
+        {
+            let end = idx + marker.len();
+            tokens.push(Token {
+                start: idx,
+                end,
+                lower: marker.to_owned(),
+            });
+            idx = end;
+        } else {
+            idx += meta[idx..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    tokens
+}
+
+fn is_consumable_prefix_lang(meta: &str, tokens: &[Token], idx: usize) -> bool {
+    if !is_subtitle_list_language(&tokens[idx].lower) {
+        return false;
+    }
+    if idx + 1 < tokens.len()
+        && is_inline_sep(&meta[tokens[idx].end..tokens[idx + 1].start])
+        && is_subtitle_marker(&tokens[idx + 1].lower)
+    {
+        return false;
+    }
+    true
+}
+
+fn is_inline_sep(sep: &str) -> bool {
+    !sep.is_empty()
+        && !sep.contains(" - ")
+        && !sep.contains(".-.")
+        && sep
+            .chars()
+            .all(|c| matches!(c, ' ' | '.' | '_' | '-' | '/' | '+' | '&'))
+}
+
+fn is_subtitle_marker(tok: &str) -> bool {
+    matches!(
+        tok,
+        "sub"
+            | "subs"
+            | "subtitle"
+            | "subtitles"
+            | "subbed"
+            | "softsub"
+            | "softsubs"
+            | "hardsub"
+            | "hardsubs"
+    )
+}
+
+fn is_style_sub_qualifier(tok: &str) -> bool {
+    matches!(
+        tok,
+        "soft" | "hard" | "forced" | "embedded" | "internal" | "external" | "full"
+    )
+}
+
+fn is_subtitle_qualifier(tok: &str) -> bool {
+    is_style_sub_qualifier(tok) || matches!(tok, "multi" | "multiple" | "dual" | "no" | "matching")
+}
+
+fn is_subtitle_list_language(tok: &str) -> bool {
+    audio_language(tok).is_some()
+        || matches!(
+            tok,
+            "spa"
+                | "it"
+                | "fr"
+                | "de"
+                | "es"
+                | "pt"
+                | "ru"
+                | "ko"
+                | "zh"
+                | "nl"
+                | "sv"
+                | "no"
+                | "da"
+                | "fi"
+                | "pl"
+                | "tr"
+                | "ar"
+                | "hi"
+                | "th"
+                | "lat"
+                | "mul"
+                | "und"
+        )
+}
+
+fn audio_language(tok: &str) -> Option<&'static str> {
+    match tok {
+        "arabic" | "ara" => Some("Arabic"),
+        "chinese" | "cht" | "chs" | "mandarin" | "简繁" | "中文" | "国语" | "粵語" | "台語"
+        | "闽南语" => Some("Chinese"),
+        "danish" | "dan" => Some("Danish"),
+        "dutch" | "nld" => Some("Dutch"),
+        "english" | "eng" | "en" => Some("English"),
+        "finnish" | "fin" => Some("Finnish"),
+        "truefrench" | "french" | "vff" | "vfq" | "fre" => Some("French"),
+        "german" | "ger" | "deu" => Some("German"),
+        "hindi" | "hin" => Some("Hindi"),
+        "italian" | "ita" => Some("Italian"),
+        "japanese" | "jpn" | "jap" | "ja" => Some("Japanese"),
+        "korean" | "kor" => Some("Korean"),
+        "norwegian" | "nor" => Some("Norwegian"),
+        "polish" | "pol" => Some("Polish"),
+        "portuguese" | "por" => Some("Portuguese"),
+        "russian" | "rus" => Some("Russian"),
+        "spanish" | "esp" => Some("Spanish"),
+        "swedish" | "swe" => Some("Swedish"),
+        "thai" | "tha" => Some("Thai"),
+        "turkish" | "tur" => Some("Turkish"),
+        _ => None,
+    }
 }
