@@ -516,27 +516,7 @@ pub async fn run_rss_sync_once(ctx: &AppContext) -> Result<RssSyncOutcome, Strin
         });
     }
 
-    let active_downloads = ctx
-        .store()
-        .list_downloads_with_targets()
-        .await
-        .unwrap_or_default();
-    let mut busy_targets: BTreeSet<String> = BTreeSet::new();
-    for dl in active_downloads {
-        if dl.imported
-            || matches!(
-                dl.item.state,
-                DomainDownloadState::Failed | DomainDownloadState::Completed
-            )
-        {
-            continue;
-        }
-        if let Some(eid) = dl.episode_id {
-            busy_targets.insert(format!("episode:{eid}"));
-        } else if let Some(tid) = dl.title_id {
-            busy_targets.insert(format!("title:{tid}"));
-        }
-    }
+    let mut busy_targets = collect_busy_download_targets(ctx).await;
 
     let mut releases_by_title: HashMap<String, Vec<rustarrr_domain::IndexerRelease>> =
         HashMap::new();
@@ -680,6 +660,14 @@ pub async fn run_rss_sync_once(ctx: &AppContext) -> Result<RssSyncOutcome, Strin
 
         if ctx.has_download_backend() {
             for (target_key, (_, guid)) in best_by_target {
+                let Some(_reservation) = ctx.try_reserve_grab_target(target_key.clone()).await
+                else {
+                    continue;
+                };
+                if is_target_busy_in_store(ctx, &target_key).await {
+                    busy_targets.insert(target_key);
+                    continue;
+                }
                 if let Ok(grabbed) = ctx
                     .download_grab(DownloadGrabInput {
                         title_id: title.id.clone(),
@@ -770,6 +758,15 @@ pub async fn auto_import_download(
                 .await
                 .map_err(|err| err.to_string())?;
             return Ok(AutoImportRunOutcome::Imported);
+        }
+
+        if candidates.len() != 1 {
+            return Err(format!(
+                "ambiguous download directory '{}' for '{}' contains {} playable media files",
+                source_path.display(),
+                title.name,
+                candidates.len()
+            ));
         }
 
         let single_file = candidates[0].clone();
@@ -1035,6 +1032,32 @@ pub async fn auto_subtitles_for_media_file(
     }
 }
 
+async fn collect_busy_download_targets(ctx: &AppContext) -> BTreeSet<String> {
+    let downloads = ctx
+        .store()
+        .list_downloads_with_targets()
+        .await
+        .unwrap_or_default();
+    let mut busy = BTreeSet::new();
+    for dl in downloads {
+        if dl.imported || dl.item.state == DomainDownloadState::Failed {
+            continue;
+        }
+        if let Some(eid) = dl.episode_id {
+            busy.insert(format!("episode:{eid}"));
+        } else if let Some(tid) = dl.title_id {
+            busy.insert(format!("title:{tid}"));
+        }
+    }
+    busy
+}
+
+async fn is_target_busy_in_store(ctx: &AppContext, target_key: &str) -> bool {
+    collect_busy_download_targets(ctx)
+        .await
+        .contains(target_key)
+}
+
 pub async fn run_aired_episode_check_once(
     ctx: &AppContext,
     today: NaiveDate,
@@ -1045,22 +1068,7 @@ pub async fn run_aired_episode_check_once(
         .await
         .map_err(|err| err.to_string())?;
 
-    let active_downloads = ctx
-        .store()
-        .list_downloads_with_targets()
-        .await
-        .unwrap_or_default();
-    let active_episode_downloads: BTreeSet<String> = active_downloads
-        .into_iter()
-        .filter(|dl| {
-            !dl.imported
-                && !matches!(
-                    dl.item.state,
-                    DomainDownloadState::Failed | DomainDownloadState::Completed
-                )
-        })
-        .filter_map(|dl| dl.episode_id)
-        .collect();
+    let mut busy_targets = collect_busy_download_targets(ctx).await;
 
     let has_indexers = {
         let rt = ctx.indexers_lock().read().await;
@@ -1090,6 +1098,7 @@ pub async fn run_aired_episode_check_once(
             .filter_map(|mf| mf.episode_id)
             .collect();
 
+        let title_key = format!("title:{}", title.id);
         for ep in episodes {
             if !ep.monitored || ep.season_number == 0 {
                 continue;
@@ -1100,47 +1109,58 @@ pub async fn run_aired_episode_check_once(
             if air_date > today || backed_episodes.contains(&ep.id) {
                 continue;
             }
-            if ctx
+
+            let target_key = format!("episode:{}", ep.id);
+            let target_busy =
+                busy_targets.contains(&target_key) || busy_targets.contains(&title_key);
+            let can_search = !ctx.shadow_mode() && has_indexers && !target_busy;
+
+            if !ctx
                 .store()
                 .has_event("episode.aired", &ep.id)
                 .await
                 .unwrap_or(false)
             {
+                let payload = EpisodeAiredPayload {
+                    title_id: title.id.clone(),
+                    episode_id: ep.id.clone(),
+                    season_number: ep.season_number,
+                    episode_number: ep.episode_number,
+                    search_started: can_search,
+                };
+                let payload_json = serde_json::to_value(&payload).map_err(|err| err.to_string())?;
+                if let Some(committed) = ctx
+                    .store()
+                    .append_event_if_absent("episode.aired", &ep.id, payload_json, None)
+                    .await
+                    .map_err(|err| err.to_string())?
+                {
+                    ctx.store_bus().observe_committed_seq(committed.seq);
+                    outcome.newly_emitted_episodes.push(ep.id.clone());
+                }
+            }
+
+            if !can_search || !ctx.has_download_backend() {
+                continue;
+            }
+            let Some(_reservation) = ctx.try_reserve_grab_target(target_key.clone()).await else {
+                continue;
+            };
+            let current_busy = collect_busy_download_targets(ctx).await;
+            if current_busy.contains(&target_key) || current_busy.contains(&title_key) {
+                busy_targets = current_busy;
                 continue;
             }
 
-            let can_search =
-                !ctx.shadow_mode() && has_indexers && !active_episode_downloads.contains(&ep.id);
-            let payload = EpisodeAiredPayload {
-                title_id: title.id.clone(),
-                episode_id: ep.id.clone(),
-                season_number: ep.season_number,
-                episode_number: ep.episode_number,
-                search_started: can_search,
-            };
-            let payload_json = serde_json::to_value(&payload).map_err(|err| err.to_string())?;
-            let Some(committed) = ctx
-                .store()
-                .append_event_if_absent("episode.aired", &ep.id, payload_json, None)
+            if let Ok(found) = ctx
+                .download_releases(DownloadReleasesInput {
+                    title_id: title.id.clone(),
+                    season: Some(ep.season_number),
+                    episode: Some(ep.episode_number),
+                    include_rejected: Some(false),
+                })
                 .await
-                .map_err(|err| err.to_string())?
-            else {
-                continue;
-            };
-            ctx.store_bus().observe_committed_seq(committed.seq);
-            outcome.newly_emitted_episodes.push(ep.id.clone());
-
-            if can_search
-                && let Ok(found) = ctx
-                    .download_releases(DownloadReleasesInput {
-                        title_id: title.id.clone(),
-                        season: Some(ep.season_number),
-                        episode: Some(ep.episode_number),
-                        include_rejected: Some(false),
-                    })
-                    .await
                 && let Some(best) = found.releases.first()
-                && ctx.has_download_backend()
                 && let Ok(grabbed) = ctx
                     .download_grab(DownloadGrabInput {
                         title_id: title.id.clone(),
@@ -1150,6 +1170,7 @@ pub async fn run_aired_episode_check_once(
                     })
                     .await
             {
+                busy_targets.insert(target_key);
                 outcome.grabbed_download_ids.push(grabbed.download_id);
             }
         }
@@ -1537,6 +1558,46 @@ async fn drive_auto_subtitle_event(
     }
 }
 
+async fn reconcile_pending_subtitles(
+    ctx: &Arc<AppContext>,
+    tracker: &Arc<AsyncMutex<AutoSubtitleTracker>>,
+    sub_tasks: &mut Vec<JoinHandle<()>>,
+) {
+    if !ctx.daemon_config().auto_subtitles || ctx.shadow_mode() {
+        return;
+    }
+    let Ok(media_files) = ctx.store().list_all_media_files().await else {
+        return;
+    };
+    for mf in media_files {
+        if mf.ready_emitted {
+            continue;
+        }
+        let required = if !mf.required_subtitle_languages.is_empty() {
+            mf.required_subtitle_languages
+        } else if let Some(tid) = mf.title_id.as_deref() {
+            ctx.required_languages_for_title(tid).await
+        } else {
+            Vec::new()
+        };
+        if required.is_empty() {
+            continue;
+        }
+        let ctx_c = Arc::clone(ctx);
+        let tracker_c = Arc::clone(tracker);
+        let mf_id = mf.file.id;
+        sub_tasks.push(tokio::spawn(async move {
+            drive_auto_subtitle_event(
+                &ctx_c,
+                &tracker_c,
+                mf_id,
+                AutoSubtitleEvent::MediaImported { now: Utc::now() },
+            )
+            .await;
+        }));
+    }
+}
+
 fn spawn_auto_subtitles_loop(
     ctx: Arc<AppContext>,
     cancel: CancellationToken,
@@ -1549,6 +1610,8 @@ fn spawn_auto_subtitles_loop(
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         retry_ticker.tick().await;
         let mut sub_tasks: Vec<JoinHandle<()>> = Vec::new();
+
+        reconcile_pending_subtitles(&ctx, &tracker, &mut sub_tasks).await;
 
         loop {
             sub_tasks.retain(|h| !h.is_finished());
@@ -1565,6 +1628,9 @@ fn spawn_auto_subtitles_loop(
                     let Some(Ok(record)) = maybe_record else {
                         break;
                     };
+                    if record.truncated {
+                        reconcile_pending_subtitles(&ctx, &tracker, &mut sub_tasks).await;
+                    }
                     if let DomainEvent::LibraryImported(payload) = record.envelope.event
                         && ctx.daemon_config().auto_subtitles
                         && !ctx.shadow_mode()

@@ -14,7 +14,8 @@ use rustarrr_app::importer::{AppEndpointConfig, ImportConfig};
 use rustarrr_app::scheduler::{
     AutoImportEffect, AutoImportEvent, AutoImportState, AutoImportTracker, AutoSubtitleEffect,
     AutoSubtitleEvent, AutoSubtitleState, AutoSubtitleTracker, DaemonScheduler, PeriodicLoopEffect,
-    PeriodicLoopEvent, PeriodicLoopState, SchedulerIntervals, run_aired_episode_check_once,
+    PeriodicLoopEvent, PeriodicLoopState, SchedulerIntervals, auto_import_download,
+    run_aired_episode_check_once, run_rss_sync_once,
 };
 use rustarrr_app::schema::{LibraryAddInput, LibraryImportInput, MediaKind, ShadowDiffInput};
 use rustarrr_app::{AppContext, DomainEvent};
@@ -364,12 +365,55 @@ proptest! {
                 3 => AutoImportEvent::ImportSkipped,
                 _ => AutoImportEvent::ImportFailed { now, reason: "io".to_owned() },
             };
-            let imp_effects = import_tracker.transition("dl-1", imp_event);
-            if matches!(prev_imp, AutoImportState::Importing { .. } | AutoImportState::Imported | AutoImportState::Exhausted { .. }) {
-                prop_assert!(!imp_effects.contains(&AutoImportEffect::StartImport));
-            }
-            if matches!(prev_imp, AutoImportState::Imported | AutoImportState::Exhausted { .. }) {
-                prop_assert_eq!(import_tracker.state("dl-1"), prev_imp);
+            let imp_effects = import_tracker.transition("dl-1", imp_event.clone());
+            match &prev_imp {
+                AutoImportState::Importing { attempts } => {
+                    prop_assert!(!imp_effects.contains(&AutoImportEffect::StartImport));
+                    if matches!(imp_event, AutoImportEvent::ImportFailed { .. }) {
+                        if *attempts >= 3 {
+                            let is_exhausted = matches!(
+                                import_tracker.state("dl-1"),
+                                AutoImportState::Exhausted { attempts: 3, .. }
+                            );
+                            prop_assert!(is_exhausted);
+                        } else {
+                            let is_backoff = matches!(
+                                import_tracker.state("dl-1"),
+                                AutoImportState::Backoff { attempts: a, retry_after, .. }
+                                    if a == *attempts && retry_after > now
+                            );
+                            prop_assert!(is_backoff);
+                        }
+                    }
+                }
+                AutoImportState::Backoff {
+                    attempts,
+                    retry_after,
+                    ..
+                } => {
+                    if matches!(
+                        imp_event,
+                        AutoImportEvent::DownloadCompleted { .. } | AutoImportEvent::RetryDue { .. }
+                    ) {
+                        if now < *retry_after {
+                            prop_assert!(imp_effects.is_empty());
+                            prop_assert_eq!(import_tracker.state("dl-1"), prev_imp);
+                        } else {
+                            prop_assert_eq!(imp_effects, vec![AutoImportEffect::StartImport]);
+                            prop_assert_eq!(
+                                import_tracker.state("dl-1"),
+                                AutoImportState::Importing {
+                                    attempts: attempts + 1
+                                }
+                            );
+                        }
+                    }
+                }
+                AutoImportState::Imported | AutoImportState::Exhausted { .. } => {
+                    prop_assert!(!imp_effects.contains(&AutoImportEffect::StartImport));
+                    prop_assert_eq!(import_tracker.state("dl-1"), prev_imp);
+                }
+                AutoImportState::Idle => {}
             }
 
             let prev_sub = sub_tracker.state("mf-1");
@@ -379,12 +423,55 @@ proptest! {
                 2 => AutoSubtitleEvent::CompletedReady,
                 _ => AutoSubtitleEvent::CompletedMissing { now, missing_languages: vec!["th".to_owned()] },
             };
-            let sub_effects = sub_tracker.transition("mf-1", sub_event);
-            if matches!(prev_sub, AutoSubtitleState::Running { .. } | AutoSubtitleState::Ready | AutoSubtitleState::Exhausted { .. }) {
-                prop_assert!(!sub_effects.contains(&AutoSubtitleEffect::RunSubtitles));
-            }
-            if matches!(prev_sub, AutoSubtitleState::Ready | AutoSubtitleState::Exhausted { .. }) {
-                prop_assert_eq!(sub_tracker.state("mf-1"), prev_sub);
+            let sub_effects = sub_tracker.transition("mf-1", sub_event.clone());
+            match &prev_sub {
+                AutoSubtitleState::Running { attempts } => {
+                    prop_assert!(!sub_effects.contains(&AutoSubtitleEffect::RunSubtitles));
+                    if matches!(sub_event, AutoSubtitleEvent::CompletedMissing { .. }) {
+                        if *attempts >= 3 {
+                            let is_exhausted = matches!(
+                                sub_tracker.state("mf-1"),
+                                AutoSubtitleState::Exhausted { attempts: 3, .. }
+                            );
+                            prop_assert!(is_exhausted);
+                        } else {
+                            let is_retry = matches!(
+                                sub_tracker.state("mf-1"),
+                                AutoSubtitleState::MissingRetry { attempts: a, retry_after, .. }
+                                    if a == *attempts && retry_after > now
+                            );
+                            prop_assert!(is_retry);
+                        }
+                    }
+                }
+                AutoSubtitleState::MissingRetry {
+                    attempts,
+                    retry_after,
+                    ..
+                } => {
+                    if matches!(
+                        sub_event,
+                        AutoSubtitleEvent::MediaImported { .. } | AutoSubtitleEvent::RetryDue { .. }
+                    ) {
+                        if now < *retry_after {
+                            prop_assert!(sub_effects.is_empty());
+                            prop_assert_eq!(sub_tracker.state("mf-1"), prev_sub);
+                        } else {
+                            prop_assert_eq!(sub_effects, vec![AutoSubtitleEffect::RunSubtitles]);
+                            prop_assert_eq!(
+                                sub_tracker.state("mf-1"),
+                                AutoSubtitleState::Running {
+                                    attempts: attempts + 1
+                                }
+                            );
+                        }
+                    }
+                }
+                AutoSubtitleState::Ready | AutoSubtitleState::Exhausted { .. } => {
+                    prop_assert!(!sub_effects.contains(&AutoSubtitleEffect::RunSubtitles));
+                    prop_assert_eq!(sub_tracker.state("mf-1"), prev_sub);
+                }
+                AutoSubtitleState::Pending => {}
             }
         }
     }
@@ -1258,6 +1345,369 @@ async fn aired_episode_monitor_emits_deduped_event_and_triggers_search_grab() {
         Some("ep-aired-missing")
     );
     assert_eq!(aired_events[0].payload["searchStarted"], json!(true));
+
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapping_grabs() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_path = tmp.path().join("restart-db");
+    let dl_root = tmp.path().join("downloads");
+    let lib_root = tmp.path().join("library");
+    let sub_cache = tmp.path().join("sub-cache");
+    std::fs::create_dir_all(&dl_root).expect("mkdir dl");
+    std::fs::create_dir_all(&lib_root).expect("mkdir lib");
+    std::fs::create_dir_all(&sub_cache).expect("mkdir cache");
+
+    let src_movie = dl_root.join("Restart.Film.2026.1080p.WEB-DL.mkv");
+    std::fs::write(&src_movie, build_test_mkv()).expect("write mkv");
+
+    {
+        let store = Arc::new(Store::connect_surrealkv(&db_path).await.expect("open db"));
+        store
+            .upsert_profile(&ProfileRecord {
+                id: "restart-subs".to_owned(),
+                name: "Restart Subs".to_owned(),
+                kind: DomainMediaKind::Movie,
+                cutoff_score: 0,
+                upgrade_allowed: true,
+                required_subtitle_languages: vec!["en".to_owned(), "th".to_owned()],
+                config: json!({}),
+            })
+            .await
+            .expect("seed profile");
+        let ctx = AppContext::from_store(Arc::clone(&store), true)
+            .await
+            .expect("ctx")
+            .with_import_roots(ImportRoots::new(
+                vec![lib_root.clone()],
+                vec![dl_root.clone()],
+            ));
+        ctx.library_add(LibraryAddInput {
+            title_id: "tmdb:81001".to_owned(),
+            kind: MediaKind::Movie,
+            name: "Restart Film".to_owned(),
+            year: Some(2026),
+            profile_id: Some("restart-subs".to_owned()),
+            monitored: Some(true),
+            seasons: None,
+            search_now: Some(false),
+        })
+        .await
+        .expect("add movie");
+        ctx.library_import(LibraryImportInput {
+            title_id: "tmdb:81001".to_owned(),
+            source_path: src_movie.to_string_lossy().into_owned(),
+            season: None,
+            episode: None,
+            hardlink: Some(false),
+        })
+        .await
+        .expect("import before restart");
+        ctx.shutdown().await;
+        drop(ctx);
+        let _ = Arc::try_unwrap(store).ok().unwrap().shutdown().await;
+    }
+
+    let reopened = Arc::new(Store::connect_surrealkv(&db_path).await.expect("reopen db"));
+    let restarted_ctx = Arc::new(
+        AppContext::from_store(Arc::clone(&reopened), true)
+            .await
+            .expect("restarted ctx")
+            .with_import_roots(ImportRoots::new(
+                vec![lib_root.clone()],
+                vec![dl_root.clone()],
+            ))
+            .with_subtitle_providers(vec![
+                Arc::new(MockSubtitleProvider) as Arc<dyn SubtitleProvider>
+            ])
+            .with_subtitle_cache_dir(sub_cache),
+    );
+    let mut ready_sub = restarted_ctx.bus().subscribe(None, None);
+    let cancel = CancellationToken::new();
+    let scheduler = DaemonScheduler::start_with_intervals(
+        Arc::clone(&restarted_ctx),
+        cancel.child_token(),
+        SchedulerIntervals {
+            download_poll: Duration::from_secs(60),
+            rss_or_shadow: Duration::from_secs(60),
+            aired_check: Duration::from_secs(60),
+            retry_sweep: Duration::from_secs(60),
+        },
+    );
+
+    let ready_event = tokio::time::timeout(HANG_GUARD, async {
+        while let Some(Ok(rec)) = ready_sub.next().await {
+            if let DomainEvent::LibraryReady(payload) = rec.envelope.event {
+                return payload;
+            }
+        }
+        panic!("bus ended before library.ready after restart");
+    })
+    .await
+    .expect("restart subtitle reconciliation must emit library.ready");
+    assert_eq!(ready_event.title_id, "tmdb:81001");
+    scheduler.shutdown().await;
+    restarted_ctx.shutdown().await;
+
+    let race_store = Arc::new(Store::connect_memory().await.expect("race store"));
+    let base = AppContext::from_store(Arc::clone(&race_store), false)
+        .await
+        .expect("race ctx")
+        .with_import_roots(ImportRoots::new(
+            vec![lib_root.clone()],
+            vec![dl_root.clone()],
+        ));
+    base.seed_native_defaults().await.expect("seed native");
+    let (race_ctx, _dl) = attach_mock_downloads(base, dl_root.clone(), false).await;
+    race_store
+        .upsert_title(&Title {
+            id: "tvdb:82001".to_owned(),
+            kind: DomainMediaKind::Series,
+            name: "Concurrent Guard Show".to_owned(),
+            sort_name: "concurrent guard show".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                tvdb: Some(82001),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: Some("native-media".to_owned()),
+            root_path: Some(lib_root.to_string_lossy().into_owned()),
+            aired_episode_count: Some(1),
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed show");
+    race_store
+        .upsert_season(&Season {
+            id: "tvdb:82001-s01".to_owned(),
+            title_id: "tvdb:82001".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("seed season");
+    race_store
+        .upsert_episode(
+            "tvdb:82001-s01",
+            &Episode {
+                id: "ep-race-1".to_owned(),
+                title_id: "tvdb:82001".to_owned(),
+                season_number: 1,
+                episode_number: 1,
+                absolute_number: None,
+                name: Some("Ep 1".to_owned()),
+                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
+                monitored: true,
+                canon_status: CanonStatus::Canon,
+            },
+        )
+        .await
+        .expect("seed ep");
+    race_ctx
+        .register_indexer(Arc::new(MockIndexer {
+            id: "idx-race".to_owned(),
+            fail: Arc::new(AtomicBool::new(false)),
+            releases: vec![IndexerRelease {
+                guid: "race-rel-1".to_owned(),
+                indexer_id: "idx-race".to_owned(),
+                title: "Concurrent.Guard.Show.S01E01.1080p.WEB-DL.H265-GRP".to_owned(),
+                download_url: None,
+                magnet_uri: Some(
+                    "magnet:?xt=urn:btih:5555555555555555555555555555555555555555".to_owned(),
+                ),
+                info_hash: Some("5555555555555555555555555555555555555555".to_owned()),
+                size_bytes: Some(1_400_000_000),
+                seeders: Some(20),
+                leechers: Some(1),
+                published_at: Some(Utc::now()),
+                categories: vec![5000],
+            }],
+        }))
+        .await;
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 23).expect("today");
+    let shadow_ctx = race_ctx.with_shadow_mode(true);
+    let shadow_aired = run_aired_episode_check_once(&shadow_ctx, today)
+        .await
+        .expect("shadow aired check");
+    assert_eq!(shadow_aired.newly_emitted_episodes, vec!["ep-race-1"]);
+    assert!(shadow_aired.grabbed_download_ids.is_empty());
+
+    let (rss_res, aired_res) = tokio::join!(
+        run_rss_sync_once(&race_ctx),
+        run_aired_episode_check_once(&race_ctx, today)
+    );
+    let rss_grabs = rss_res.expect("rss").grabbed_download_ids.len();
+    let aired_res = aired_res.expect("aired");
+    assert!(
+        aired_res.newly_emitted_episodes.is_empty(),
+        "episode.aired must stay deduped after shadow scan"
+    );
+    assert_eq!(
+        rss_grabs + aired_res.grabbed_download_ids.len(),
+        1,
+        "concurrent RSS and aired workers must serialize acquisition and issue exactly one grab"
+    );
+
+    let downloads = race_store.list_downloads().await.expect("downloads");
+    assert_eq!(downloads.len(), 1);
+    let mut completed_dl = downloads[0].clone();
+    completed_dl.state = DownloadState::Completed;
+    race_store
+        .upsert_download_checkpoint_atomic(
+            &DownloadCheckpoint {
+                item: completed_dl,
+                imported: false,
+                external_id: None,
+                orchestrator_state: Some("completed".to_owned()),
+                failure_cause: None,
+                request: None,
+                rerouted_from: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("mark completed unimported");
+
+    let second_rss = run_rss_sync_once(&race_ctx).await.expect("second rss");
+    let second_aired = run_aired_episode_check_once(&race_ctx, today)
+        .await
+        .expect("second aired");
+    assert!(
+        second_rss.grabbed_download_ids.is_empty() && second_aired.grabbed_download_ids.is_empty(),
+        "completed unimported download must block duplicate grabs"
+    );
+
+    race_ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn ambiguous_movie_dir_and_unresolved_pack_files_reject_without_marking_imported() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dl_root = tmp.path().join("downloads");
+    let lib_root = tmp.path().join("library");
+    let movie_dir = dl_root.join("Ambiguous.Movie.2026");
+    let bad_pack_dir = dl_root.join("Partial.Pack.S01");
+    std::fs::create_dir_all(&movie_dir).expect("mkdir movie");
+    std::fs::create_dir_all(&bad_pack_dir).expect("mkdir pack");
+    std::fs::create_dir_all(&lib_root).expect("mkdir lib");
+
+    std::fs::write(movie_dir.join("01_bonus_extra.mkv"), build_test_mkv()).expect("bonus");
+    std::fs::write(movie_dir.join("02_main_feature.mkv"), build_test_mkv()).expect("feature");
+    std::fs::write(
+        bad_pack_dir.join("Partial.Pack.S01E01.1080p.WEB-DL.mkv"),
+        build_test_mkv(),
+    )
+    .expect("ep1");
+    std::fs::write(
+        bad_pack_dir.join("unparseable_clip_xyz.mkv"),
+        build_test_mkv(),
+    )
+    .expect("unparseable");
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx")
+        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root]));
+
+    ctx.library_add(LibraryAddInput {
+        title_id: "tmdb:83001".to_owned(),
+        kind: MediaKind::Movie,
+        name: "Ambiguous Movie".to_owned(),
+        year: Some(2026),
+        profile_id: None,
+        monitored: Some(true),
+        seasons: None,
+        search_now: Some(false),
+    })
+    .await
+    .expect("add movie");
+    ctx.library_add(LibraryAddInput {
+        title_id: "tvdb:83002".to_owned(),
+        kind: MediaKind::Series,
+        name: "Partial Pack".to_owned(),
+        year: Some(2026),
+        profile_id: None,
+        monitored: Some(true),
+        seasons: None,
+        search_now: Some(false),
+    })
+    .await
+    .expect("add series");
+
+    store
+        .upsert_download_checkpoint_atomic(
+            &DownloadCheckpoint {
+                item: DownloadItem {
+                    id: "dl-ambig-movie".to_owned(),
+                    protocol: DownloadProtocol::BitTorrent,
+                    name: "Ambiguous.Movie.2026".to_owned(),
+                    state: DownloadState::Completed,
+                    progress_bps: 10_000,
+                    total_bytes: 2048,
+                    downloaded_bytes: 2048,
+                    output_path: Some(movie_dir.to_string_lossy().into_owned()),
+                    error: None,
+                },
+                imported: false,
+                external_id: None,
+                orchestrator_state: Some("completed".to_owned()),
+                failure_cause: None,
+                request: None,
+                rerouted_from: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("seed ambig movie dl");
+    store
+        .link_download_target(
+            "dl-ambig-movie",
+            &MediaTarget::Title {
+                id: "tmdb:83001".to_owned(),
+            },
+        )
+        .await
+        .expect("link ambig movie");
+
+    let movie_err = auto_import_download(&ctx, "dl-ambig-movie")
+        .await
+        .expect_err("ambiguous movie directory must be rejected");
+    assert!(movie_err.contains("ambiguous"));
+    assert!(
+        !store
+            .get_download_checkpoint("dl-ambig-movie")
+            .await
+            .expect("cp")
+            .expect("cp exists")
+            .imported
+    );
+
+    let pack_err = ctx
+        .library_import(LibraryImportInput {
+            title_id: "tvdb:83002".to_owned(),
+            source_path: bad_pack_dir.to_string_lossy().into_owned(),
+            season: None,
+            episode: None,
+            hardlink: Some(false),
+        })
+        .await
+        .expect_err("pack with unresolved video file must be rejected before finalizing");
+    assert!(format!("{pack_err:?}").contains("unresolved"));
+    assert!(
+        store
+            .list_media_files_for_title("tvdb:83002")
+            .await
+            .expect("mfs")
+            .is_empty()
+    );
 
     ctx.shutdown().await;
 }

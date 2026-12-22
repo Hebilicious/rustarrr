@@ -284,6 +284,7 @@ pub struct AppContext {
     metadata_router: Option<Arc<MetadataRouter>>,
     indexers: Arc<AsyncRwLock<IndexerRuntime>>,
     backoff_persist_lock: Arc<AsyncMutex<()>>,
+    target_grab_locks: Arc<AsyncMutex<BTreeSet<String>>>,
     download_orchestrator: Option<Arc<DownloadOrchestrator>>,
     download_clients: Arc<HashMap<DomainProtocol, Arc<dyn DownloadClient>>>,
     download_poll_interval: Duration,
@@ -318,6 +319,7 @@ impl AppContext {
                 None,
             ))),
             backoff_persist_lock: Arc::new(AsyncMutex::new(())),
+            target_grab_locks: Arc::new(AsyncMutex::new(BTreeSet::new())),
             download_orchestrator: None,
             download_clients: Arc::new(HashMap::new()),
             download_poll_interval: Duration::from_secs(5),
@@ -575,6 +577,17 @@ impl AppContext {
 
     pub(crate) fn clear_runtime_issue(&self, component: &str) {
         self.clear_startup_issue(component);
+    }
+
+    pub(crate) async fn try_reserve_grab_target(&self, key: String) -> Option<TargetGrabGuard> {
+        let mut guard = self.target_grab_locks.lock().await;
+        if !guard.insert(key.clone()) {
+            return None;
+        }
+        Some(TargetGrabGuard {
+            locks: Arc::clone(&self.target_grab_locks),
+            key,
+        })
     }
 
     pub fn guard_shadow_mode(&self, capability: &str) -> Result<(), CallFailure> {
@@ -1671,6 +1684,8 @@ impl AppContext {
         let mut items = Vec::new();
         let mut item_meta: Vec<PackItemMeta> = Vec::new();
         let mut claimed_targets: BTreeSet<(u32, u32)> = BTreeSet::new();
+        let mut unresolved_files: Vec<String> = Vec::new();
+        let mut duplicate_targets: Vec<String> = Vec::new();
 
         for path in candidates {
             let name = path
@@ -1732,12 +1747,15 @@ impl AppContext {
                 });
 
             let Some((season_num, ep_nums, abs_num)) = resolved_se else {
+                unresolved_files.push(name.to_owned());
                 continue;
             };
             let Some(&first_ep) = ep_nums.first() else {
+                unresolved_files.push(name.to_owned());
                 continue;
             };
             if !claimed_targets.insert((season_num, first_ep)) {
+                duplicate_targets.push(format!("{name} -> S{season_num:02}E{first_ep:02}"));
                 continue;
             }
 
@@ -1766,6 +1784,25 @@ impl AppContext {
                 season: Some(season_num),
                 episode: Some(first_ep),
             });
+        }
+
+        if !unresolved_files.is_empty() || !duplicate_targets.is_empty() {
+            let mut details = Vec::new();
+            if !unresolved_files.is_empty() {
+                details.push(format!("unresolved files: {}", unresolved_files.join(", ")));
+            }
+            if !duplicate_targets.is_empty() {
+                details.push(format!(
+                    "duplicate episode targets: {}",
+                    duplicate_targets.join(", ")
+                ));
+            }
+            return Err(MediaImportError::InvalidInput(format!(
+                "Pack directory '{}' for '{}' cannot be finalized ({})",
+                source_dir.display(),
+                title.name,
+                details.join("; ")
+            )));
         }
 
         if items.is_empty() {
@@ -3830,6 +3867,25 @@ fn is_redacted_legacy_indexer(record: &IndexerRecord) -> bool {
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
     matches!(source_app, "radarr" | "sonarr") && !has_base_url
+}
+
+pub(crate) struct TargetGrabGuard {
+    locks: Arc<AsyncMutex<BTreeSet<String>>>,
+    key: String,
+}
+
+impl Drop for TargetGrabGuard {
+    fn drop(&mut self) {
+        let locks = Arc::clone(&self.locks);
+        let key = std::mem::take(&mut self.key);
+        if let Ok(mut guard) = locks.try_lock() {
+            guard.remove(&key);
+        } else {
+            tokio::spawn(async move {
+                locks.lock().await.remove(&key);
+            });
+        }
+    }
 }
 
 pub(crate) struct SingleFileImportParams<'a> {
