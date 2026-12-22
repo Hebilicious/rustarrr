@@ -1123,7 +1123,20 @@ pub async fn run_aired_episode_check_once(
                     reservation = None;
                 }
             }
-            let search_started = reservation.is_some();
+            let search_result = if reservation.is_some() {
+                Some(
+                    ctx.download_releases(DownloadReleasesInput {
+                        title_id: title.id.clone(),
+                        season: Some(ep.season_number),
+                        episode: Some(ep.episode_number),
+                        include_rejected: Some(false),
+                    })
+                    .await,
+                )
+            } else {
+                None
+            };
+            let search_started = matches!(search_result, Some(Ok(_)));
 
             if !ctx
                 .store()
@@ -1154,14 +1167,7 @@ pub async fn run_aired_episode_check_once(
                 continue;
             };
 
-            if let Ok(found) = ctx
-                .download_releases(DownloadReleasesInput {
-                    title_id: title.id.clone(),
-                    season: Some(ep.season_number),
-                    episode: Some(ep.episode_number),
-                    include_rejected: Some(false),
-                })
-                .await
+            if let Some(Ok(found)) = search_result
                 && let Some(best) = found.releases.first()
                 && let Ok(grabbed) = ctx
                     .download_grab(DownloadGrabInput {

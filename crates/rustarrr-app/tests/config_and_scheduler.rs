@@ -1564,14 +1564,15 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
     );
     active_aired_ctx.shutdown().await;
 
-    struct BarrierIndexer {
+    struct ContentionIndexer {
         id: String,
         releases: Vec<IndexerRelease>,
-        barrier: Arc<tokio::sync::Barrier>,
-        barrier_enabled: Arc<AtomicBool>,
+        search_entered: Arc<tokio::sync::Notify>,
+        release_search: Arc<tokio::sync::Notify>,
+        hold_search: Arc<AtomicBool>,
     }
 
-    impl rustarrr_domain::Indexer for BarrierIndexer {
+    impl rustarrr_domain::Indexer for ContentionIndexer {
         fn id(&self) -> &str {
             &self.id
         }
@@ -1592,12 +1593,14 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
             'life1: 'async_trait,
             Self: 'async_trait,
         {
-            let barrier = Arc::clone(&self.barrier);
-            let enabled = Arc::clone(&self.barrier_enabled);
+            let search_entered = Arc::clone(&self.search_entered);
+            let release_search = Arc::clone(&self.release_search);
+            let hold_search = Arc::clone(&self.hold_search);
             let releases = self.releases.clone();
             Box::pin(async move {
-                if enabled.load(std::sync::atomic::Ordering::SeqCst) {
-                    barrier.wait().await;
+                if hold_search.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    search_entered.notify_one();
+                    release_search.notified().await;
                 }
                 Ok(releases)
             })
@@ -1617,15 +1620,8 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
             'life0: 'async_trait,
             Self: 'async_trait,
         {
-            let barrier = Arc::clone(&self.barrier);
-            let enabled = Arc::clone(&self.barrier_enabled);
             let releases = self.releases.clone();
-            Box::pin(async move {
-                if enabled.load(std::sync::atomic::Ordering::SeqCst) {
-                    barrier.wait().await;
-                }
-                Ok(releases)
-            })
+            Box::pin(async move { Ok(releases) })
         }
 
         fn test<'life0, 'async_trait>(
@@ -1701,12 +1697,16 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         )
         .await
         .expect("seed ep");
-    let barrier_enabled = Arc::new(AtomicBool::new(true));
+    let search_entered = Arc::new(tokio::sync::Notify::new());
+    let release_search = Arc::new(tokio::sync::Notify::new());
+    let hold_search = Arc::new(AtomicBool::new(true));
+    let race_ctx = Arc::new(race_ctx);
     race_ctx
-        .register_indexer(Arc::new(BarrierIndexer {
+        .register_indexer(Arc::new(ContentionIndexer {
             id: "idx-race".to_owned(),
-            barrier: Arc::new(tokio::sync::Barrier::new(2)),
-            barrier_enabled: Arc::clone(&barrier_enabled),
+            search_entered: Arc::clone(&search_entered),
+            release_search: Arc::clone(&release_search),
+            hold_search,
             releases: vec![IndexerRelease {
                 guid: "race-rel-1".to_owned(),
                 indexer_id: "idx-race".to_owned(),
@@ -1725,18 +1725,38 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         }))
         .await;
 
-    let (rss_res, aired_res) = tokio::join!(
-        run_rss_sync_once(&race_ctx),
-        run_aired_episode_check_once(&race_ctx, today)
+    let aired_ctx = Arc::clone(&race_ctx);
+    let aired_task =
+        tokio::spawn(async move { run_aired_episode_check_once(&aired_ctx, today).await });
+    tokio::time::timeout(HANG_GUARD, search_entered.notified())
+        .await
+        .expect("aired worker must enter search while holding target reservation");
+
+    let rss_res = run_rss_sync_once(&race_ctx).await.expect("rss");
+    assert!(
+        rss_res.grabbed_download_ids.is_empty(),
+        "RSS must be blocked by target reservation even while 0 downloads are persisted"
     );
-    barrier_enabled.store(false, std::sync::atomic::Ordering::SeqCst);
-    let rss_grabs = rss_res.expect("rss").grabbed_download_ids.len();
-    let aired_res = aired_res.expect("aired");
+    assert!(
+        race_store
+            .list_downloads()
+            .await
+            .expect("pre-release dls")
+            .is_empty(),
+        "no download may be persisted before aired worker releases search"
+    );
+
+    release_search.notify_one();
+    let aired_res = tokio::time::timeout(HANG_GUARD, aired_task)
+        .await
+        .expect("aired task completion")
+        .expect("aired task join")
+        .expect("aired");
     assert_eq!(aired_res.newly_emitted_episodes, vec!["ep-race-1"]);
     assert_eq!(
-        rss_grabs + aired_res.grabbed_download_ids.len(),
+        aired_res.grabbed_download_ids.len(),
         1,
-        "barrier-synchronized RSS and aired workers must serialize acquisition and issue exactly one grab"
+        "aired worker holding the reservation must complete the single grab"
     );
 
     let downloads = race_store.list_downloads().await.expect("downloads");
