@@ -1,7 +1,11 @@
+use std::path::Component;
+
 use chrono::Utc;
 use proptest::prelude::*;
 use rustarrr_import::{
-    ImportEffect, ImportEvent, ImportMachine, ImportMode, ImportState, RecoveryObservation,
+    ImportEffect, ImportEvent, ImportMachine, ImportMode, ImportState, JellyfinProviderId,
+    MediaNaming, PackImportEffect, PackImportEvent, PackImportMachine, RecoveryObservation,
+    jellyfin_relative_path_with_provider_id,
 };
 use rustarrr_store::{ImportJournalRecord, MediaTarget};
 
@@ -616,6 +620,142 @@ proptest! {
                 .transition(ImportEvent::Recover(world.observation()), now)
                 .expect("terminal recovery is idempotent");
             prop_assert!(second_recovery.is_empty());
+        }
+    }
+
+    #[test]
+    fn jellyfin_provider_id_naming_sanitizes_and_prevents_traversal(
+        raw_title in ".*{0,40}",
+        year in prop::option::of(1900u16..2100u16),
+        is_movie in any::<bool>(),
+        season in 0u32..50u32,
+        episodes in prop::collection::vec(1u32..100u32, 0..4),
+        provider in prop_oneof![
+            Just(None),
+            any::<u64>().prop_map(|id| Some(JellyfinProviderId::Tmdb(id))),
+            any::<u64>().prop_map(|id| Some(JellyfinProviderId::Tvdb(id))),
+            ".*{0,24}".prop_map(|raw| Some(JellyfinProviderId::Imdb(raw))),
+            (1u64..99_999_999u64).prop_map(|n| Some(JellyfinProviderId::Imdb(format!("tt{n:07}")))),
+        ],
+    ) {
+        let naming = if is_movie {
+            MediaNaming::Movie {
+                title: raw_title,
+                year,
+            }
+        } else {
+            MediaNaming::Episode {
+                show: raw_title,
+                season,
+                episodes,
+            }
+        };
+
+        let result = jellyfin_relative_path_with_provider_id(&naming, provider.as_ref(), "mkv");
+        if let Ok(path) = result {
+            prop_assert!(path.is_relative());
+            let components: Vec<_> = path.components().collect();
+            let expected_depth = if is_movie { 2 } else { 3 };
+            prop_assert_eq!(components.len(), expected_depth);
+            for comp in &components {
+                prop_assert!(matches!(comp, Component::Normal(_)));
+            }
+            if let Some(pid) = &provider {
+                let tag = pid.folder_tag().expect("valid path implies valid tag");
+                let expected_suffix = format!(" {tag}");
+                let top_dir = components[0].as_os_str().to_string_lossy();
+                prop_assert!(top_dir.ends_with(&expected_suffix));
+            }
+        }
+    }
+
+    #[test]
+    fn pack_import_machine_enforces_deferred_cleanup_and_single_rescan_invariants(
+        (mode, is_hardlink_mode) in arb_mode(),
+        total_items in 0usize..8usize,
+        events in prop::collection::vec(
+            prop_oneof![
+                (0usize..8usize).prop_map(|n| PackImportEvent::ValidationSucceeded { total_items: n }),
+                Just(PackImportEvent::ValidationFailed { reason: "invalid".to_owned() }),
+                (0usize..8usize).prop_map(|index| PackImportEvent::ItemCommitted { index }),
+                (0usize..8usize).prop_map(|index| PackImportEvent::ItemFailed {
+                    index,
+                    reason: "failed".to_owned(),
+                }),
+                Just(PackImportEvent::RescanFinished),
+                Just(PackImportEvent::SourcesCleaned),
+            ],
+            1..25,
+        ),
+    ) {
+        let mut machine = PackImportMachine::new(mode);
+        let mut committed = 0usize;
+        let mut expected_total = 0usize;
+        let mut any_failed = false;
+        let mut rescan_count = 0usize;
+        let mut cleanup_count = 0usize;
+
+        let mut all_events = vec![PackImportEvent::ValidationSucceeded { total_items }];
+        all_events.extend(events);
+
+        for event in all_events {
+            let was_terminal = machine.state.is_terminal();
+            let prev_state = machine.state.clone();
+            let result = machine.transition(event.clone());
+
+            if was_terminal {
+                prop_assert!(result.is_err());
+                prop_assert_eq!(&machine.state, &prev_state);
+                continue;
+            }
+
+            if let Ok(effects) = result {
+                match &event {
+                    PackImportEvent::ValidationSucceeded { total_items: n } => {
+                        prop_assert!(*n > 0);
+                        expected_total = *n;
+                    }
+                    PackImportEvent::ValidationFailed { .. }
+                    | PackImportEvent::ItemFailed { .. } => {
+                        any_failed = true;
+                    }
+                    PackImportEvent::ItemCommitted { .. } => {
+                        committed += 1;
+                    }
+                    PackImportEvent::RescanFinished | PackImportEvent::SourcesCleaned => {}
+                }
+
+                for effect in &effects {
+                    match effect {
+                        PackImportEffect::CommitItem { index } => {
+                            prop_assert!(!any_failed);
+                            prop_assert!(*index < expected_total);
+                        }
+                        PackImportEffect::RescanConsolidatedDirectories => {
+                            rescan_count += 1;
+                            prop_assert!(!any_failed);
+                            prop_assert_eq!(committed, expected_total);
+                            prop_assert_eq!(rescan_count, 1);
+                        }
+                        PackImportEffect::CleanupPackSources => {
+                            cleanup_count += 1;
+                            prop_assert!(!any_failed);
+                            prop_assert!(!is_hardlink_mode);
+                            prop_assert_eq!(committed, expected_total);
+                            prop_assert_eq!(rescan_count, 1);
+                            prop_assert_eq!(cleanup_count, 1);
+                        }
+                    }
+                }
+            }
+        }
+
+        if any_failed {
+            prop_assert_eq!(cleanup_count, 0);
+            prop_assert_eq!(rescan_count, 0);
+        }
+        if is_hardlink_mode {
+            prop_assert_eq!(cleanup_count, 0);
         }
     }
 }

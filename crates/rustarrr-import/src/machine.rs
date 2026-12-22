@@ -570,3 +570,193 @@ fn event_name(event: &ImportEvent) -> &'static str {
         ImportEvent::Recover(_) => "recover",
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackImportState {
+    Validating,
+    CommittingItems {
+        next_index: usize,
+        total_items: usize,
+        committed_count: usize,
+    },
+    RescanningMediaServer {
+        committed_count: usize,
+    },
+    FinalizingSources {
+        committed_count: usize,
+    },
+    Completed {
+        committed_count: usize,
+        source_cleaned: bool,
+    },
+    PartiallyFailed {
+        committed_count: usize,
+        failed_index: usize,
+        reason: String,
+    },
+    Rejected {
+        reason: String,
+    },
+}
+
+impl PackImportState {
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Completed { .. } | Self::PartiallyFailed { .. } | Self::Rejected { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackImportEvent {
+    ValidationSucceeded { total_items: usize },
+    ValidationFailed { reason: String },
+    ItemCommitted { index: usize },
+    ItemFailed { index: usize, reason: String },
+    RescanFinished,
+    SourcesCleaned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackImportEffect {
+    CommitItem { index: usize },
+    RescanConsolidatedDirectories,
+    CleanupPackSources,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackImportMachine {
+    pub mode: ImportMode,
+    pub state: PackImportState,
+}
+
+impl PackImportMachine {
+    pub fn new(mode: ImportMode) -> Self {
+        Self {
+            mode,
+            state: PackImportState::Validating,
+        }
+    }
+
+    pub fn transition(
+        &mut self,
+        event: PackImportEvent,
+    ) -> Result<Vec<PackImportEffect>, TransitionError> {
+        let state_label = pack_state_name(&self.state);
+        let event_label = pack_event_name(&event);
+
+        match (&self.state, event) {
+            (PackImportState::Validating, PackImportEvent::ValidationSucceeded { total_items })
+                if total_items > 0 =>
+            {
+                self.state = PackImportState::CommittingItems {
+                    next_index: 0,
+                    total_items,
+                    committed_count: 0,
+                };
+                Ok(vec![PackImportEffect::CommitItem { index: 0 }])
+            }
+            (PackImportState::Validating, PackImportEvent::ValidationFailed { reason }) => {
+                self.state = PackImportState::Rejected { reason };
+                Ok(Vec::new())
+            }
+            (
+                PackImportState::CommittingItems {
+                    next_index,
+                    total_items,
+                    committed_count,
+                },
+                PackImportEvent::ItemCommitted { index },
+            ) if index == *next_index => {
+                let new_committed = *committed_count + 1;
+                let total = *total_items;
+                if new_committed < total {
+                    self.state = PackImportState::CommittingItems {
+                        next_index: new_committed,
+                        total_items: total,
+                        committed_count: new_committed,
+                    };
+                    Ok(vec![PackImportEffect::CommitItem {
+                        index: new_committed,
+                    }])
+                } else {
+                    self.state = PackImportState::RescanningMediaServer {
+                        committed_count: new_committed,
+                    };
+                    Ok(vec![PackImportEffect::RescanConsolidatedDirectories])
+                }
+            }
+            (
+                PackImportState::CommittingItems {
+                    next_index,
+                    committed_count,
+                    ..
+                },
+                PackImportEvent::ItemFailed { index, reason },
+            ) if index == *next_index => {
+                self.state = PackImportState::PartiallyFailed {
+                    committed_count: *committed_count,
+                    failed_index: index,
+                    reason,
+                };
+                Ok(Vec::new())
+            }
+            (
+                PackImportState::RescanningMediaServer { committed_count },
+                PackImportEvent::RescanFinished,
+            ) => {
+                let committed = *committed_count;
+                if self.mode.removes_source() {
+                    self.state = PackImportState::FinalizingSources {
+                        committed_count: committed,
+                    };
+                    Ok(vec![PackImportEffect::CleanupPackSources])
+                } else {
+                    self.state = PackImportState::Completed {
+                        committed_count: committed,
+                        source_cleaned: false,
+                    };
+                    Ok(Vec::new())
+                }
+            }
+            (
+                PackImportState::FinalizingSources { committed_count },
+                PackImportEvent::SourcesCleaned,
+            ) => {
+                self.state = PackImportState::Completed {
+                    committed_count: *committed_count,
+                    source_cleaned: true,
+                };
+                Ok(Vec::new())
+            }
+            _ => Err(TransitionError {
+                state: state_label,
+                event: event_label,
+            }),
+        }
+    }
+}
+
+fn pack_state_name(state: &PackImportState) -> &'static str {
+    match state {
+        PackImportState::Validating => "validating",
+        PackImportState::CommittingItems { .. } => "committing_items",
+        PackImportState::RescanningMediaServer { .. } => "rescanning_media_server",
+        PackImportState::FinalizingSources { .. } => "finalizing_sources",
+        PackImportState::Completed { .. } => "completed",
+        PackImportState::PartiallyFailed { .. } => "partially_failed",
+        PackImportState::Rejected { .. } => "rejected",
+    }
+}
+
+fn pack_event_name(event: &PackImportEvent) -> &'static str {
+    match event {
+        PackImportEvent::ValidationSucceeded { .. } => "validation_succeeded",
+        PackImportEvent::ValidationFailed { .. } => "validation_failed",
+        PackImportEvent::ItemCommitted { .. } => "item_committed",
+        PackImportEvent::ItemFailed { .. } => "item_failed",
+        PackImportEvent::RescanFinished => "rescan_finished",
+        PackImportEvent::SourcesCleaned => "sources_cleaned",
+    }
+}

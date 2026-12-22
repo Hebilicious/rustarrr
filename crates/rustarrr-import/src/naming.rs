@@ -1,7 +1,68 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+use rustarrr_domain::{ExternalIds, MediaKind};
+use serde::{Deserialize, Serialize};
+
 use crate::error::{ImportError, ImportResult};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "_tag", content = "value", rename_all = "snake_case")]
+pub enum JellyfinProviderId {
+    Tmdb(u64),
+    Tvdb(u64),
+    Imdb(String),
+}
+
+fn normalize_imdb_id(raw: &str) -> ImportResult<String> {
+    if raw.len() < 9 || raw.len() > 14 {
+        return Err(ImportError::InvalidInput(format!(
+            "invalid imdb id `{raw}`"
+        )));
+    }
+    if !raw.as_bytes()[..2].eq_ignore_ascii_case(b"tt") {
+        return Err(ImportError::InvalidInput(format!(
+            "invalid imdb id `{raw}`"
+        )));
+    }
+    let digits = &raw[2..];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || !digits.bytes().any(|b| b != b'0') {
+        return Err(ImportError::InvalidInput(format!(
+            "invalid imdb id `{raw}`"
+        )));
+    }
+    Ok(format!("tt{digits}"))
+}
+
+impl JellyfinProviderId {
+    pub fn folder_tag(&self) -> ImportResult<String> {
+        match self {
+            Self::Tmdb(0) => Err(ImportError::InvalidInput(
+                "tmdb id must be greater than zero".to_owned(),
+            )),
+            Self::Tmdb(id) => Ok(format!("[tmdbid-{id}]")),
+            Self::Tvdb(0) => Err(ImportError::InvalidInput(
+                "tvdb id must be greater than zero".to_owned(),
+            )),
+            Self::Tvdb(id) => Ok(format!("[tvdbid-{id}]")),
+            Self::Imdb(raw) => Ok(format!("[imdbid-{}]", normalize_imdb_id(raw)?)),
+        }
+    }
+
+    pub fn from_external_ids(kind: MediaKind, ids: &ExternalIds) -> Option<Self> {
+        let tmdb = ids.tmdb.filter(|&id| id > 0).map(Self::Tmdb);
+        let tvdb = ids.tvdb.filter(|&id| id > 0).map(Self::Tvdb);
+        let imdb = ids
+            .imdb
+            .as_deref()
+            .and_then(|raw| normalize_imdb_id(raw.trim()).ok())
+            .map(Self::Imdb);
+        match kind {
+            MediaKind::Movie => tmdb.or(imdb),
+            MediaKind::Series | MediaKind::Anime => tvdb.or(tmdb).or(imdb),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaNaming {
@@ -87,7 +148,19 @@ fn format_episode_span(season: u32, episodes: &[u32]) -> ImportResult<String> {
 }
 
 pub fn jellyfin_relative_path(naming: &MediaNaming, extension: &str) -> ImportResult<PathBuf> {
+    jellyfin_relative_path_with_provider_id(naming, None, extension)
+}
+
+pub fn jellyfin_relative_path_with_provider_id(
+    naming: &MediaNaming,
+    provider_id: Option<&JellyfinProviderId>,
+    extension: &str,
+) -> ImportResult<PathBuf> {
     let ext = normalize_extension(extension)?;
+    let tag = match provider_id {
+        Some(id) => Some(id.folder_tag()?),
+        None => None,
+    };
     match naming {
         MediaNaming::Movie { title, year } => {
             let safe_title = sanitize_component(title)?;
@@ -95,7 +168,11 @@ pub fn jellyfin_relative_path(naming: &MediaNaming, extension: &str) -> ImportRe
                 Some(y) => format!("{safe_title} ({y})"),
                 None => safe_title,
             };
-            Ok(PathBuf::from(&label).join(format!("{label}.{ext}")))
+            let folder = match tag {
+                Some(tag) => format!("{label} {tag}"),
+                None => label.clone(),
+            };
+            Ok(PathBuf::from(folder).join(format!("{label}.{ext}")))
         }
         MediaNaming::Episode {
             show,
@@ -103,10 +180,14 @@ pub fn jellyfin_relative_path(naming: &MediaNaming, extension: &str) -> ImportRe
             episodes,
         } => {
             let safe_show = sanitize_component(show)?;
+            let show_dir = match tag {
+                Some(tag) => format!("{safe_show} {tag}"),
+                None => safe_show.clone(),
+            };
             let season_dir = format!("Season {season:02}");
             let ep_span = format_episode_span(*season, episodes)?;
             let filename = format!("{safe_show} - {ep_span}.{ext}");
-            Ok(PathBuf::from(safe_show).join(season_dir).join(filename))
+            Ok(PathBuf::from(show_dir).join(season_dir).join(filename))
         }
     }
 }
@@ -116,7 +197,16 @@ pub fn jellyfin_destination_path(
     naming: &MediaNaming,
     extension: &str,
 ) -> ImportResult<PathBuf> {
-    let relative = jellyfin_relative_path(naming, extension)?;
+    jellyfin_destination_path_with_provider_id(library_root, naming, None, extension)
+}
+
+pub fn jellyfin_destination_path_with_provider_id(
+    library_root: &Path,
+    naming: &MediaNaming,
+    provider_id: Option<&JellyfinProviderId>,
+    extension: &str,
+) -> ImportResult<PathBuf> {
+    let relative = jellyfin_relative_path_with_provider_id(naming, provider_id, extension)?;
     let candidate = library_root.join(relative);
     ensure_contained_within(library_root, &candidate)
 }

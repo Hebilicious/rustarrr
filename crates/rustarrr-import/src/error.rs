@@ -5,6 +5,7 @@ use rustarrr_store::StoreError;
 use thiserror::Error;
 
 use crate::delete::DeleteReport;
+use crate::importer::ImportOutcome;
 use crate::machine::TransitionError;
 
 #[derive(Debug, Error)]
@@ -57,6 +58,15 @@ pub enum ImportError {
 
     #[error("partial delete failure ({count} place(s) failed); database records preserved for retry", count = report.failures.len())]
     PartialDelete { report: Box<DeleteReport> },
+
+    #[error("pack import failed at item `{failed_job_id}` after committing {committed_count} item(s): {source}", committed_count = committed.len())]
+    PackItemFailed {
+        failed_job_id: String,
+        failed_source_path: PathBuf,
+        committed: Vec<ImportOutcome>,
+        #[source]
+        source: Box<ImportError>,
+    },
 }
 
 pub type ImportResult<T> = Result<T, ImportError>;
