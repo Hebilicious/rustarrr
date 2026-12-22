@@ -1681,6 +1681,42 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
         .await
         .unwrap();
 
+    let malformed_bytes_cp = DownloadCheckpoint {
+        item: DownloadItem {
+            id: "dl_recover_malformed_bytes".to_owned(),
+            protocol: DownloadProtocol::QBittorrent,
+            name: "MalformedBytes.Release".to_owned(),
+            state: DownloadState::Resolving,
+            progress_bps: 0,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            output_path: None,
+            error: None,
+        },
+        imported: false,
+        external_id: None,
+        orchestrator_state: Some("submitting".to_owned()),
+        failure_cause: None,
+        request: Some(json!({
+            "request": {
+                "release_guid": "dl_recover_malformed_bytes",
+                "title": "MalformedBytes.Release",
+                "magnet_uri": format!("magnet:?xt=urn:btih:{url_magnet_b_hash}"),
+                "torrent_url": null,
+                "info_hash": mismatch_magnet_hash,
+                "save_dir": null,
+                "sequential": false
+            },
+            "torrent_bytes_b64": BASE64.encode(b"not-valid-bencode"),
+            "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+        })),
+        rerouted_from: None,
+    };
+    store
+        .upsert_download_checkpoint_atomic(&malformed_bytes_cp, None, None)
+        .await
+        .unwrap();
+
     let client = Arc::new(
         QBittorrentClient::new(QBittorrentConfig::new(
             base_url,
@@ -1729,6 +1765,16 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
         bytes_prec.external_id.as_deref(),
         Some(hash_bytes_a.as_str())
     );
+
+    let malformed_bytes = orch
+        .get_snapshot("dl_recover_malformed_bytes")
+        .await
+        .unwrap();
+    assert_eq!(malformed_bytes.state, OrchestratorState::Failed);
+    assert!(matches!(
+        malformed_bytes.failure_cause,
+        Some(DownloadFailureCause::InvalidPayload { .. })
+    ));
 
     let guard = mock.inner.lock().await;
     assert!(guard.added_magnets.is_empty());

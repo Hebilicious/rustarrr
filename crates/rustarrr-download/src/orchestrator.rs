@@ -120,8 +120,13 @@ struct ManagedJob {
 }
 
 impl ManagedJob {
-    fn validate_qbit_identity(&self) -> Result<(), ExtensionError> {
-        if self.torrent_bytes.is_some() {
+    fn validate_qbit_identity(&self) -> DownloadResult<()> {
+        if let Some(bytes) = self.torrent_bytes.as_deref() {
+            let _ = inspect_torrent_bytes(
+                bytes,
+                self.payload_expectation,
+                DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+            )?;
             return Ok(());
         }
         if let Some(magnet) = self.request.magnet_uri.as_deref() {
@@ -169,10 +174,15 @@ impl ManagedJob {
                 .or_else(bytes_hash)
                 .or_else(url_magnet_hash)
                 .or_else(explicit_hash),
-            DownloadProtocol::BitTorrent | DownloadProtocol::QBittorrent => bytes_hash()
-                .or_else(magnet_hash)
-                .or_else(url_magnet_hash)
-                .or_else(explicit_hash),
+            DownloadProtocol::BitTorrent | DownloadProtocol::QBittorrent => {
+                if self.torrent_bytes.is_some() {
+                    bytes_hash()
+                } else {
+                    magnet_hash()
+                        .or_else(url_magnet_hash)
+                        .or_else(explicit_hash)
+                }
+            }
         }
     }
 
@@ -764,7 +774,7 @@ impl DownloadOrchestrator {
             && let Err(err) = job.validate_qbit_identity()
         {
             return self
-                .record_client_failure(job, DownloadFailureCause::from_extension_error(&err))
+                .record_client_failure(job, qb_error_to_failure_cause(&err))
                 .await;
         }
 
