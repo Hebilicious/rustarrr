@@ -15,12 +15,18 @@ use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::bittorrent::BitTorrentClient;
 use crate::error::{DownloadError, DownloadFailureCause, DownloadResult};
-use crate::http::{disambiguate_filename, extract_infohash_from_magnet, magnet_from_infohash};
+use crate::http::{
+    disambiguate_filename, extract_infohash_from_magnet, magnet_from_infohash,
+    normalize_infohash_hex,
+};
 use crate::machine::{DownloadMachine, MachineEffect, OrchestratorEvent, OrchestratorState};
 use crate::payload::{
     DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, inspect_torrent_bytes,
 };
-use crate::qbittorrent::{QBittorrentClient, is_qbit_completed};
+use crate::qbittorrent::{
+    QBitRecoveryDisposition, QBittorrentClient, classify_qbit_recovery, is_qbit_completed,
+    resolve_magnet_hash,
+};
 use crate::real_debrid::{RdTorrentPhase, RealDebridClient, classify_rd_info, inspect_rd_files};
 use crate::seeding::SeedingPolicy;
 
@@ -114,25 +120,69 @@ struct ManagedJob {
 }
 
 impl ManagedJob {
+    fn validate_qbit_identity(&self) -> DownloadResult<()> {
+        if let Some(bytes) = self.torrent_bytes.as_deref() {
+            let _ = inspect_torrent_bytes(
+                bytes,
+                self.payload_expectation,
+                DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+            )?;
+            return Ok(());
+        }
+        if let Some(magnet) = self.request.magnet_uri.as_deref() {
+            let _ = resolve_magnet_hash(magnet, self.request.info_hash.as_deref())?;
+        } else if let Some(url) = self.request.torrent_url.as_deref()
+            && url.trim_start().starts_with("magnet:")
+        {
+            let _ = resolve_magnet_hash(url, self.request.info_hash.as_deref())?;
+        }
+        Ok(())
+    }
+
     fn expected_info_hash(&self) -> Option<String> {
-        self.request
-            .info_hash
-            .as_ref()
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
-            .or_else(|| {
-                self.request
-                    .magnet_uri
-                    .as_deref()
-                    .and_then(extract_infohash_from_magnet)
+        let bytes_hash = || {
+            self.torrent_bytes.as_deref().and_then(|bytes| {
+                librqbit::torrent_from_bytes(bytes)
+                    .ok()
+                    .map(|t| t.info_hash.as_string())
             })
-            .or_else(|| {
-                self.torrent_bytes.as_deref().and_then(|bytes| {
-                    librqbit::torrent_from_bytes(bytes)
-                        .ok()
-                        .map(|t| t.info_hash.as_string())
+        };
+        let magnet_hash = || {
+            self.request
+                .magnet_uri
+                .as_deref()
+                .and_then(extract_infohash_from_magnet)
+        };
+        let url_magnet_hash = || {
+            self.request
+                .torrent_url
+                .as_deref()
+                .filter(|u| u.trim_start().starts_with("magnet:"))
+                .and_then(extract_infohash_from_magnet)
+        };
+        let explicit_hash = || {
+            self.request.info_hash.as_deref().and_then(|h| {
+                normalize_infohash_hex(h).or_else(|| {
+                    let trimmed = h.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
                 })
             })
+        };
+
+        match self.machine.protocol() {
+            DownloadProtocol::QBittorrent => {
+                if self.torrent_bytes.is_some() {
+                    bytes_hash()
+                } else {
+                    magnet_hash()
+                        .or_else(url_magnet_hash)
+                        .or_else(explicit_hash)
+                }
+            }
+            DownloadProtocol::RealDebrid | DownloadProtocol::BitTorrent => {
+                explicit_hash().or_else(magnet_hash).or_else(bytes_hash)
+            }
+        }
     }
 
     fn to_snapshot(&self) -> DownloadSnapshot {
@@ -290,6 +340,12 @@ pub struct DownloadOrchestrator {
     jobs: RwLock<HashMap<String, ManagedJob>>,
     job_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     cancel_lock_wait: watch::Sender<u64>,
+}
+
+enum ReconciledBackend {
+    Adopted { external_id: String },
+    NeedsQBitVerification { external_id: String },
+    RemoteError { detail: String },
 }
 
 impl DownloadOrchestrator {
@@ -530,7 +586,7 @@ impl DownloadOrchestrator {
     async fn reconcile_existing_on_backend(
         &self,
         job: &ManagedJob,
-    ) -> DownloadResult<Option<String>> {
+    ) -> DownloadResult<Option<ReconciledBackend>> {
         let expected_hash = job.expected_info_hash();
         match job.machine.protocol() {
             DownloadProtocol::RealDebrid => {
@@ -548,7 +604,7 @@ impl DownloadOrchestrator {
                     return Ok(existing
                         .into_iter()
                         .find(|t| !t.hash.is_empty() && t.hash.eq_ignore_ascii_case(hash))
-                        .map(|t| t.id));
+                        .map(|t| ReconciledBackend::Adopted { external_id: t.id }));
                 }
                 let mut matches: Vec<String> = existing
                     .into_iter()
@@ -556,7 +612,9 @@ impl DownloadOrchestrator {
                     .map(|t| t.id)
                     .collect();
                 if matches.len() == 1 {
-                    Ok(matches.pop())
+                    Ok(matches
+                        .pop()
+                        .map(|external_id| ReconciledBackend::Adopted { external_id }))
                 } else {
                     Ok(None)
                 }
@@ -570,13 +628,17 @@ impl DownloadOrchestrator {
                     ))?;
                 if let Some(hash) = expected_hash.as_deref() {
                     if let Some(handle) = bt.get_handle(hash) {
-                        return Ok(Some(handle.info_hash().as_string()));
+                        return Ok(Some(ReconciledBackend::Adopted {
+                            external_id: handle.info_hash().as_string(),
+                        }));
                     }
                     let items = bt.list().await?;
                     return Ok(items
                         .into_iter()
                         .find(|item| item.id.eq_ignore_ascii_case(hash))
-                        .map(|item| item.id));
+                        .map(|item| ReconciledBackend::Adopted {
+                            external_id: item.id,
+                        }));
                 }
                 let items = bt.list().await?;
                 let mut matches: Vec<String> = items
@@ -585,7 +647,9 @@ impl DownloadOrchestrator {
                     .map(|item| item.id)
                     .collect();
                 if matches.len() == 1 {
-                    Ok(matches.pop())
+                    Ok(matches
+                        .pop()
+                        .map(|external_id| ReconciledBackend::Adopted { external_id }))
                 } else {
                     Ok(None)
                 }
@@ -597,24 +661,37 @@ impl DownloadOrchestrator {
                     .ok_or(DownloadError::ClientNotConfigured(
                         DownloadProtocol::QBittorrent,
                     ))?;
-                if let Some(hash) = expected_hash.as_deref() {
-                    let infos = qb.torrents_info(Some(hash)).await?;
-                    return Ok(infos
+                let found = if let Some(hash) = expected_hash.as_deref() {
+                    qb.torrents_info(Some(hash))
+                        .await?
                         .into_iter()
                         .find(|t| t.hash.eq_ignore_ascii_case(hash))
-                        .map(|t| t.hash));
-                }
-                let all = qb.torrents_info(None).await?;
-                let mut matches: Vec<String> = all
-                    .into_iter()
-                    .filter(|t| !t.name.is_empty() && t.name == job.request.title)
-                    .map(|t| t.hash)
-                    .collect();
-                if matches.len() == 1 {
-                    Ok(matches.pop())
                 } else {
-                    Ok(None)
-                }
+                    let mut matches: Vec<_> = qb
+                        .torrents_info(None)
+                        .await?
+                        .into_iter()
+                        .filter(|t| !t.name.is_empty() && t.name == job.request.title)
+                        .collect();
+                    if matches.len() == 1 {
+                        matches.pop()
+                    } else {
+                        None
+                    }
+                };
+                Ok(found.map(|info| match classify_qbit_recovery(&info) {
+                    QBitRecoveryDisposition::AlreadyActive => ReconciledBackend::Adopted {
+                        external_id: info.hash,
+                    },
+                    QBitRecoveryDisposition::NeedsVerification => {
+                        ReconciledBackend::NeedsQBitVerification {
+                            external_id: info.hash,
+                        }
+                    }
+                    QBitRecoveryDisposition::RemoteError(detail) => {
+                        ReconciledBackend::RemoteError { detail }
+                    }
+                }))
             }
         }
     }
@@ -692,10 +769,44 @@ impl DownloadOrchestrator {
             self.persist_job(job, None).await?;
         }
 
+        if job.machine.protocol() == DownloadProtocol::QBittorrent
+            && let Err(err) = job.validate_qbit_identity()
+        {
+            return self
+                .record_client_failure(job, qb_error_to_failure_cause(&err))
+                .await;
+        }
+
         if (reconcile_first || was_submitting)
             && job.machine.external_id().is_none()
-            && let Some(adopted_id) = self.reconcile_existing_on_backend(job).await?
+            && let Some(reconciled) = self.reconcile_existing_on_backend(job).await?
         {
+            let adopted_id = match reconciled {
+                ReconciledBackend::Adopted { external_id } => external_id,
+                ReconciledBackend::NeedsQBitVerification { external_id } => {
+                    let qb =
+                        self.qbittorrent
+                            .as_ref()
+                            .ok_or(DownloadError::ClientNotConfigured(
+                                DownloadProtocol::QBittorrent,
+                            ))?;
+                    match qb
+                        .verify_existing_torrent(&external_id, job.payload_expectation)
+                        .await
+                    {
+                        Ok(verified_hash) => verified_hash,
+                        Err(err) => {
+                            let cause = qb_error_to_failure_cause(&err);
+                            return self.record_client_failure(job, cause).await;
+                        }
+                    }
+                }
+                ReconciledBackend::RemoteError { detail } => {
+                    return self
+                        .record_client_failure(job, DownloadFailureCause::ClientError { detail })
+                        .await;
+                }
+            };
             let waiting_cache = job.machine.protocol() == DownloadProtocol::RealDebrid;
             let _ = job.machine.apply(OrchestratorEvent::Submitted {
                 external_id: adopted_id.clone(),
@@ -718,18 +829,15 @@ impl DownloadOrchestrator {
             return Ok(false);
         }
 
-        if job.machine.protocol() != DownloadProtocol::BitTorrent
+        if job.machine.protocol() == DownloadProtocol::RealDebrid
             && let Some(bytes) = job.torrent_bytes.as_deref()
         {
-            let min_bytes = match job.machine.protocol() {
-                DownloadProtocol::RealDebrid => self
-                    .real_debrid
-                    .as_ref()
-                    .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
-                        rd.config().min_video_bytes_for_large_pack
-                    }),
-                _ => DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
-            };
+            let min_bytes = self
+                .real_debrid
+                .as_ref()
+                .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
+                    rd.config().min_video_bytes_for_large_pack
+                });
             if let Err(rej) = inspect_torrent_bytes(bytes, job.payload_expectation, min_bytes) {
                 return self
                     .record_client_failure(
@@ -833,19 +941,7 @@ impl DownloadOrchestrator {
                         Ok(false)
                     }
                     Err(err) => {
-                        let cause = match &err {
-                            DownloadError::InvalidPayload(rej) => {
-                                DownloadFailureCause::InvalidPayload {
-                                    reason: rej.to_string(),
-                                }
-                            }
-                            DownloadError::Extension(ext) => {
-                                DownloadFailureCause::from_extension_error(ext)
-                            }
-                            other => DownloadFailureCause::ClientError {
-                                detail: other.to_string(),
-                            },
-                        };
+                        let cause = qb_error_to_failure_cause(&err);
                         self.record_client_failure(job, cause).await
                     }
                 }
@@ -879,14 +975,7 @@ impl DownloadOrchestrator {
                         Ok(false)
                     }
                     Err(err) => {
-                        let cause = match &err {
-                            DownloadError::Extension(ext) => {
-                                DownloadFailureCause::from_extension_error(ext)
-                            }
-                            other => DownloadFailureCause::ClientError {
-                                detail: other.to_string(),
-                            },
-                        };
+                        let cause = qb_error_to_failure_cause(&err);
                         self.record_client_failure(job, cause).await
                     }
                 }
@@ -912,31 +1001,14 @@ impl DownloadOrchestrator {
         qb: &QBittorrentClient,
         job: &ManagedJob,
     ) -> DownloadResult<String> {
-        let save_dir = job.request.save_dir.as_deref();
-        let policy = job.machine.seeding_policy();
-        if let Some(bytes) = &job.torrent_bytes {
-            let expected_hash = job
-                .expected_info_hash()
-                .unwrap_or_else(|| job.download_id.clone());
-            qb.add_torrent_bytes_with_policy(
-                &job.request.title,
-                bytes.clone(),
-                save_dir,
-                job.request.sequential,
-                policy,
+        let item = qb
+            .submit_request_verified(
+                &job.request,
+                job.torrent_bytes.clone(),
+                job.machine.seeding_policy(),
+                job.payload_expectation,
             )
             .await?;
-            return Ok(expected_hash);
-        }
-        if let Some(magnet) = &job.request.magnet_uri {
-            let expected_hash = job
-                .expected_info_hash()
-                .unwrap_or_else(|| job.download_id.clone());
-            qb.add_magnet_with_policy(magnet, save_dir, job.request.sequential, policy)
-                .await?;
-            return Ok(expected_hash);
-        }
-        let item = qb.submit_with_policy(&job.request, policy).await?;
         Ok(item.id)
     }
 
@@ -1581,5 +1653,24 @@ impl DownloadOrchestrator {
             jobs.insert(job.download_id.clone(), job);
         }
         Ok(snap)
+    }
+}
+
+fn qb_error_to_failure_cause(err: &DownloadError) -> DownloadFailureCause {
+    match err {
+        DownloadError::InvalidPayload(rej) => DownloadFailureCause::InvalidPayload {
+            reason: rej.to_string(),
+        },
+        DownloadError::InvalidPayloadCleanupFailed {
+            rejection,
+            hash,
+            cleanup_error,
+        } => DownloadFailureCause::InvalidPayload {
+            reason: format!("{rejection} (remote cleanup failed for {hash}: {cleanup_error})"),
+        },
+        DownloadError::Extension(ext) => DownloadFailureCause::from_extension_error(ext),
+        other => DownloadFailureCause::ClientError {
+            detail: other.to_string(),
+        },
     }
 }

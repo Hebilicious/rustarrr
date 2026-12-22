@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
@@ -219,11 +220,26 @@ pub fn inspect_torrent_files(
     Ok(selected.into_iter().map(|f| f.id).collect())
 }
 
-pub fn inspect_torrent_bytes(
+pub(crate) struct InspectedTorrentBytes {
+    pub info_hash: String,
+    pub selected_ids: Vec<u64>,
+    pub unselected_ids: Vec<u64>,
+}
+
+pub(crate) fn unselected_file_ids(files: &[TorrentFileEntry], selected_ids: &[u64]) -> Vec<u64> {
+    let selected: HashSet<u64> = selected_ids.iter().copied().collect();
+    files
+        .iter()
+        .map(|f| f.id)
+        .filter(|id| !selected.contains(id))
+        .collect()
+}
+
+pub(crate) fn inspect_torrent_bytes_detailed(
     bytes: &[u8],
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
-) -> Result<Vec<u64>, PayloadRejection> {
+) -> Result<InspectedTorrentBytes, PayloadRejection> {
     let parsed =
         librqbit::torrent_from_bytes(bytes).map_err(|err| PayloadRejection::MalformedTorrent {
             detail: err.to_string(),
@@ -236,7 +252,23 @@ pub fn inspect_torrent_bytes(
             .map_err(|err| PayloadRejection::MalformedTorrent {
                 detail: err.to_string(),
             })?;
-    inspect_validated_torrent_info(&validated, expectation, min_large_pack_video_bytes)
+    let files = collect_validated_torrent_files(&validated);
+    let selected_ids = inspect_torrent_files(&files, expectation, min_large_pack_video_bytes)?;
+    let unselected_ids = unselected_file_ids(&files, &selected_ids);
+    Ok(InspectedTorrentBytes {
+        info_hash: parsed.info_hash.as_string(),
+        selected_ids,
+        unselected_ids,
+    })
+}
+
+pub fn inspect_torrent_bytes(
+    bytes: &[u8],
+    expectation: PayloadExpectation,
+    min_large_pack_video_bytes: u64,
+) -> Result<Vec<u64>, PayloadRejection> {
+    inspect_torrent_bytes_detailed(bytes, expectation, min_large_pack_video_bytes)
+        .map(|inspected| inspected.selected_ids)
 }
 
 pub(crate) fn inspect_validated_torrent_info<BufType: AsRef<[u8]>>(
@@ -244,8 +276,14 @@ pub(crate) fn inspect_validated_torrent_info<BufType: AsRef<[u8]>>(
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
 ) -> Result<Vec<u64>, PayloadRejection> {
-    let files: Vec<TorrentFileEntry> = info
-        .iter_file_details()
+    let files = collect_validated_torrent_files(info);
+    inspect_torrent_files(&files, expectation, min_large_pack_video_bytes)
+}
+
+fn collect_validated_torrent_files<BufType: AsRef<[u8]>>(
+    info: &ValidatedTorrentMetaV1Info<BufType>,
+) -> Vec<TorrentFileEntry> {
+    info.iter_file_details()
         .enumerate()
         .filter(|(_, fd)| !fd.attrs().padding)
         .map(|(idx, fd)| TorrentFileEntry {
@@ -253,8 +291,7 @@ pub(crate) fn inspect_validated_torrent_info<BufType: AsRef<[u8]>>(
             path: fd.filename.to_pathbuf().to_string_lossy().into_owned(),
             bytes: fd.len,
         })
-        .collect();
-    inspect_torrent_files(&files, expectation, min_large_pack_video_bytes)
+        .collect()
 }
 
 fn extension_lower(path: &str) -> Option<String> {
