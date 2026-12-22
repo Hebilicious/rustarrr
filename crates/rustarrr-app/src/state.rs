@@ -18,15 +18,16 @@ use rustarrr_download::{
     StartDownloadSpec,
 };
 use rustarrr_import::{
-    ImportError as MediaImportError, ImportMode, ImportRequest, ImportRoots, ImportRunner,
-    JellyfinClient, JellyfinConfig, LibraryDeleter, MediaNaming, discover_importable_media_files,
+    ImportError as MediaImportError, ImportMode, ImportOutcome, ImportRequest, ImportRoots,
+    ImportRunner, JellyfinClient, JellyfinConfig, JellyfinProviderId, LibraryDeleter, MediaNaming,
+    PackImportItem, PackImportOutcome, PackImportRequest, discover_importable_media_files,
     ensure_contained_in_any_root,
 };
 use rustarrr_indexers::{BackoffState, DefinitionLoader, IndexerOutcome};
 use rustarrr_meta::{
-    AniListConfig, AniListProvider, FribbClient, MetadataRouter, MetadataRouterConfig,
-    RadarrProxyConfig, RadarrProxyProvider, SkyHookConfig, SkyHookProvider, SurrealMetadataCache,
-    TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider, XemClient,
+    AniListConfig, AniListProvider, AnimeEpisodeMap, FribbClient, MetadataRouter,
+    MetadataRouterConfig, RadarrProxyConfig, RadarrProxyProvider, SkyHookConfig, SkyHookProvider,
+    SurrealMetadataCache, TmdbConfig, TmdbProvider, TvdbConfig, TvdbProvider, XemClient,
 };
 use rustarrr_parse::parse_release;
 use rustarrr_store::{
@@ -47,6 +48,7 @@ use std::pin::Pin;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::bus::{DomainEvent, EventBus, EventEnvelope, StoreEventBus};
+use crate::config::{DaemonSectionConfig, RustarrrConfig};
 use crate::engines::{
     DerivedExistingRelease, EffectiveQualityProfile, IndexerRuntime, ReleaseEvalContext,
     build_scoring_engine_for_profile, compute_wanted_seasons, default_native_anime_profile_record,
@@ -72,21 +74,21 @@ use crate::schema::{
     DownloadMagnetOutput, DownloadProtocol, DownloadReleasesFailure, DownloadReleasesInput,
     DownloadReleasesOutput, DownloadState, EvaluatedRelease, FileReadinessStatus, HealthGetFailure,
     HealthGetOutput, HealthIssue, HealthSeverity, HistoryEntry, ImportCategoryCount,
-    ImportCompiledPackSummary, IndexerAddFailure, IndexerAddInput, IndexerAddOutput,
-    IndexerListFailure, IndexerListInput, IndexerListOutput, IndexerSearchFailure,
-    IndexerSearchInput, IndexerSearchOutput, IndexerTestFailure, IndexerTestInput,
-    IndexerTestOutput, LibraryAddFailure, LibraryAddInput, LibraryAddOutput, LibraryImportFailure,
-    LibraryImportInput, LibraryImportOutput, LibraryItemSummary, LibraryListFailure,
-    LibraryListInput, LibraryListOutput, LibraryRemoveFailure, LibraryRemoveInput,
-    LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput, MediaKind,
-    MigrateImportFailure, MigrateImportInput, MigrateImportOutput, PolicyListFailure,
-    PolicyListOutput, PolicyPack, PolicySetFailure, PolicySetInput, PolicySetOutput,
-    ProfileListFailure, ProfileListOutput, ProfileSetFailure, ProfileSetInput, ProfileSetOutput,
-    RawIndexerResult, RuleScore, SeasonSummary, ShadowDiffFailure, ShadowDiffInput,
-    ShadowDiffOutput, ShadowDivergenceSummary, ShadowRunSummary, StreamFindFailure,
-    StreamFindInput, StreamFindOutput, SubtitleCandidateSummary, SubtitleCheckFailure,
-    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
-    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput,
+    ImportCompiledPackSummary, ImportedFileSummary, IndexerAddFailure, IndexerAddInput,
+    IndexerAddOutput, IndexerListFailure, IndexerListInput, IndexerListOutput,
+    IndexerSearchFailure, IndexerSearchInput, IndexerSearchOutput, IndexerTestFailure,
+    IndexerTestInput, IndexerTestOutput, LibraryAddFailure, LibraryAddInput, LibraryAddOutput,
+    LibraryImportFailure, LibraryImportInput, LibraryImportOutput, LibraryItemSummary,
+    LibraryListFailure, LibraryListInput, LibraryListOutput, LibraryRemoveFailure,
+    LibraryRemoveInput, LibraryRemoveOutput, LibraryStatusFailure, LibraryStatusInput,
+    LibraryStatusOutput, MediaKind, MigrateImportFailure, MigrateImportInput, MigrateImportOutput,
+    PolicyListFailure, PolicyListOutput, PolicyPack, PolicySetFailure, PolicySetInput,
+    PolicySetOutput, ProfileListFailure, ProfileListOutput, ProfileSetFailure, ProfileSetInput,
+    ProfileSetOutput, RawIndexerResult, RuleScore, SeasonSummary, ShadowDiffFailure,
+    ShadowDiffInput, ShadowDiffOutput, ShadowDivergenceSummary, ShadowRunSummary,
+    StreamFindFailure, StreamFindInput, StreamFindOutput, SubtitleCandidateSummary,
+    SubtitleCheckFailure, SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure,
+    SubtitleFindInput, SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput,
     SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncMode, SubtitleSyncOutput, TitleFindFailure,
     TitleFindInput, TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
 };
@@ -276,6 +278,8 @@ pub struct AppContext {
     tokens: Arc<RwLock<TokenRegistry>>,
     serving_url: Arc<watch::Sender<Option<String>>>,
     shadow_mode: bool,
+    jellyfin_provider_id_tags: bool,
+    daemon_config: DaemonSectionConfig,
     import_sources: Option<Arc<ImportConfig>>,
     metadata_router: Option<Arc<MetadataRouter>>,
     indexers: Arc<AsyncRwLock<IndexerRuntime>>,
@@ -305,6 +309,8 @@ impl AppContext {
             tokens: Arc::new(RwLock::new(TokenRegistry::new())),
             serving_url: Arc::new(serving_url),
             shadow_mode: false,
+            jellyfin_provider_id_tags: true,
+            daemon_config: DaemonSectionConfig::default(),
             import_sources: None,
             metadata_router: None,
             indexers: Arc::new(AsyncRwLock::new(IndexerRuntime::new(
@@ -332,41 +338,52 @@ impl AppContext {
     }
 
     pub async fn from_env_async() -> Result<Self, StoreError> {
-        let shadow_mode = shadow_mode_from_env()?;
-        let (store, is_durable) = open_store_from_env().await?;
+        let config =
+            RustarrrConfig::load(None).map_err(|err| StoreError::InvalidInput(err.to_string()))?;
+        Self::from_config_async(&config).await
+    }
+
+    pub async fn from_config_async(config: &RustarrrConfig) -> Result<Self, StoreError> {
+        let (store, is_durable) = open_store_from_config(config).await?;
         let store = Arc::new(store);
         let mut ctx = Self::from_store(Arc::clone(&store), is_durable)
             .await?
-            .with_shadow_mode(shadow_mode);
+            .with_shadow_mode(config.shadow_mode)
+            .with_jellyfin_provider_id_tags(config.import.jellyfin_provider_id_tags)
+            .with_daemon_config(config.daemon.clone())
+            .with_download_poll_interval(Duration::from_secs(config.downloads.poll_interval_secs));
 
-        if let Ok(token) = std::env::var("RUSTARRR_API_TOKEN")
-            && !token.trim().is_empty()
+        if let Some(token) = &config.api_token
+            && !token.is_empty()
         {
-            ctx.register_token(token, AuthContext::local_operator());
+            ctx.register_token(token.expose().to_owned(), AuthContext::local_operator());
         }
-        if let Some(import_cfg) = load_import_sources_from_env() {
+        if let Some(import_cfg) = build_import_sources_from_config(config) {
             ctx = ctx.with_import_sources(import_cfg);
         }
-        if let Some(router) = load_metadata_router_from_env(&store) {
+        if let Some(router) = build_metadata_router_from_config(config, &store)? {
             ctx = ctx.with_metadata_router(Arc::new(router));
         }
-        if let Some(roots) = load_import_roots_from_env() {
-            ctx = ctx.with_import_roots(roots);
+        if !config.import.library_roots.is_empty() || !config.import.download_roots.is_empty() {
+            ctx = ctx.with_import_roots(ImportRoots::new(
+                config.import.library_roots.clone(),
+                config.import.download_roots.clone(),
+            ));
         }
-        if let Some(jf) = load_jellyfin_from_env() {
+        if let Some(jf) = build_jellyfin_from_config(config)? {
             ctx = ctx.with_media_server(Arc::new(jf));
         }
-        if let Some(cache_dir) = env_non_empty("RUSTARRR_SUBTITLE_CACHE_DIR") {
-            ctx = ctx.with_subtitle_cache_dir(PathBuf::from(cache_dir));
+        if let Some(cache_dir) = &config.subtitles.cache_dir {
+            ctx = ctx.with_subtitle_cache_dir(cache_dir.clone());
         }
-        let sub_providers = load_subtitle_providers_from_env();
+        let sub_providers = build_subtitle_providers_from_config(config)?;
         if !sub_providers.is_empty() {
             ctx = ctx.with_subtitle_providers(sub_providers);
         }
-        if let Some(translator) = load_subtitle_translator_from_env() {
+        if let Some(translator) = build_subtitle_translator_from_config(config)? {
             ctx = ctx.with_subtitle_translator(Arc::new(translator));
         }
-        let (dl_backend, dl_init_issues) = load_downloads_from_env(&store).await;
+        let (dl_backend, dl_init_issues) = build_downloads_from_config(config, &store).await?;
         for issue in dl_init_issues {
             ctx.record_startup_issue(issue);
         }
@@ -374,13 +391,16 @@ impl AppContext {
             ctx = ctx.with_download_backend(Arc::new(backend.orchestrator), backend.clients);
             ctx.resume_downloads_if_allowed().await;
         }
-        if let Some(def_dir) = env_non_empty("RUSTARRR_CARDIGANN_CACHE_DIR")
-            && let Ok(loader) =
-                DefinitionLoader::new(Some(PathBuf::from(def_dir)), Duration::from_secs(30))
-        {
+        if let Some(def_dir) = &config.indexers.cardigann_cache_dir {
+            let loader = DefinitionLoader::new(Some(def_dir.clone()), Duration::from_secs(30))
+                .map_err(|err| {
+                    StoreError::InvalidInput(format!(
+                        "failed to initialize Cardigann loader: {err}"
+                    ))
+                })?;
             ctx.set_definition_loader(loader).await;
         }
-        if !shadow_mode {
+        if !config.shadow_mode {
             let _ = ctx.seed_native_defaults().await;
         }
         ctx.sync_indexers_from_store().await;
@@ -495,6 +515,66 @@ impl AppContext {
         let mut next = self.clone();
         next.shadow_mode = enabled;
         next
+    }
+
+    pub fn shadow_mode(&self) -> bool {
+        self.shadow_mode
+    }
+
+    pub fn with_jellyfin_provider_id_tags(&self, enabled: bool) -> Self {
+        let mut next = self.clone();
+        next.jellyfin_provider_id_tags = enabled;
+        next
+    }
+
+    pub fn jellyfin_provider_id_tags(&self) -> bool {
+        self.jellyfin_provider_id_tags
+    }
+
+    pub fn with_daemon_config(&self, daemon_config: DaemonSectionConfig) -> Self {
+        let mut next = self.clone();
+        next.daemon_config = daemon_config;
+        next
+    }
+
+    pub fn daemon_config(&self) -> &DaemonSectionConfig {
+        &self.daemon_config
+    }
+
+    pub(crate) fn import_sources(&self) -> Option<&Arc<ImportConfig>> {
+        self.import_sources.as_ref()
+    }
+
+    pub(crate) fn import_roots(&self) -> Option<&ImportRoots> {
+        self.import_roots.as_ref()
+    }
+
+    pub(crate) fn subtitle_providers(&self) -> &Arc<Vec<Arc<dyn SubtitleProvider>>> {
+        &self.subtitle_providers
+    }
+
+    pub(crate) fn subtitle_translator(&self) -> Option<&Arc<LlmTranslator>> {
+        self.subtitle_translator.as_ref()
+    }
+
+    pub(crate) fn subtitle_cache_dir(&self) -> &Path {
+        &self.subtitle_cache_dir
+    }
+
+    pub(crate) fn indexers_lock(&self) -> &Arc<AsyncRwLock<IndexerRuntime>> {
+        &self.indexers
+    }
+
+    pub(crate) fn has_download_backend(&self) -> bool {
+        self.download_orchestrator.is_some() && !self.download_clients.is_empty()
+    }
+
+    pub(crate) fn record_runtime_issue(&self, issue: HealthIssue) {
+        self.record_startup_issue(issue);
+    }
+
+    pub(crate) fn clear_runtime_issue(&self, component: &str) {
+        self.clear_startup_issue(component);
     }
 
     pub fn guard_shadow_mode(&self, capability: &str) -> Result<(), CallFailure> {
@@ -664,7 +744,7 @@ impl AppContext {
         self.bus.publish(event).await
     }
 
-    fn alloc_id(&self, prefix: &str) -> String {
+    pub(crate) fn alloc_id(&self, prefix: &str) -> String {
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let ts = Utc::now().timestamp_millis();
         format!("{prefix}-{ts}-{n}")
@@ -1211,7 +1291,7 @@ impl AppContext {
         Ok(LibraryStatusOutput { items })
     }
 
-    async fn required_languages_for_title(&self, title_id: &str) -> Vec<String> {
+    pub(crate) async fn required_languages_for_title(&self, title_id: &str) -> Vec<String> {
         let Ok(Some(title)) = self.store.get_title(title_id).await else {
             return Vec::new();
         };
@@ -1376,6 +1456,387 @@ impl AppContext {
         })
     }
 
+    pub(crate) async fn resolve_anime_mapping(
+        &self,
+        title: &Title,
+        episodes: &[Episode],
+    ) -> (Option<AnimeEpisodeMap>, rustarrr_domain::ExternalIds) {
+        if title.kind != DomainMediaKind::Anime {
+            return (None, title.external_ids.clone());
+        }
+        if let Some(router) = &self.metadata_router
+            && let Ok(resolved) = router.fetch_anime_resolved(&title.external_ids, None).await
+        {
+            return (Some(resolved.episode_map), resolved.title.external_ids);
+        }
+        let ep_metas: Vec<rustarrr_domain::EpisodeMetadata> = episodes
+            .iter()
+            .map(|e| rustarrr_domain::EpisodeMetadata {
+                season_number: e.season_number,
+                episode_number: e.episode_number,
+                absolute_number: e.absolute_number,
+                name: e.name.clone(),
+                air_date: e.air_date,
+                canon_status: e.canon_status,
+            })
+            .collect();
+        if ep_metas.is_empty() {
+            (None, title.external_ids.clone())
+        } else {
+            (
+                Some(AnimeEpisodeMap::build(&ep_metas, None, &[], None)),
+                title.external_ids.clone(),
+            )
+        }
+    }
+
+    pub(crate) fn jellyfin_provider_id_for(
+        &self,
+        kind: DomainMediaKind,
+        external_ids: &rustarrr_domain::ExternalIds,
+    ) -> Option<JellyfinProviderId> {
+        if !self.jellyfin_provider_id_tags {
+            return None;
+        }
+        JellyfinProviderId::from_external_ids(kind, external_ids)
+    }
+
+    async fn ensure_episode_record(
+        &self,
+        title: &Title,
+        existing_eps: &mut Vec<Episode>,
+        season_num: u32,
+        ep_num: u32,
+        absolute_number: Option<u32>,
+    ) -> Result<String, MediaImportError> {
+        if let Some(existing) = existing_eps
+            .iter()
+            .find(|e| e.season_number == season_num && e.episode_number == ep_num)
+        {
+            return Ok(existing.id.clone());
+        }
+        let season_id = format!("{}-s{season_num:02}", title.id);
+        let new_ep_id = format!("{}-s{season_num:02}e{ep_num:02}", title.id);
+        self.store
+            .upsert_season(&Season {
+                id: season_id.clone(),
+                title_id: title.id.clone(),
+                season_number: season_num,
+                monitored: title.monitored,
+            })
+            .await?;
+        let ep = Episode {
+            id: new_ep_id.clone(),
+            title_id: title.id.clone(),
+            season_number: season_num,
+            episode_number: ep_num,
+            absolute_number: absolute_number
+                .or_else(|| (title.kind == DomainMediaKind::Anime).then_some(ep_num)),
+            name: None,
+            air_date: None,
+            monitored: title.monitored,
+            canon_status: DomainCanonStatus::Unknown,
+        };
+        self.store.upsert_episode(&season_id, &ep).await?;
+        existing_eps.push(ep);
+        Ok(new_ep_id)
+    }
+
+    pub(crate) async fn import_single_file_for_title(
+        &self,
+        params: SingleFileImportParams<'_>,
+    ) -> Result<ImportOutcome, MediaImportError> {
+        let SingleFileImportParams {
+            title,
+            source_path,
+            target,
+            naming,
+            download_id,
+            mode,
+            external_ids,
+        } = params;
+        let Some(roots) = self.import_roots.clone() else {
+            return Err(MediaImportError::InvalidInput(
+                "Import roots are not configured (set RUSTARRR_LIBRARY_ROOT and RUSTARRR_DOWNLOAD_ROOT).".to_owned(),
+            ));
+        };
+        let Some(library_root) = roots.library_roots.first().cloned() else {
+            return Err(MediaImportError::InvalidInput(
+                "No library root configured for import.".to_owned(),
+            ));
+        };
+
+        let required_subtitle_languages = self.required_languages_for_title(&title.id).await;
+        let media_file_id = self.alloc_id("file");
+        let job_id = self.alloc_id("imp");
+        let provider_id = self.jellyfin_provider_id_for(title.kind, external_ids);
+        let imported_source_title = source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| source_path.to_string_lossy().into_owned());
+        let imported_episode_id = match &target {
+            MediaTarget::Episode { id } => Some(id.clone()),
+            MediaTarget::Title { .. } => None,
+        };
+
+        let mut runner = ImportRunner::new((*self.store).clone(), roots);
+        if let Some(jf) = &self.media_server {
+            runner =
+                runner.with_media_server(Arc::clone(jf) as Arc<dyn rustarrr_domain::MediaServer>);
+        }
+
+        let outcome = runner
+            .import_file_with_provider_id(
+                ImportRequest {
+                    job_id,
+                    target,
+                    download_id: download_id.clone(),
+                    media_file_id,
+                    source_path: source_path.clone(),
+                    library_root,
+                    naming,
+                    mode,
+                    replace_existing: true,
+                    required_subtitle_languages,
+                },
+                provider_id.as_ref(),
+            )
+            .await?;
+
+        self.bus.observe_committed_seq(outcome.event.seq);
+        let _ = self
+            .store
+            .upsert_history_entry(&HistoryEntryRecord {
+                id: format!("rustarrr:import:{}", outcome.media_file.id),
+                source_app: "rustarrr".to_owned(),
+                source_id: format!("import:{}", outcome.media_file.id),
+                event_type: "library.imported".to_owned(),
+                title_id: Some(title.id.clone()),
+                episode_id: imported_episode_id,
+                source_title: Some(imported_source_title),
+                quality: None,
+                languages: Vec::new(),
+                custom_format_score: None,
+                download_id,
+                occurred_at: outcome.media_file.imported_at,
+                payload: json!({
+                    "media_file_id": outcome.media_file.id,
+                    "path": outcome.media_file.path,
+                    "source_path": source_path.to_string_lossy(),
+                }),
+            })
+            .await;
+
+        Ok(outcome)
+    }
+
+    pub(crate) async fn import_pack_for_title(
+        &self,
+        title: &Title,
+        source_dir: &Path,
+        download_id: Option<String>,
+        mode: ImportMode,
+    ) -> Result<(PackImportOutcome, Vec<(Option<u32>, Option<u32>)>), MediaImportError> {
+        let Some(roots) = self.import_roots.clone() else {
+            return Err(MediaImportError::InvalidInput(
+                "Import roots are not configured (set RUSTARRR_LIBRARY_ROOT and RUSTARRR_DOWNLOAD_ROOT).".to_owned(),
+            ));
+        };
+        let Some(library_root) = roots.library_roots.first().cloned() else {
+            return Err(MediaImportError::InvalidInput(
+                "No library root configured for import.".to_owned(),
+            ));
+        };
+
+        let canonical_dir = ensure_contained_in_any_root(&roots.download_roots, source_dir)?;
+        let candidates = discover_importable_media_files(&canonical_dir)?;
+        if candidates.is_empty() {
+            return Err(MediaImportError::InvalidInput(format!(
+                "No non-empty playable media files found in directory '{}'.",
+                source_dir.display()
+            )));
+        }
+
+        let mut existing_eps = self
+            .store
+            .list_episodes_for_title(&title.id)
+            .await
+            .unwrap_or_default();
+        let (anime_map, enriched_ids) = self.resolve_anime_mapping(title, &existing_eps).await;
+        let provider_id = self.jellyfin_provider_id_for(title.kind, &enriched_ids);
+        let required_subtitle_languages = self.required_languages_for_title(&title.id).await;
+
+        let mut items = Vec::new();
+        let mut item_meta: Vec<PackItemMeta> = Vec::new();
+        let mut claimed_targets: BTreeSet<(u32, u32)> = BTreeSet::new();
+
+        for path in candidates {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            let parsed = parse_release(name, title.kind);
+
+            let resolved_se: Option<(u32, Vec<u32>, Option<u32>)> =
+                if let Some(ref map) = anime_map {
+                    let res = map.resolve_release(&parsed);
+                    if !res.episodes.is_empty() {
+                        let season = res.episodes[0].tvdb_season;
+                        let same_season: Vec<u32> = res
+                            .episodes
+                            .iter()
+                            .filter(|e| e.tvdb_season == season)
+                            .map(|e| e.tvdb_episode)
+                            .collect();
+                        let first_abs = res.episodes[0].tvdb_absolute;
+                        (!same_season.is_empty()).then_some((season, same_season, first_abs))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    if let Some(season) = parsed.season
+                        && !parsed.episodes.is_empty()
+                    {
+                        return Some((season, parsed.episodes.clone(), None));
+                    }
+                    if !parsed.absolute_episodes.is_empty() {
+                        let mut matched_by_abs: Vec<(u32, u32, u32)> = Vec::new();
+                        for &abs in &parsed.absolute_episodes {
+                            if let Some(ep) =
+                                existing_eps.iter().find(|e| e.absolute_number == Some(abs))
+                            {
+                                matched_by_abs.push((ep.season_number, ep.episode_number, abs));
+                            }
+                        }
+                        if let Some(&(season, _, first_abs)) = matched_by_abs.first() {
+                            let eps: Vec<u32> = matched_by_abs
+                                .iter()
+                                .filter(|(s, _, _)| *s == season)
+                                .map(|(_, e, _)| *e)
+                                .collect();
+                            return Some((season, eps, Some(first_abs)));
+                        }
+                        let fallback_season = parsed.season.unwrap_or(1);
+                        return Some((
+                            fallback_season,
+                            parsed.absolute_episodes.clone(),
+                            parsed.absolute_episodes.first().copied(),
+                        ));
+                    }
+                    None
+                });
+
+            let Some((season_num, ep_nums, abs_num)) = resolved_se else {
+                continue;
+            };
+            let Some(&first_ep) = ep_nums.first() else {
+                continue;
+            };
+            if !claimed_targets.insert((season_num, first_ep)) {
+                continue;
+            }
+
+            let episode_id = self
+                .ensure_episode_record(title, &mut existing_eps, season_num, first_ep, abs_num)
+                .await?;
+            let media_file_id = self.alloc_id("file");
+            let job_id = self.alloc_id("imp");
+            items.push(PackImportItem {
+                job_id,
+                target: MediaTarget::Episode {
+                    id: episode_id.clone(),
+                },
+                media_file_id,
+                source_path: path.clone(),
+                naming: MediaNaming::Episode {
+                    show: title.name.clone(),
+                    season: season_num,
+                    episodes: ep_nums,
+                },
+                required_subtitle_languages: required_subtitle_languages.clone(),
+            });
+            item_meta.push(PackItemMeta {
+                src_path: path,
+                episode_id: Some(episode_id),
+                season: Some(season_num),
+                episode: Some(first_ep),
+            });
+        }
+
+        if items.is_empty() {
+            return Err(MediaImportError::InvalidInput(format!(
+                "No media files in pack directory '{}' matched any episode for '{}'.",
+                source_dir.display(),
+                title.name
+            )));
+        }
+
+        let mut runner = ImportRunner::new((*self.store).clone(), roots);
+        if let Some(jf) = &self.media_server {
+            runner =
+                runner.with_media_server(Arc::clone(jf) as Arc<dyn rustarrr_domain::MediaServer>);
+        }
+
+        let outcome = runner
+            .import_pack_directory(PackImportRequest {
+                source_dir: canonical_dir,
+                download_id: download_id.clone(),
+                library_root,
+                provider_id,
+                mode,
+                replace_existing: true,
+                items,
+            })
+            .await?;
+
+        let mut coords = Vec::with_capacity(outcome.committed.len());
+        for (committed, meta) in outcome.committed.iter().zip(item_meta) {
+            let PackItemMeta {
+                src_path,
+                episode_id: ep_id,
+                season: season_num,
+                episode: ep_num,
+            } = meta;
+            self.bus.observe_committed_seq(committed.event.seq);
+            let source_title = src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| src_path.to_string_lossy().into_owned());
+            let _ = self
+                .store
+                .upsert_history_entry(&HistoryEntryRecord {
+                    id: format!("rustarrr:import:{}", committed.media_file.id),
+                    source_app: "rustarrr".to_owned(),
+                    source_id: format!("import:{}", committed.media_file.id),
+                    event_type: "library.imported".to_owned(),
+                    title_id: Some(title.id.clone()),
+                    episode_id: ep_id,
+                    source_title: Some(source_title),
+                    quality: None,
+                    languages: Vec::new(),
+                    custom_format_score: None,
+                    download_id: download_id.clone(),
+                    occurred_at: committed.media_file.imported_at,
+                    payload: json!({
+                        "media_file_id": committed.media_file.id,
+                        "path": committed.media_file.path,
+                        "source_path": src_path.to_string_lossy(),
+                    }),
+                })
+                .await;
+            coords.push((season_num, ep_num));
+        }
+
+        Ok((outcome, coords))
+    }
+
     pub async fn library_import(
         &self,
         input: LibraryImportInput,
@@ -1391,66 +1852,108 @@ impl AppContext {
                 message: "Import roots are not configured (set RUSTARRR_LIBRARY_ROOT and RUSTARRR_DOWNLOAD_ROOT).".to_owned(),
             });
         };
-        let Some(library_root) = roots.library_roots.first().cloned() else {
+        if roots.library_roots.is_empty() {
             return Err(LibraryImportFailure::ImportFailed {
                 message: "No library root configured for import.".to_owned(),
             });
+        }
+
+        let mode = if input.hardlink.unwrap_or(false) {
+            ImportMode::Hardlink {
+                allow_copy_fallback: true,
+            }
+        } else {
+            ImportMode::MoveAndRemove
         };
+
+        let raw_source = PathBuf::from(&input.source_path);
+        if raw_source.is_dir()
+            && input.season.is_none()
+            && input.episode.is_none()
+            && title.kind != DomainMediaKind::Movie
+        {
+            let (pack_outcome, coords) = self
+                .import_pack_for_title(&title, &raw_source, None, mode)
+                .await
+                .map_err(|err| match err {
+                    MediaImportError::ChecksumMismatch { .. } | MediaImportError::Probe(_) => {
+                        LibraryImportFailure::VerificationFailed {
+                            message: err.to_string(),
+                        }
+                    }
+                    other => LibraryImportFailure::ImportFailed {
+                        message: other.to_string(),
+                    },
+                })?;
+
+            let first = pack_outcome.committed.first().ok_or_else(|| {
+                LibraryImportFailure::ImportFailed {
+                    message: "pack import committed zero files".to_owned(),
+                }
+            })?;
+            let total_size: u64 = pack_outcome
+                .committed
+                .iter()
+                .map(|c| c.media_file.size_bytes)
+                .sum();
+            let imported_files: Vec<ImportedFileSummary> = pack_outcome
+                .committed
+                .iter()
+                .zip(coords)
+                .map(|(c, (season, episode))| ImportedFileSummary {
+                    media_file_id: c.media_file.id.clone(),
+                    destination_path: c.media_file.path.clone(),
+                    size_bytes: c.media_file.size_bytes,
+                    crc32: c.media_file.crc32.or(Some(c.crc32)),
+                    season,
+                    episode,
+                })
+                .collect();
+
+            return Ok(LibraryImportOutput {
+                media_file_id: first.media_file.id.clone(),
+                title_id: input.title_id,
+                destination_path: first.media_file.path.clone(),
+                size_bytes: total_size,
+                crc32: first.media_file.crc32.or(Some(first.crc32)),
+                jellyfin_notified: self.media_server.is_some()
+                    && pack_outcome.jellyfin_sync_warnings.is_empty(),
+                imported_files,
+            });
+        }
+
+        let mut existing_eps = self
+            .store
+            .list_episodes_for_title(&title.id)
+            .await
+            .unwrap_or_default();
+        let (anime_map, enriched_ids) = self.resolve_anime_mapping(&title, &existing_eps).await;
 
         let (target, naming) = match (input.season, input.episode) {
             (Some(season_num), Some(ep_num)) => {
-                let existing_eps = self
-                    .store
-                    .list_episodes_for_title(&title.id)
+                let (mapped_season, mapped_ep, mapped_abs) = anime_map
+                    .as_ref()
+                    .and_then(|map| map.scene_seasonal_to_tvdb(season_num, ep_num))
+                    .map(|m| (m.tvdb_season, m.tvdb_episode, m.tvdb_absolute))
+                    .unwrap_or((season_num, ep_num, None));
+                let episode_id = self
+                    .ensure_episode_record(
+                        &title,
+                        &mut existing_eps,
+                        mapped_season,
+                        mapped_ep,
+                        mapped_abs,
+                    )
                     .await
-                    .unwrap_or_default();
-                let episode_id = if let Some(existing) = existing_eps
-                    .into_iter()
-                    .find(|e| e.season_number == season_num && e.episode_number == ep_num)
-                {
-                    existing.id
-                } else {
-                    let season_id = format!("{}-s{season_num:02}", title.id);
-                    let new_ep_id = format!("{}-s{season_num:02}e{ep_num:02}", title.id);
-                    self.store
-                        .upsert_season(&Season {
-                            id: season_id.clone(),
-                            title_id: title.id.clone(),
-                            season_number: season_num,
-                            monitored: title.monitored,
-                        })
-                        .await
-                        .map_err(|err| LibraryImportFailure::ImportFailed {
-                            message: err.to_string(),
-                        })?;
-                    self.store
-                        .upsert_episode(
-                            &season_id,
-                            &Episode {
-                                id: new_ep_id.clone(),
-                                title_id: title.id.clone(),
-                                season_number: season_num,
-                                episode_number: ep_num,
-                                absolute_number: (title.kind == DomainMediaKind::Anime)
-                                    .then_some(ep_num),
-                                name: None,
-                                air_date: None,
-                                monitored: title.monitored,
-                                canon_status: DomainCanonStatus::Unknown,
-                            },
-                        )
-                        .await
-                        .map_err(|err| LibraryImportFailure::ImportFailed {
-                            message: err.to_string(),
-                        })?;
-                    new_ep_id
-                };
+                    .map_err(|err| LibraryImportFailure::ImportFailed {
+                        message: err.to_string(),
+                    })?;
                 (
                     MediaTarget::Episode { id: episode_id },
                     MediaNaming::Episode {
                         show: title.name.clone(),
-                        season: season_num,
-                        episodes: vec![ep_num],
+                        season: mapped_season,
+                        episodes: vec![mapped_ep],
                     },
                 )
             }
@@ -1465,29 +1968,14 @@ impl AppContext {
             ),
         };
 
-        let required_subtitle_languages = self.required_languages_for_title(&title.id).await;
-        let media_file_id = self.alloc_id("file");
-        let job_id = self.alloc_id("imp");
-        let mode = if input.hardlink.unwrap_or(false) {
-            ImportMode::Hardlink {
-                allow_copy_fallback: true,
-            }
-        } else {
-            ImportMode::MoveAndRemove
-        };
-
         let target_episode_abs = match &target {
-            MediaTarget::Episode { id } => self
-                .store
-                .list_episodes_for_title(&title.id)
-                .await
-                .ok()
-                .and_then(|eps| eps.into_iter().find(|e| e.id == *id))
+            MediaTarget::Episode { id } => existing_eps
+                .iter()
+                .find(|e| e.id == *id)
                 .and_then(|e| e.absolute_number),
             MediaTarget::Title { .. } => None,
         };
 
-        let raw_source = PathBuf::from(&input.source_path);
         let resolved_source = if raw_source.is_dir() {
             let canonical_dir = ensure_contained_in_any_root(&roots.download_roots, &raw_source)
                 .map_err(|err| LibraryImportFailure::ImportFailed {
@@ -1547,35 +2035,16 @@ impl AppContext {
         } else {
             raw_source
         };
-        let imported_source_title = resolved_source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| input.source_path.clone());
-        let imported_episode_id = match &target {
-            MediaTarget::Episode { id } => Some(id.clone()),
-            MediaTarget::Title { .. } => None,
-        };
 
-        let mut runner = ImportRunner::new((*self.store).clone(), roots);
-        if let Some(jf) = &self.media_server {
-            runner =
-                runner.with_media_server(Arc::clone(jf) as Arc<dyn rustarrr_domain::MediaServer>);
-        }
-
-        let outcome = runner
-            .import_file(ImportRequest {
-                job_id,
-                target,
-                download_id: None,
-                media_file_id,
+        let outcome = self
+            .import_single_file_for_title(SingleFileImportParams {
+                title: &title,
                 source_path: resolved_source,
-                library_root,
+                target,
                 naming,
+                download_id: None,
                 mode,
-                replace_existing: true,
-                required_subtitle_languages,
+                external_ids: &enriched_ids,
             })
             .await
             .map_err(|err| match err {
@@ -1589,31 +2058,6 @@ impl AppContext {
                 },
             })?;
 
-        self.bus.observe_committed_seq(outcome.event.seq);
-
-        let _ = self
-            .store
-            .upsert_history_entry(&HistoryEntryRecord {
-                id: format!("rustarrr:import:{}", outcome.media_file.id),
-                source_app: "rustarrr".to_owned(),
-                source_id: format!("import:{}", outcome.media_file.id),
-                event_type: "library.imported".to_owned(),
-                title_id: Some(title.id.clone()),
-                episode_id: imported_episode_id,
-                source_title: Some(imported_source_title),
-                quality: None,
-                languages: Vec::new(),
-                custom_format_score: None,
-                download_id: None,
-                occurred_at: outcome.media_file.imported_at,
-                payload: json!({
-                    "media_file_id": outcome.media_file.id,
-                    "path": outcome.media_file.path,
-                    "source_path": input.source_path,
-                }),
-            })
-            .await;
-
         Ok(LibraryImportOutput {
             media_file_id: outcome.media_file.id,
             title_id: input.title_id,
@@ -1622,6 +2066,7 @@ impl AppContext {
             crc32: outcome.media_file.crc32.or(Some(outcome.crc32)),
             jellyfin_notified: self.media_server.is_some()
                 && outcome.jellyfin_sync_warning.is_none(),
+            imported_files: Vec::new(),
         })
     }
 
@@ -1679,7 +2124,7 @@ impl AppContext {
         }
     }
 
-    async fn load_policy_context(
+    pub(crate) async fn load_policy_context(
         &self,
         title: &Title,
     ) -> Result<
@@ -1772,7 +2217,7 @@ impl AppContext {
         }
     }
 
-    async fn persist_indexer_outcomes(&self, outcomes: &[IndexerOutcome]) {
+    pub(crate) async fn persist_indexer_outcomes(&self, outcomes: &[IndexerOutcome]) {
         let ids: Vec<String> = outcomes
             .iter()
             .map(|o| match o {
@@ -2571,7 +3016,7 @@ impl AppContext {
         Ok(IndexerSearchOutput { items })
     }
 
-    async fn resolve_episode_numbers(
+    pub(crate) async fn resolve_episode_numbers(
         &self,
         title_id: Option<&str>,
         episode_id: Option<&str>,
@@ -3387,7 +3832,24 @@ fn is_redacted_legacy_indexer(record: &IndexerRecord) -> bool {
     matches!(source_app, "radarr" | "sonarr") && !has_base_url
 }
 
-fn release_record_id(indexer_id: &str, guid: &str) -> String {
+pub(crate) struct SingleFileImportParams<'a> {
+    pub title: &'a Title,
+    pub source_path: PathBuf,
+    pub target: MediaTarget,
+    pub naming: MediaNaming,
+    pub download_id: Option<String>,
+    pub mode: ImportMode,
+    pub external_ids: &'a rustarrr_domain::ExternalIds,
+}
+
+struct PackItemMeta {
+    src_path: PathBuf,
+    episode_id: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
+}
+
+pub(crate) fn release_record_id(indexer_id: &str, guid: &str) -> String {
     format!(
         "rel-{}",
         crate::importer::fnv1a_64_hex(&format!("{indexer_id}:{guid}"))
@@ -3422,24 +3884,34 @@ fn resolve_trusted_endpoint(
     )))
 }
 
-fn env_non_empty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-}
-
-fn load_endpoint_from_env(url_var: &str, key_var: &str) -> Option<AppEndpointConfig> {
-    let url = env_non_empty(url_var)?;
-    let key = env_non_empty(key_var)?;
+fn build_legacy_endpoint(
+    url: Option<&crate::config::RedactedUrl>,
+    api_key: Option<&crate::config::SecretValue>,
+) -> Option<AppEndpointConfig> {
+    let url = url.map(|u| u.as_str()).filter(|s| !s.is_empty())?;
+    let key = api_key
+        .map(|k| k.expose())
+        .filter(|s| !s.trim().is_empty())?;
     Some(AppEndpointConfig::new(url, key))
 }
 
-fn load_import_sources_from_env() -> Option<ImportConfig> {
-    let radarr = load_endpoint_from_env("RADARR_URL", "RADARR_API_KEY");
-    let sonarr = load_endpoint_from_env("SONARR_URL", "SONARR_API_KEY");
-    let prowlarr = load_endpoint_from_env("PROWLARR_URL", "PROWLARR_API_KEY");
-    let bazarr = load_endpoint_from_env("BAZARR_URL", "BAZARR_API_KEY");
+fn build_import_sources_from_config(config: &RustarrrConfig) -> Option<ImportConfig> {
+    let radarr = build_legacy_endpoint(
+        config.legacy.radarr.url.as_ref(),
+        config.legacy.radarr.api_key.as_ref(),
+    );
+    let sonarr = build_legacy_endpoint(
+        config.legacy.sonarr.url.as_ref(),
+        config.legacy.sonarr.api_key.as_ref(),
+    );
+    let prowlarr = build_legacy_endpoint(
+        config.legacy.prowlarr.url.as_ref(),
+        config.legacy.prowlarr.api_key.as_ref(),
+    );
+    let bazarr = build_legacy_endpoint(
+        config.legacy.bazarr.url.as_ref(),
+        config.legacy.bazarr.api_key.as_ref(),
+    );
     if radarr.is_none() && sonarr.is_none() && prowlarr.is_none() && bazarr.is_none() {
         return None;
     }
@@ -3452,100 +3924,147 @@ fn load_import_sources_from_env() -> Option<ImportConfig> {
     })
 }
 
-fn load_import_roots_from_env() -> Option<ImportRoots> {
-    let library_roots: Vec<PathBuf> = env_non_empty("RUSTARRR_LIBRARY_ROOT")
-        .map(|raw| {
-            raw.split(':')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    let download_roots: Vec<PathBuf> = env_non_empty("RUSTARRR_DOWNLOAD_ROOT")
-        .map(|raw| {
-            raw.split(':')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    if library_roots.is_empty() && download_roots.is_empty() {
-        return None;
-    }
-    Some(ImportRoots::new(library_roots, download_roots))
+fn build_jellyfin_from_config(
+    config: &RustarrrConfig,
+) -> Result<Option<JellyfinClient>, StoreError> {
+    let Some(url) = config
+        .jellyfin
+        .url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(key) = config
+        .jellyfin
+        .api_key
+        .as_ref()
+        .map(|k| k.expose())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    JellyfinClient::new(JellyfinConfig::new(url, key))
+        .map(Some)
+        .map_err(|err| StoreError::InvalidInput(format!("invalid Jellyfin configuration: {err}")))
 }
 
-fn load_jellyfin_from_env() -> Option<JellyfinClient> {
-    let url = env_non_empty("RUSTARRR_JELLYFIN_URL")?;
-    let key = env_non_empty("RUSTARRR_JELLYFIN_API_KEY")?;
-    JellyfinClient::new(JellyfinConfig::new(url, key)).ok()
-}
-
-fn load_metadata_router_from_env(store: &Store) -> Option<MetadataRouter> {
+fn build_metadata_router_from_config(
+    config: &RustarrrConfig,
+    store: &Store,
+) -> Result<Option<MetadataRouter>, StoreError> {
     let mut movie_sources: Vec<Arc<dyn MetadataSource>> = Vec::new();
     let mut series_sources: Vec<Arc<dyn MetadataSource>> = Vec::new();
     let mut anime_sources: Vec<Arc<dyn MetadataSource>> = Vec::new();
 
-    if let Some(url) = env_non_empty("RUSTARRR_ANILIST_URL") {
-        let mut cfg = AniListConfig::with_endpoint(url);
-        if let Some(token) = env_non_empty("RUSTARRR_ANILIST_TOKEN") {
-            cfg = cfg.with_access_token(token);
-        }
-        if let Ok(p) = AniListProvider::new(cfg) {
-            anime_sources.push(Arc::new(p));
-        }
-    } else if let Some(token) = env_non_empty("RUSTARRR_ANILIST_TOKEN") {
-        let cfg = AniListConfig::default().with_access_token(token);
-        if let Ok(p) = AniListProvider::new(cfg) {
-            anime_sources.push(Arc::new(p));
-        }
-    }
-    if let Some(key) = env_non_empty("RUSTARRR_TMDB_API_KEY")
-        && let Ok(p) = TmdbProvider::new(TmdbConfig::with_api_key(key))
+    if let Some(url) = config
+        .metadata
+        .anilist_url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
     {
+        let mut cfg = AniListConfig::with_endpoint(url);
+        if let Some(token) = config
+            .metadata
+            .anilist_token
+            .as_ref()
+            .filter(|t| !t.is_empty())
+        {
+            cfg = cfg.with_access_token(token.expose());
+        }
+        let p = AniListProvider::new(cfg).map_err(|err| {
+            StoreError::InvalidInput(format!("invalid AniList configuration: {err}"))
+        })?;
+        anime_sources.push(Arc::new(p));
+    } else if let Some(token) = config
+        .metadata
+        .anilist_token
+        .as_ref()
+        .filter(|t| !t.is_empty())
+    {
+        let cfg = AniListConfig::default().with_access_token(token.expose());
+        let p = AniListProvider::new(cfg).map_err(|err| {
+            StoreError::InvalidInput(format!("invalid AniList configuration: {err}"))
+        })?;
+        anime_sources.push(Arc::new(p));
+    }
+    if let Some(key) = config
+        .metadata
+        .tmdb_api_key
+        .as_ref()
+        .filter(|k| !k.is_empty())
+    {
+        let p = TmdbProvider::new(TmdbConfig::with_api_key(key.expose())).map_err(|err| {
+            StoreError::InvalidInput(format!("invalid TMDB configuration: {err}"))
+        })?;
         let p = Arc::new(p) as Arc<dyn MetadataSource>;
         movie_sources.push(Arc::clone(&p));
         series_sources.push(p);
     }
-    if let Some(key) = env_non_empty("RUSTARRR_TVDB_API_KEY")
-        && let Ok(p) = TvdbProvider::new(TvdbConfig::new(key))
+    if let Some(key) = config
+        .metadata
+        .tvdb_api_key
+        .as_ref()
+        .filter(|k| !k.is_empty())
     {
+        let p = TvdbProvider::new(TvdbConfig::new(key.expose())).map_err(|err| {
+            StoreError::InvalidInput(format!("invalid TVDB configuration: {err}"))
+        })?;
         let p = Arc::new(p) as Arc<dyn MetadataSource>;
         series_sources.push(Arc::clone(&p));
         anime_sources.push(p);
     }
-    if let Some(url) = env_non_empty("RUSTARRR_RADARR_PROXY_URL")
-        && let Ok(p) = RadarrProxyProvider::new(RadarrProxyConfig {
-            base_url: url,
+    if let Some(url) = config
+        .metadata
+        .radarr_proxy_url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let p = RadarrProxyProvider::new(RadarrProxyConfig {
+            base_url: url.to_owned(),
             ..RadarrProxyConfig::default()
         })
-    {
+        .map_err(|err| {
+            StoreError::InvalidInput(format!("invalid Radarr proxy configuration: {err}"))
+        })?;
         movie_sources.push(Arc::new(p));
     }
-    if let Some(url) = env_non_empty("RUSTARRR_SKYHOOK_URL")
-        && let Ok(p) = SkyHookProvider::new(SkyHookConfig {
-            base_url: url,
+    if let Some(url) = config
+        .metadata
+        .skyhook_url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let p = SkyHookProvider::new(SkyHookConfig {
+            base_url: url.to_owned(),
             ..SkyHookConfig::default()
         })
-    {
+        .map_err(|err| StoreError::InvalidInput(format!("invalid SkyHook configuration: {err}")))?;
         let p = Arc::new(p) as Arc<dyn MetadataSource>;
         series_sources.push(Arc::clone(&p));
         anime_sources.push(p);
     }
 
     if movie_sources.is_empty() && series_sources.is_empty() && anime_sources.is_empty() {
-        if env_non_empty("RUSTARRR_META_PROXY").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        if config.metadata.use_proxy {
             let cache = Arc::new(SurrealMetadataCache::new(store.clone()));
-            return MetadataRouter::default_proxy(cache).ok();
+            let router = MetadataRouter::default_proxy(cache).map_err(|err| {
+                StoreError::InvalidInput(format!(
+                    "failed initializing default metadata proxy: {err}"
+                ))
+            })?;
+            return Ok(Some(router));
         }
-        return None;
+        return Ok(None);
     }
 
     if !anime_sources.is_empty()
         && !anime_sources.iter().any(|s| s.id() == "anilist")
-        && env_non_empty("RUSTARRR_META_PROXY").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        && config.metadata.use_proxy
         && let Ok(p) = AniListProvider::default_provider()
     {
         anime_sources.insert(0, Arc::new(p));
@@ -3562,34 +4081,84 @@ fn load_metadata_router_from_env(store: &Store) -> Option<MetadataRouter> {
         cfg = cfg.with_xem(xem);
     }
     let cache = Arc::new(SurrealMetadataCache::new(store.clone()));
-    Some(MetadataRouter::new(cfg, cache))
+    Ok(Some(MetadataRouter::new(cfg, cache)))
 }
 
-fn load_subtitle_providers_from_env() -> Vec<Arc<dyn SubtitleProvider>> {
+fn build_subtitle_providers_from_config(
+    config: &RustarrrConfig,
+) -> Result<Vec<Arc<dyn SubtitleProvider>>, StoreError> {
     let mut providers: Vec<Arc<dyn SubtitleProvider>> = Vec::new();
-    if let Some(key) = env_non_empty("RUSTARRR_OPENSUBTITLES_API_KEY") {
-        let base_url = env_non_empty("RUSTARRR_OPENSUBTITLES_URL")
-            .unwrap_or_else(|| "https://api.opensubtitles.com/api/v1".to_owned());
-        if let Ok(p) = OpenSubtitlesProvider::new(OpenSubtitlesConfig::new(base_url, key)) {
-            providers.push(Arc::new(p));
-        }
+    if let Some(key) = config
+        .subtitles
+        .opensubtitles_api_key
+        .as_ref()
+        .filter(|k| !k.is_empty())
+    {
+        let base_url = config
+            .subtitles
+            .opensubtitles_url
+            .as_ref()
+            .map(|u| u.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://api.opensubtitles.com/api/v1");
+        let p = OpenSubtitlesProvider::new(OpenSubtitlesConfig::new(base_url, key.expose()))
+            .map_err(|err| {
+                StoreError::InvalidInput(format!("invalid OpenSubtitles configuration: {err}"))
+            })?;
+        providers.push(Arc::new(p));
     }
-    if let Some(key) = env_non_empty("RUSTARRR_SUBDL_API_KEY") {
-        let base_url = env_non_empty("RUSTARRR_SUBDL_URL")
-            .unwrap_or_else(|| "https://api.subdl.com/api/v1/subtitles".to_owned());
-        if let Ok(p) = SubdlProvider::new(SubdlConfig::new(base_url, key)) {
-            providers.push(Arc::new(p));
-        }
+    if let Some(key) = config
+        .subtitles
+        .subdl_api_key
+        .as_ref()
+        .filter(|k| !k.is_empty())
+    {
+        let base_url = config
+            .subtitles
+            .subdl_url
+            .as_ref()
+            .map(|u| u.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://api.subdl.com/api/v1/subtitles");
+        let p = SubdlProvider::new(SubdlConfig::new(base_url, key.expose())).map_err(|err| {
+            StoreError::InvalidInput(format!("invalid SubDL configuration: {err}"))
+        })?;
+        providers.push(Arc::new(p));
     }
-    providers
+    Ok(providers)
 }
 
-fn load_subtitle_translator_from_env() -> Option<LlmTranslator> {
-    let base_url = env_non_empty("RUSTARRR_LLM_TRANSLATE_URL")?;
-    let api_key = env_non_empty("RUSTARRR_LLM_TRANSLATE_API_KEY")?;
-    let model =
-        env_non_empty("RUSTARRR_LLM_TRANSLATE_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_owned());
-    LlmTranslator::new(LlmTranslatorConfig::new(base_url, api_key, model)).ok()
+fn build_subtitle_translator_from_config(
+    config: &RustarrrConfig,
+) -> Result<Option<LlmTranslator>, StoreError> {
+    let Some(base_url) = config
+        .subtitles
+        .llm_translate_url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(api_key) = config
+        .subtitles
+        .llm_translate_api_key
+        .as_ref()
+        .map(|k| k.expose())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let model = config
+        .subtitles
+        .llm_translate_model
+        .as_deref()
+        .unwrap_or("gpt-4o-mini");
+    LlmTranslator::new(LlmTranslatorConfig::new(base_url, api_key, model))
+        .map(Some)
+        .map_err(|err| {
+            StoreError::InvalidInput(format!("invalid LLM translator configuration: {err}"))
+        })
 }
 
 struct EnvDownloadBackend {
@@ -3597,16 +4166,27 @@ struct EnvDownloadBackend {
     clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>>,
 }
 
-async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, Vec<HealthIssue>) {
-    let output_dir = env_non_empty("RUSTARRR_DOWNLOAD_ROOT")
-        .map(PathBuf::from)
+async fn build_downloads_from_config(
+    config: &RustarrrConfig,
+    store: &Store,
+) -> Result<(Option<EnvDownloadBackend>, Vec<HealthIssue>), StoreError> {
+    let output_dir = config
+        .import
+        .download_roots
+        .first()
+        .cloned()
         .unwrap_or_else(|| std::env::temp_dir().join("rustarrr-downloads"));
     let mut orch = DownloadOrchestrator::new(store.clone(), output_dir.clone());
     let mut clients: HashMap<DomainProtocol, Arc<dyn DownloadClient>> = HashMap::new();
     let mut issues = Vec::new();
 
-    if let Some(rd_token) = env_non_empty("RUSTARRR_REAL_DEBRID_TOKEN") {
-        match RealDebridClient::new(RealDebridConfig::new(rd_token, output_dir.clone())) {
+    if let Some(rd_token) = config
+        .downloads
+        .real_debrid_token
+        .as_ref()
+        .filter(|t| !t.is_empty())
+    {
+        match RealDebridClient::new(RealDebridConfig::new(rd_token.expose(), output_dir.clone())) {
             Ok(rd) => {
                 let rd = Arc::new(rd);
                 orch = orch.with_real_debrid(Arc::clone(&rd));
@@ -3621,13 +4201,14 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
         }
     }
 
-    if env_non_empty("RUSTARRR_BITTORRENT_ENABLED")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
-    {
+    if config.downloads.bittorrent_enabled {
         let mut bt_cfg = BitTorrentConfig::new(output_dir.clone());
-        if let Some(listen) = env_non_empty("RUSTARRR_BITTORRENT_LISTEN_ADDR")
-            && let Ok(addr) = listen.parse()
-        {
+        if let Some(listen) = &config.downloads.bittorrent_listen_addr {
+            let addr = listen.trim().parse().map_err(|err| {
+                StoreError::InvalidInput(format!(
+                    "invalid downloads.bittorrent_listen_addr '{listen}': {err}"
+                ))
+            })?;
             bt_cfg = bt_cfg.with_listen_addr(addr);
         }
         match BitTorrentClient::new(bt_cfg).await {
@@ -3645,9 +4226,25 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
         }
     }
 
-    if let Some(qb_url) = env_non_empty("RUSTARRR_QBIT_URL") {
-        let user = env_non_empty("RUSTARRR_QBIT_USER").unwrap_or_default();
-        let pass = env_non_empty("RUSTARRR_QBIT_PASS").unwrap_or_default();
+    if let Some(qb_url) = config
+        .downloads
+        .qbittorrent_url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let user = config
+            .downloads
+            .qbittorrent_user
+            .as_ref()
+            .map(|s| s.expose())
+            .unwrap_or_default();
+        let pass = config
+            .downloads
+            .qbittorrent_pass
+            .as_ref()
+            .map(|s| s.expose())
+            .unwrap_or_default();
         match QBittorrentClient::new(QBittorrentConfig::new(qb_url, user, pass)) {
             Ok(qb) => {
                 let qb = Arc::new(qb);
@@ -3664,26 +4261,15 @@ async fn load_downloads_from_env(store: &Store) -> (Option<EnvDownloadBackend>, 
     }
 
     if clients.is_empty() {
-        return (None, issues);
+        return Ok((None, issues));
     }
-    (
+    Ok((
         Some(EnvDownloadBackend {
             orchestrator: orch,
             clients,
         }),
         issues,
-    )
-}
-
-fn parse_shadow_mode_value(raw: &str) -> Result<bool, StoreError> {
-    let trimmed = raw.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "" | "false" | "0" | "no" | "off" => Ok(false),
-        "true" | "1" | "yes" | "on" => Ok(true),
-        _ => Err(StoreError::InvalidInput(format!(
-            "invalid RUSTARRR_SHADOW_MODE value '{trimmed}' (expected true or false)"
-        ))),
-    }
+    ))
 }
 
 pub fn shadow_mode_from_env() -> Result<bool, StoreError> {
@@ -3693,44 +4279,47 @@ pub fn shadow_mode_from_env() -> Result<bool, StoreError> {
             let text = raw.into_string().map_err(|_| {
                 StoreError::InvalidInput("RUSTARRR_SHADOW_MODE must be valid UTF-8".to_owned())
             })?;
-            parse_shadow_mode_value(&text)
+            crate::config::parse_strict_bool_value(&text)
+                .map(|opt| opt.unwrap_or(false))
+                .map_err(|_| {
+                    StoreError::InvalidInput(format!(
+                        "invalid RUSTARRR_SHADOW_MODE value '{}' (expected true or false)",
+                        text.trim()
+                    ))
+                })
         }
     }
 }
 
-fn validate_websocket_db_url(raw: &str) -> Result<String, StoreError> {
-    let trimmed = raw.trim();
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|err| StoreError::InvalidInput(format!("invalid RUSTARRR_DB_URL: {err}")))?;
-    match parsed.scheme() {
-        "ws" | "wss" if parsed.host_str().is_some() => Ok(trimmed.to_owned()),
-        other => Err(StoreError::InvalidInput(format!(
-            "RUSTARRR_DB_URL must use ws:// or wss:// scheme with a host (got '{other}')"
-        ))),
-    }
-}
-
-async fn open_store_from_env() -> Result<(Store, bool), StoreError> {
-    if let Some(ws_url) = env_non_empty("RUSTARRR_DB_URL") {
-        let validated = validate_websocket_db_url(&ws_url)?;
-        let mut cfg = StoreConfig::websocket(validated);
-        if let Some(ns) = env_non_empty("RUSTARRR_DB_NAMESPACE") {
-            cfg.namespace = ns;
+async fn open_store_from_config(config: &RustarrrConfig) -> Result<(Store, bool), StoreError> {
+    if let Some(ws_url) = config
+        .database
+        .url
+        .as_ref()
+        .map(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let mut cfg = StoreConfig::websocket(ws_url.to_owned());
+        if let Some(ns) = &config.database.namespace {
+            cfg.namespace = ns.clone();
         }
-        if let Some(db) = env_non_empty("RUSTARRR_DB_NAME") {
-            cfg.database = db;
+        if let Some(db) = &config.database.name {
+            cfg.database = db.clone();
         }
-        if let Some(token) = env_non_empty("RUSTARRR_DB_TOKEN") {
-            cfg = cfg.with_credentials(StoreCredentials::Token(token));
+        if let Some(token) = config.database.token.as_ref().filter(|t| !t.is_empty()) {
+            cfg = cfg.with_credentials(StoreCredentials::Token(token.expose().to_owned()));
         } else if let (Some(username), Some(password)) = (
-            env_non_empty("RUSTARRR_DB_USER"),
-            env_non_empty("RUSTARRR_DB_PASS"),
+            config.database.user.as_ref().filter(|u| !u.is_empty()),
+            config.database.pass.as_ref().filter(|p| !p.is_empty()),
         ) {
-            cfg = cfg.with_credentials(StoreCredentials::Root { username, password });
+            cfg = cfg.with_credentials(StoreCredentials::Root {
+                username: username.expose().to_owned(),
+                password: password.expose().to_owned(),
+            });
         }
         return Ok((Store::open(&cfg).await?, true));
     }
-    if let Some(db_path) = env_non_empty("RUSTARRR_DB_PATH") {
+    if let Some(db_path) = &config.database.path {
         return Ok((Store::connect_surrealkv(db_path).await?, true));
     }
     Ok((Store::connect_memory().await?, false))
@@ -3773,32 +4362,5 @@ fn import_report_to_output(report: ImportReport) -> MigrateImportOutput {
             .collect(),
         discrepancies: report.discrepancies,
         warnings: report.warnings,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{parse_shadow_mode_value, validate_websocket_db_url};
-
-    #[test]
-    fn db_url_validation_rejects_mem_and_non_ws_schemes() {
-        assert!(validate_websocket_db_url("mem://").is_err());
-        assert!(validate_websocket_db_url("surrealkv:///tmp/db").is_err());
-        assert!(validate_websocket_db_url("http://127.0.0.1:8000").is_err());
-        assert!(validate_websocket_db_url("ws://").is_err());
-        assert!(validate_websocket_db_url("ws://127.0.0.1:8000").is_ok());
-        assert!(validate_websocket_db_url("wss://db.example.invalid:8443").is_ok());
-    }
-
-    #[test]
-    fn shadow_mode_parser_accepts_booleans_and_rejects_typos() {
-        assert!(!parse_shadow_mode_value("").unwrap());
-        assert!(!parse_shadow_mode_value("false").unwrap());
-        assert!(!parse_shadow_mode_value("0").unwrap());
-        assert!(parse_shadow_mode_value("true").unwrap());
-        assert!(parse_shadow_mode_value("TRUE").unwrap());
-        assert!(parse_shadow_mode_value("1").unwrap());
-        assert!(parse_shadow_mode_value("tru").is_err());
-        assert!(parse_shadow_mode_value("enabled").is_err());
     }
 }

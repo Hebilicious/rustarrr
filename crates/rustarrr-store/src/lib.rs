@@ -1318,6 +1318,68 @@ impl Store {
             .into_record()
     }
 
+    pub async fn has_event(&self, event_type: &str, entity_id: &str) -> StoreResult<bool> {
+        let mut response = self
+            .db
+            .query(
+                "SELECT VALUE seq FROM event_log \
+                 WHERE event_type = $event_type AND entity_id = $entity_id \
+                 LIMIT 1",
+            )
+            .bind(("event_type", event_type.to_owned()))
+            .bind(("entity_id", entity_id.to_owned()))
+            .await?
+            .check()?;
+        let seqs: Vec<i64> = response.take(0)?;
+        Ok(!seqs.is_empty())
+    }
+
+    pub async fn append_event_if_absent(
+        &self,
+        event_type: &str,
+        entity_id: &str,
+        payload: JsonValue,
+        occurred_at: Option<DateTime<Utc>>,
+    ) -> StoreResult<Option<EventRecord>> {
+        let _guard = self.write_lock.lock().await;
+        let mut response = self
+            .db
+            .query(
+                "BEGIN TRANSACTION; \
+                 LET $existing = ( \
+                    SELECT VALUE seq FROM event_log \
+                    WHERE event_type = $event_type AND entity_id = $entity_id \
+                    LIMIT 1 \
+                 ); \
+                 LET $ev = IF array::len($existing) > 0 { \
+                    NONE \
+                 } ELSE { \
+                    LET $counter = (UPSERT ONLY event_counter:main SET seq = (seq ?? 0) + 1 RETURN AFTER); \
+                    CREATE ONLY event_log SET \
+                        seq = $counter.seq, \
+                        event_type = $event_type, \
+                        entity_id = $entity_id, \
+                        payload = $payload, \
+                        occurred_at = $occurred_at \
+                    RETURN AFTER \
+                 }; \
+                 RETURN $ev; \
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("event_type", event_type.to_owned()))
+            .bind(("entity_id", entity_id.to_owned()))
+            .bind(("payload", payload))
+            .bind((
+                "occurred_at",
+                Datetime::from(occurred_at.unwrap_or_else(Utc::now)),
+            ))
+            .await?
+            .check()?;
+
+        let row: Option<EventLogRow> = response.take(txn_return_index(&response))?;
+        row.map(EventLogRow::into_record).transpose()
+    }
+
     pub async fn events_after(&self, after_seq: u64) -> StoreResult<Vec<EventRecord>> {
         events::query_events_range(&self.db, after_seq, None).await
     }

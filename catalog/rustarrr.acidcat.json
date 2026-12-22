@@ -448,6 +448,38 @@
       ],
       "type": "object"
     },
+    "ImportedFileSummary": {
+      "properties": {
+        "crc32": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "destinationPath": {
+          "type": "string"
+        },
+        "episode": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mediaFileId": {
+          "type": "string"
+        },
+        "season": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mediaFileId",
+        "destinationPath",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
     "IndexerNotFound": {
       "properties": {
         "_tag": {
@@ -2059,6 +2091,12 @@
           },
           "destinationPath": {
             "type": "string"
+          },
+          "importedFiles": {
+            "items": {
+              "$ref": "#/$defs/ImportedFileSummary"
+            },
+            "type": "array"
           },
           "jellyfinNotified": {
             "type": "boolean"

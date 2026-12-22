@@ -6,7 +6,7 @@ use acid_cat_core::{Kind, Outcome, Session};
 use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI, TARGET_MCP};
 use rustarrr_app::{
     AppContext, AuthContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, build_app,
-    render_catalog,
+    render_catalog, render_config_schema,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -57,6 +57,27 @@ const ALL_EVENTS: [&str; 8] = [
 
 fn committed_catalog_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/rustarrr.acidcat.json")
+}
+
+fn committed_config_schema_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/rustarrr.config.schema.json")
+}
+
+#[test]
+fn config_schema_renders_deterministically_and_matches_committed_json() {
+    let first = render_config_schema().expect("first config schema render");
+    let second = render_config_schema().expect("second config schema render");
+    assert_eq!(
+        first, second,
+        "config schema rendering must be deterministic"
+    );
+
+    let committed = std::fs::read_to_string(committed_config_schema_path())
+        .expect("read committed catalog/rustarrr.config.schema.json");
+    assert_eq!(
+        first, committed,
+        "rendered config schema must match committed catalog/rustarrr.config.schema.json byte-for-byte"
+    );
 }
 
 #[test]

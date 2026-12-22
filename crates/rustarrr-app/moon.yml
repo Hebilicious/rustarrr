@@ -21,6 +21,7 @@ tasks:
       - "@globs(tests)"
       - "/Cargo.toml"
       - "/catalog/rustarrr.acidcat.json"
+      - "/catalog/rustarrr.config.schema.json"
       - "/skills/rustarrr/**/*"
   lint:
     inputs:
@@ -28,6 +29,7 @@ tasks:
       - "@globs(tests)"
       - "/Cargo.toml"
       - "/catalog/rustarrr.acidcat.json"
+      - "/catalog/rustarrr.config.schema.json"
       - "/skills/rustarrr/**/*"
   build-verify:
     command: "cargo build -p rustarrr-app --bin rustarrr --example live_verify"

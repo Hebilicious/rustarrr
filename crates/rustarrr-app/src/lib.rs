@@ -10,8 +10,10 @@ pub use rustarrr_subtitles as subtitles;
 
 pub mod bus;
 pub mod catalog;
+pub mod config;
 pub mod engines;
 pub mod importer;
+pub mod scheduler;
 pub mod schema;
 pub mod shadow;
 pub mod state;
@@ -19,7 +21,17 @@ pub mod surfaces;
 
 pub use bus::{BusRecord, BusStream, DomainEvent, EventBus, EventEnvelope, StoreEventBus};
 pub use catalog::{build_app, build_forwarded_app, render_catalog};
+pub use config::{
+    AppConfigError, DaemonSectionConfig, RedactedUrl, RustarrrConfig, SecretValue,
+    render_config_schema,
+};
 pub use importer::{AppEndpointConfig, ImportConfig, run_dry_run_import, run_import};
+pub use scheduler::{
+    AiredCheckOutcome, AutoImportEffect, AutoImportEvent, AutoImportState, AutoImportTracker,
+    AutoSubtitleEffect, AutoSubtitleEvent, AutoSubtitleOutcome, AutoSubtitleState,
+    AutoSubtitleTracker, DaemonScheduler, PeriodicLoopEffect, PeriodicLoopEvent, PeriodicLoopState,
+    RssSyncOutcome,
+};
 pub use shadow::{
     DivergenceKind, ImprovementReason, LegacyAction, LegacyDecision, ShadowAppScope,
     ShadowCycleConfig, run_shadow_cycle,

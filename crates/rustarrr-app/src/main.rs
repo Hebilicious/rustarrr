@@ -1,12 +1,14 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use acid_cat_core::cli::cli_main;
+use acid_cat_core::cli::run_cli_process;
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{Outcome, Provider};
-use rustarrr_app::state::shadow_mode_from_env;
 use rustarrr_app::surfaces::cli_options;
-use rustarrr_app::{AppContext, build_app, build_forwarded_app};
+use rustarrr_app::{
+    AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema,
+};
 
 async fn run_healthcheck(api_url: &str) -> i32 {
     let client = match HttpClient::new(api_url.trim()) {
@@ -38,25 +40,86 @@ async fn run_healthcheck(api_url: &str) -> i32 {
     }
 }
 
+fn extract_config_flag(args: Vec<String>) -> Result<(Option<PathBuf>, Vec<String>), String> {
+    let mut config_path = None;
+    let mut remaining = Vec::with_capacity(args.len());
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            remaining.push(arg);
+            remaining.extend(iter);
+            break;
+        }
+        if arg == "--config" {
+            let Some(path) = iter.next() else {
+                return Err("--config requires a file path".to_owned());
+            };
+            if path.trim().is_empty() {
+                return Err("--config path cannot be empty".to_owned());
+            }
+            config_path = Some(PathBuf::from(path));
+            continue;
+        }
+        if let Some(path) = arg.strip_prefix("--config=") {
+            if path.trim().is_empty() {
+                return Err("--config path cannot be empty".to_owned());
+            }
+            config_path = Some(PathBuf::from(path));
+            continue;
+        }
+        remaining.push(arg);
+    }
+    Ok((config_path, remaining))
+}
+
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--healthcheck") {
-        let url = args
-            .get(2)
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("--healthcheck") {
+        let url = raw_args
+            .get(1)
             .map(String::as_str)
             .unwrap_or("http://127.0.0.1:8080/api");
         std::process::exit(run_healthcheck(url).await);
     }
+    if raw_args.first().map(String::as_str) == Some("--print-config-schema") {
+        match render_config_schema() {
+            Ok(schema) => {
+                print!("{schema}");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("failed to render config schema: {err}");
+                std::process::exit(3);
+            }
+        }
+    }
+    if raw_args.first().map(String::as_str) == Some("--print-catalog") {
+        match rustarrr_app::render_catalog() {
+            Ok(catalog) => {
+                print!("{catalog}");
+                std::process::exit(0);
+            }
+            Err(problems) => {
+                eprintln!("rustarrr catalog failed validation: {problems:?}");
+                std::process::exit(5);
+            }
+        }
+    }
 
-    let shadow_mode = shadow_mode_from_env().unwrap_or_else(|err| {
+    let (config_path, cli_args) = extract_config_flag(raw_args).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
+
+    let config = RustarrrConfig::load(config_path.as_deref()).unwrap_or_else(|err| {
         eprintln!("failed to initialize rustarrr context: {err}");
         std::process::exit(3);
     });
 
     let app = match std::env::var("RUSTARRR_URL") {
         Ok(url) if !url.trim().is_empty() => {
-            if shadow_mode {
+            if config.shadow_mode {
                 eprintln!(
                     "RUSTARRR_URL cannot be combined with RUSTARRR_SHADOW_MODE=true (forwarded calls bypass local shadow guards)"
                 );
@@ -85,9 +148,15 @@ async fn main() {
         eprintln!("rustarrr catalog failed validation: {problems:?}");
         std::process::exit(5);
     });
-    let context = Arc::new(AppContext::from_env_async().await.unwrap_or_else(|err| {
-        eprintln!("failed to initialize rustarrr context: {err}");
-        std::process::exit(3);
-    }));
-    cli_main(app, context, cli_options()).await;
+
+    let context = Arc::new(
+        AppContext::from_config_async(&config)
+            .await
+            .unwrap_or_else(|err| {
+                eprintln!("failed to initialize rustarrr context: {err}");
+                std::process::exit(3);
+            }),
+    );
+    let code = run_cli_process(app, context, cli_options(), cli_args).await;
+    std::process::exit(code);
 }
