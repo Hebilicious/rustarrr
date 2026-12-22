@@ -371,7 +371,7 @@ impl BitTorrentClient {
             PayloadExpectation::AnyVideo,
         )
         .await
-        .map_err(download_err_to_extension)
+        .map_err(DownloadError::into_extension_error)
     }
 
     pub async fn submit_magnet_verified(
@@ -451,7 +451,7 @@ impl BitTorrentClient {
     ) -> Result<DownloadItem, ExtensionError> {
         self.submit_magnet_verified(magnet, save_dir, extra_peers, PayloadExpectation::AnyVideo)
             .await
-            .map_err(download_err_to_extension)
+            .map_err(DownloadError::into_extension_error)
     }
 
     pub async fn submit_request_verified(
@@ -732,18 +732,6 @@ impl BitTorrentClient {
     }
 }
 
-fn download_err_to_extension(err: DownloadError) -> ExtensionError {
-    match err {
-        DownloadError::Extension(ext) => ext,
-        DownloadError::InvalidPayload(rej) => ExtensionError::InvalidInput {
-            message: format!("invalid payload: {rej}"),
-        },
-        other => ExtensionError::Unavailable {
-            message: other.to_string(),
-        },
-    }
-}
-
 fn reported_download_progress(
     stats_state: TorrentStatsState,
     finished: bool,
@@ -768,7 +756,7 @@ impl DownloadClient for BitTorrentClient {
     async fn submit(&self, request: &DownloadRequest) -> Result<DownloadItem, ExtensionError> {
         self.submit_request_verified(request, None, PayloadExpectation::AnyVideo)
             .await
-            .map_err(download_err_to_extension)
+            .map_err(DownloadError::into_extension_error)
     }
 
     async fn list(&self) -> Result<Vec<DownloadItem>, ExtensionError> {

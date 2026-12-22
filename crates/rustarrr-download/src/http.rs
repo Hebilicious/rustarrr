@@ -168,17 +168,58 @@ pub fn disambiguate_filename(used_lower: &mut HashSet<String>, raw: &str) -> Str
     }
 }
 
+pub fn normalize_infohash_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    if trimmed.len() == 32 {
+        return decode_base32_sha1_hex(trimmed);
+    }
+    None
+}
+
+fn decode_base32_sha1_hex(raw: &str) -> Option<String> {
+    let mut bytes = [0u8; 20];
+    let mut bit_buf = 0u32;
+    let mut bit_len = 0u32;
+    let mut out_idx = 0usize;
+
+    for ch in raw.bytes() {
+        let val = match ch {
+            b'A'..=b'Z' => ch - b'A',
+            b'a'..=b'z' => ch - b'a',
+            b'2'..=b'7' => ch - b'2' + 26,
+            _ => return None,
+        };
+        bit_buf = (bit_buf << 5) | u32::from(val);
+        bit_len += 5;
+        while bit_len >= 8 {
+            bit_len -= 8;
+            bytes[out_idx] = ((bit_buf >> bit_len) & 0xff) as u8;
+            out_idx += 1;
+        }
+    }
+
+    if out_idx != 20 || bit_len != 0 {
+        return None;
+    }
+
+    let mut hex = String::with_capacity(40);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Some(hex)
+}
+
 pub fn extract_infohash_from_magnet(magnet: &str) -> Option<String> {
     let lower = magnet.to_ascii_lowercase();
     let marker = "xt=urn:btih:";
     let start = lower.find(marker)? + marker.len();
     let rest = &magnet[start..];
     let hash = rest.split('&').next()?.trim();
-    if hash.len() == 40 || hash.len() == 32 {
-        Some(hash.to_ascii_lowercase())
-    } else {
-        None
-    }
+    normalize_infohash_hex(hash)
 }
 
 pub fn magnet_from_infohash(info_hash: &str) -> String {

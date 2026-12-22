@@ -157,3 +157,17 @@ pub enum DownloadError {
 }
 
 pub type DownloadResult<T> = Result<T, DownloadError>;
+
+impl DownloadError {
+    pub(crate) fn into_extension_error(self) -> ExtensionError {
+        match self {
+            Self::Extension(ext) => ext,
+            Self::InvalidPayload(rej) => ExtensionError::InvalidInput {
+                message: format!("invalid payload: {rej}"),
+            },
+            other => ExtensionError::Unavailable {
+                message: other.to_string(),
+            },
+        }
+    }
+}

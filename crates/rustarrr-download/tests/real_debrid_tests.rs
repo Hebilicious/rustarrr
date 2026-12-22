@@ -523,6 +523,21 @@ async fn spawn_mock_qbit_fallback() -> (String, MockQbitFallbackState) {
             ),
         )
         .route(
+            "/api/v2/torrents/files",
+            get(|| async {
+                Json(json!([{
+                    "index": 0,
+                    "name": "Dmca.Movie.2025.1080p.mkv",
+                    "size": 1_000_000_000u64,
+                    "priority": 1
+                }]))
+            }),
+        )
+        .route(
+            "/api/v2/torrents/start",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
             "/api/v2/torrents/info",
             get(|| async {
                 Json(json!([{

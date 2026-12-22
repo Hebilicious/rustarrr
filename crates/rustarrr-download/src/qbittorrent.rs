@@ -15,13 +15,22 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
 
+use crate::error::{DownloadError, DownloadResult};
 use crate::http::{
     SecretString, extract_infohash_from_magnet, join_same_origin, magnet_from_infohash,
-    progress_bps, redact_url, sanitize_reqwest_error, validate_http_base_url,
+    normalize_infohash_hex, progress_bps, redact_url, sanitize_reqwest_error,
+    validate_http_base_url,
+};
+use crate::payload::{
+    DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, PayloadRejection, TorrentFileEntry,
+    inspect_torrent_bytes_detailed, inspect_torrent_files, unselected_file_ids,
 };
 use crate::seeding::SeedingPolicy;
 
 const DEFAULT_USER_AGENT: &str = "rustarrr/0.1 (+https://github.com/Hebilicious/rustarrr)";
+const DEFAULT_MAGNET_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+const INITIAL_METADATA_POLL_DELAY: Duration = Duration::from_millis(25);
+const MAX_METADATA_POLL_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct QBittorrentConfig {
@@ -33,6 +42,7 @@ pub struct QBittorrentConfig {
     pub save_path: Option<String>,
     pub seeding_policy: SeedingPolicy,
     pub timeout: Duration,
+    pub magnet_metadata_timeout: Duration,
 }
 
 impl QBittorrentConfig {
@@ -50,7 +60,13 @@ impl QBittorrentConfig {
             save_path: None,
             seeding_policy: SeedingPolicy::default(),
             timeout: Duration::from_secs(30),
+            magnet_metadata_timeout: DEFAULT_MAGNET_METADATA_TIMEOUT,
         }
+    }
+
+    pub fn with_magnet_metadata_timeout(mut self, timeout: Duration) -> Self {
+        self.magnet_metadata_timeout = timeout.max(Duration::from_millis(50));
+        self
     }
 
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -85,6 +101,7 @@ impl fmt::Debug for QBittorrentConfig {
             .field("save_path", &self.save_path)
             .field("seeding_policy", &self.seeding_policy)
             .field("timeout", &self.timeout)
+            .field("magnet_metadata_timeout", &self.magnet_metadata_timeout)
             .finish()
     }
 }
@@ -116,6 +133,17 @@ pub struct QBitTorrentInfo {
     pub content_path: Option<String>,
     #[serde(default)]
     pub save_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QBitTorrentFile {
+    #[serde(default)]
+    pub index: Option<u64>,
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub priority: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,12 +342,17 @@ impl QBittorrentClient {
         save_dir: Option<&str>,
         sequential: bool,
         policy: SeedingPolicy,
+        paused: bool,
     ) -> Form {
         if let Some(save) = save_dir.or(self.config.save_path.as_deref()) {
             form = form.text("savepath", save.to_owned());
         }
         if let Some(cat) = &self.config.category {
             form = form.text("category", cat.clone());
+        }
+        if paused {
+            // Send both v4 (`paused`) and v5 (`stopped`) flags so either qBittorrent version holds the torrent before inspection.
+            form = form.text("paused", "true").text("stopped", "true");
         }
         if sequential {
             form = form
@@ -345,6 +378,375 @@ impl QBittorrentClient {
         form
     }
 
+    async fn post_magnet_raw(
+        &self,
+        magnet_uri: &str,
+        save_dir: Option<&str>,
+        sequential: bool,
+        policy: SeedingPolicy,
+        paused: bool,
+    ) -> Result<(), ExtensionError> {
+        let url = self.endpoint("api/v2/torrents/add")?;
+        let (status, body) = self
+            .execute_with_reauth(|| {
+                let form = Form::new().text("urls", magnet_uri.to_owned());
+                let form = self.apply_common_add_fields(form, save_dir, sequential, policy, paused);
+                Ok(self.http.request(Method::POST, url.clone()).multipart(form))
+            })
+            .await?;
+
+        if status.is_success() && (body.trim() == "Ok." || body.trim().is_empty()) {
+            Ok(())
+        } else {
+            Err(ExtensionError::Unavailable {
+                message: format!(
+                    "qbittorrent torrents/add failed (HTTP {}): {}",
+                    status.as_u16(),
+                    self.scrub_secrets(body.trim())
+                ),
+            })
+        }
+    }
+
+    async fn post_torrent_bytes_raw(
+        &self,
+        filename: &str,
+        torrent_bytes: Vec<u8>,
+        save_dir: Option<&str>,
+        sequential: bool,
+        policy: SeedingPolicy,
+        paused: bool,
+    ) -> Result<(), ExtensionError> {
+        let url = self.endpoint("api/v2/torrents/add")?;
+        let file_name = if filename.ends_with(".torrent") {
+            filename.to_owned()
+        } else {
+            format!("{filename}.torrent")
+        };
+
+        let (status, body) = self
+            .execute_with_reauth(|| {
+                let part = Part::bytes(torrent_bytes.clone())
+                    .file_name(file_name.clone())
+                    .mime_str("application/x-bittorrent")
+                    .map_err(|e| ExtensionError::Internal {
+                        message: format!("invalid torrent multipart mime: {e}"),
+                    })?;
+                let form = Form::new().part("torrents", part);
+                let form = self.apply_common_add_fields(form, save_dir, sequential, policy, paused);
+                Ok(self.http.request(Method::POST, url.clone()).multipart(form))
+            })
+            .await?;
+
+        if status.is_success() && (body.trim() == "Ok." || body.trim().is_empty()) {
+            Ok(())
+        } else {
+            Err(ExtensionError::Unavailable {
+                message: format!(
+                    "qbittorrent torrents/add bytes failed (HTTP {}): {}",
+                    status.as_u16(),
+                    self.scrub_secrets(body.trim())
+                ),
+            })
+        }
+    }
+
+    pub async fn torrent_files(
+        &self,
+        hash: &str,
+    ) -> Result<Option<Vec<QBitTorrentFile>>, ExtensionError> {
+        let url = self.endpoint(&format!("api/v2/torrents/files?hash={hash}"))?;
+        let (status, body) = self
+            .execute_with_reauth(|| Ok(self.http.request(Method::GET, url.clone())))
+            .await?;
+
+        if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(ExtensionError::Unavailable {
+                message: format!(
+                    "qbittorrent torrents/files returned HTTP {}",
+                    status.as_u16()
+                ),
+            });
+        }
+
+        serde_json::from_str(&body)
+            .map(Some)
+            .map_err(|e| ExtensionError::Internal {
+                message: format!("failed to parse qbittorrent torrents/files: {e}"),
+            })
+    }
+
+    async fn try_set_file_priority(
+        &self,
+        hash: &str,
+        file_ids: &[u64],
+        priority: u8,
+    ) -> Result<bool, ExtensionError> {
+        if file_ids.is_empty() {
+            return Ok(true);
+        }
+        let url = self.endpoint("api/v2/torrents/filePrio")?;
+        let ids = file_ids
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join("|");
+        let prio = priority.to_string();
+        let (status, _) = self
+            .execute_with_reauth(|| {
+                Ok(self.http.request(Method::POST, url.clone()).form(&[
+                    ("hash", hash),
+                    ("id", ids.as_str()),
+                    ("priority", prio.as_str()),
+                ]))
+            })
+            .await?;
+
+        if status.is_success() {
+            return Ok(true);
+        }
+        if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT {
+            return Ok(false);
+        }
+        Err(ExtensionError::Unavailable {
+            message: format!(
+                "qbittorrent torrents/filePrio returned HTTP {}",
+                status.as_u16()
+            ),
+        })
+    }
+
+    pub async fn set_file_priority(
+        &self,
+        hash: &str,
+        file_ids: &[u64],
+        priority: u8,
+    ) -> Result<(), ExtensionError> {
+        if self.try_set_file_priority(hash, file_ids, priority).await? {
+            Ok(())
+        } else {
+            Err(ExtensionError::NotFound {
+                message: format!("qbittorrent hash `{hash}` not ready for filePrio"),
+            })
+        }
+    }
+
+    pub async fn start_torrent(&self, hash: &str) -> Result<(), ExtensionError> {
+        // qBittorrent v5 renamed /torrents/resume to /torrents/start; fall back on 404.
+        let start_url = self.endpoint("api/v2/torrents/start")?;
+        let (status, _) = self
+            .execute_with_reauth(|| {
+                Ok(self
+                    .http
+                    .request(Method::POST, start_url.clone())
+                    .form(&[("hashes", hash)]))
+            })
+            .await?;
+        if status.is_success() {
+            return Ok(());
+        }
+        if status == StatusCode::NOT_FOUND {
+            let resume_url = self.endpoint("api/v2/torrents/resume")?;
+            let (resume_status, _) = self
+                .execute_with_reauth(|| {
+                    Ok(self
+                        .http
+                        .request(Method::POST, resume_url.clone())
+                        .form(&[("hashes", hash)]))
+                })
+                .await?;
+            if resume_status.is_success() {
+                return Ok(());
+            }
+            return Err(ExtensionError::Unavailable {
+                message: format!(
+                    "qbittorrent torrents/resume returned HTTP {}",
+                    resume_status.as_u16()
+                ),
+            });
+        }
+        Err(ExtensionError::Unavailable {
+            message: format!(
+                "qbittorrent torrents/start returned HTTP {}",
+                status.as_u16()
+            ),
+        })
+    }
+
+    async fn drive_verify_machine(
+        &self,
+        mut machine: QBitVerifyMachine,
+        first_event: QBitVerifyEvent,
+    ) -> DownloadResult<String> {
+        let metadata_deadline = tokio::time::Instant::now() + self.config.magnet_metadata_timeout;
+        let mut file_prio_deadline: Option<tokio::time::Instant> = None;
+        let mut poll_delay = INITIAL_METADATA_POLL_DELAY;
+        let mut next_effect = machine.apply(first_event);
+
+        while let Some(effect) = next_effect {
+            match effect {
+                QBitVerifyEffect::PollFiles { hash, delay } => {
+                    if delay {
+                        let now = tokio::time::Instant::now();
+                        if now >= metadata_deadline {
+                            next_effect = machine.apply(QBitVerifyEvent::MetadataTimedOut {
+                                timeout: self.config.magnet_metadata_timeout,
+                            });
+                            continue;
+                        }
+                        let wait = poll_delay.min(metadata_deadline - now);
+                        tokio::time::sleep(wait).await;
+                        poll_delay = (poll_delay * 2).min(MAX_METADATA_POLL_DELAY);
+                    }
+                    let remaining =
+                        metadata_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let event = if delay && remaining.is_zero() {
+                        QBitVerifyEvent::MetadataTimedOut {
+                            timeout: self.config.magnet_metadata_timeout,
+                        }
+                    } else {
+                        let budget = remaining.max(Duration::from_millis(1));
+                        match tokio::time::timeout(budget, self.torrent_files(&hash)).await {
+                            Err(_) => QBitVerifyEvent::MetadataTimedOut {
+                                timeout: self.config.magnet_metadata_timeout,
+                            },
+                            Ok(Ok(Some(files))) if !files.is_empty() => {
+                                poll_delay = INITIAL_METADATA_POLL_DELAY;
+                                let entries = files
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(pos, f)| TorrentFileEntry {
+                                        id: f.index.unwrap_or(pos as u64),
+                                        path: f.name,
+                                        bytes: f.size,
+                                    })
+                                    .collect();
+                                QBitVerifyEvent::MetadataResolved { files: entries }
+                            }
+                            Ok(Ok(_)) => {
+                                if tokio::time::Instant::now() >= metadata_deadline {
+                                    QBitVerifyEvent::MetadataTimedOut {
+                                        timeout: self.config.magnet_metadata_timeout,
+                                    }
+                                } else {
+                                    QBitVerifyEvent::MetadataPending
+                                }
+                            }
+                            Ok(Err(err)) => QBitVerifyEvent::RemoteError(err),
+                        }
+                    };
+                    next_effect = machine.apply(event);
+                }
+                QBitVerifyEffect::SetFilePriorityZero { hash, ids, delay } => {
+                    let prio_deadline = *file_prio_deadline.get_or_insert_with(|| {
+                        tokio::time::Instant::now() + self.config.magnet_metadata_timeout
+                    });
+                    if delay {
+                        let now = tokio::time::Instant::now();
+                        if now >= prio_deadline {
+                            next_effect = machine.apply(QBitVerifyEvent::MetadataTimedOut {
+                                timeout: self.config.magnet_metadata_timeout,
+                            });
+                            continue;
+                        }
+                        let wait = poll_delay.min(prio_deadline - now);
+                        tokio::time::sleep(wait).await;
+                        poll_delay = (poll_delay * 2).min(MAX_METADATA_POLL_DELAY);
+                    }
+                    let remaining =
+                        prio_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let event = if delay && remaining.is_zero() {
+                        QBitVerifyEvent::MetadataTimedOut {
+                            timeout: self.config.magnet_metadata_timeout,
+                        }
+                    } else {
+                        let budget = remaining.max(Duration::from_millis(1));
+                        match tokio::time::timeout(
+                            budget,
+                            self.try_set_file_priority(&hash, &ids, 0),
+                        )
+                        .await
+                        {
+                            Err(_) => QBitVerifyEvent::MetadataTimedOut {
+                                timeout: self.config.magnet_metadata_timeout,
+                            },
+                            Ok(Ok(true)) => QBitVerifyEvent::FilePrioApplied,
+                            Ok(Ok(false)) => {
+                                if tokio::time::Instant::now() >= prio_deadline {
+                                    QBitVerifyEvent::MetadataTimedOut {
+                                        timeout: self.config.magnet_metadata_timeout,
+                                    }
+                                } else {
+                                    QBitVerifyEvent::FilePrioPending
+                                }
+                            }
+                            Ok(Err(err)) => QBitVerifyEvent::RemoteError(err),
+                        }
+                    };
+                    next_effect = machine.apply(event);
+                }
+                QBitVerifyEffect::StartTorrent { hash } => {
+                    let event = match self.start_torrent(&hash).await {
+                        Ok(()) => QBitVerifyEvent::Resumed,
+                        Err(err) => QBitVerifyEvent::RemoteError(err),
+                    };
+                    next_effect = machine.apply(event);
+                }
+                QBitVerifyEffect::DeleteRemoteTorrent { hash, delete_files } => {
+                    let _ = self.delete_torrent(&hash, delete_files).await;
+                    next_effect = None;
+                }
+            }
+        }
+
+        match machine.into_state() {
+            QBitVerifyState::Active { hash } => Ok(hash),
+            QBitVerifyState::Rejected(rej) => Err(DownloadError::InvalidPayload(rej)),
+            QBitVerifyState::Failed(err) => Err(DownloadError::Extension(err)),
+            other => Err(DownloadError::Extension(ExtensionError::Internal {
+                message: format!("unexpected qbittorrent verification state: {other:?}"),
+            })),
+        }
+    }
+
+    pub async fn add_magnet_verified(
+        &self,
+        magnet_uri: &str,
+        expected_hash: Option<&str>,
+        save_dir: Option<&str>,
+        sequential: bool,
+        policy: SeedingPolicy,
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<String> {
+        let hash = expected_hash
+            .and_then(normalize_infohash_hex)
+            .or_else(|| extract_infohash_from_magnet(magnet_uri))
+            .ok_or_else(|| {
+                DownloadError::Extension(ExtensionError::InvalidInput {
+                    message: "magnet URI missing valid btih info-hash for payload verification"
+                        .to_owned(),
+                })
+            })?;
+
+        let machine = QBitVerifyMachine::new(expectation, DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES);
+        match self
+            .post_magnet_raw(magnet_uri, save_dir, sequential, policy, true)
+            .await
+        {
+            Ok(()) => {
+                self.drive_verify_machine(machine, QBitVerifyEvent::MagnetSubmittedPaused { hash })
+                    .await
+            }
+            Err(err) => {
+                self.drive_verify_machine(machine, QBitVerifyEvent::SubmitFailed(err))
+                    .await
+            }
+        }
+    }
+
     pub async fn add_magnet(
         &self,
         magnet_uri: &str,
@@ -362,25 +764,77 @@ impl QBittorrentClient {
         sequential: bool,
         policy: SeedingPolicy,
     ) -> Result<(), ExtensionError> {
-        let url = self.endpoint("api/v2/torrents/add")?;
-        let (status, body) = self
-            .execute_with_reauth(|| {
-                let form = Form::new().text("urls", magnet_uri.to_owned());
-                let form = self.apply_common_add_fields(form, save_dir, sequential, policy);
-                Ok(self.http.request(Method::POST, url.clone()).multipart(form))
-            })
-            .await?;
+        self.add_magnet_verified(
+            magnet_uri,
+            None,
+            save_dir,
+            sequential,
+            policy,
+            PayloadExpectation::AnyVideo,
+        )
+        .await
+        .map(|_| ())
+        .map_err(DownloadError::into_extension_error)
+    }
 
-        if status.is_success() && (body.trim() == "Ok." || body.trim().is_empty()) {
-            Ok(())
-        } else {
-            Err(ExtensionError::Unavailable {
-                message: format!(
-                    "qbittorrent torrents/add failed (HTTP {}): {}",
-                    status.as_u16(),
-                    self.scrub_secrets(body.trim())
-                ),
-            })
+    pub async fn add_torrent_bytes_verified(
+        &self,
+        filename: &str,
+        torrent_bytes: Vec<u8>,
+        save_dir: Option<&str>,
+        sequential: bool,
+        policy: SeedingPolicy,
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<String> {
+        let machine = QBitVerifyMachine::new(expectation, DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES);
+        let inspected = match inspect_torrent_bytes_detailed(
+            &torrent_bytes,
+            expectation,
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+        ) {
+            Ok(inspected) => inspected,
+            Err(rej) => {
+                return self
+                    .drive_verify_machine(machine, QBitVerifyEvent::PreSubmitRejected(rej))
+                    .await;
+            }
+        };
+
+        let needs_deselection = !inspected.unselected_ids.is_empty();
+        match self
+            .post_torrent_bytes_raw(
+                filename,
+                torrent_bytes,
+                save_dir,
+                sequential,
+                policy,
+                needs_deselection,
+            )
+            .await
+        {
+            Ok(()) if !needs_deselection => {
+                self.drive_verify_machine(
+                    machine,
+                    QBitVerifyEvent::TorrentSubmittedActive {
+                        hash: inspected.info_hash,
+                    },
+                )
+                .await
+            }
+            Ok(()) => {
+                self.drive_verify_machine(
+                    machine,
+                    QBitVerifyEvent::TorrentSubmittedPaused {
+                        hash: inspected.info_hash,
+                        unselected_ids: inspected.unselected_ids,
+                    },
+                )
+                .await
+            }
+            Err(err) => {
+                self.drive_verify_machine(machine, QBitVerifyEvent::SubmitFailed(err))
+                    .await
+            }
         }
     }
 
@@ -409,38 +863,17 @@ impl QBittorrentClient {
         sequential: bool,
         policy: SeedingPolicy,
     ) -> Result<(), ExtensionError> {
-        let url = self.endpoint("api/v2/torrents/add")?;
-        let file_name = if filename.ends_with(".torrent") {
-            filename.to_owned()
-        } else {
-            format!("{filename}.torrent")
-        };
-
-        let (status, body) = self
-            .execute_with_reauth(|| {
-                let part = Part::bytes(torrent_bytes.clone())
-                    .file_name(file_name.clone())
-                    .mime_str("application/x-bittorrent")
-                    .map_err(|e| ExtensionError::Internal {
-                        message: format!("invalid torrent multipart mime: {e}"),
-                    })?;
-                let form = Form::new().part("torrents", part);
-                let form = self.apply_common_add_fields(form, save_dir, sequential, policy);
-                Ok(self.http.request(Method::POST, url.clone()).multipart(form))
-            })
-            .await?;
-
-        if status.is_success() && (body.trim() == "Ok." || body.trim().is_empty()) {
-            Ok(())
-        } else {
-            Err(ExtensionError::Unavailable {
-                message: format!(
-                    "qbittorrent torrents/add bytes failed (HTTP {}): {}",
-                    status.as_u16(),
-                    self.scrub_secrets(body.trim())
-                ),
-            })
-        }
+        self.add_torrent_bytes_verified(
+            filename,
+            torrent_bytes,
+            save_dir,
+            sequential,
+            policy,
+            PayloadExpectation::AnyVideo,
+        )
+        .await
+        .map(|_| ())
+        .map_err(DownloadError::into_extension_error)
     }
 
     pub async fn torrents_info(
@@ -670,64 +1103,82 @@ fn map_qbit_state(state: &str) -> DownloadState {
 }
 
 impl QBittorrentClient {
-    pub async fn submit_with_policy(
+    pub async fn submit_request_verified(
         &self,
         request: &DownloadRequest,
+        torrent_bytes: Option<Vec<u8>>,
         policy: SeedingPolicy,
-    ) -> Result<DownloadItem, ExtensionError> {
-        let mut expected_hash = request.info_hash.as_ref().map(|h| h.to_ascii_lowercase());
-
-        if let Some(magnet) = &request.magnet_uri {
-            if expected_hash.is_none() {
-                expected_hash = extract_infohash_from_magnet(magnet);
-            }
-            self.add_magnet_with_policy(
-                magnet,
-                request.save_dir.as_deref(),
-                request.sequential,
-                policy,
-            )
-            .await?;
-        } else if let Some(torrent_url) = &request.torrent_url {
-            let bytes = self.fetch_torrent_bytes(torrent_url).await?;
-            if expected_hash.is_none()
-                && let Ok(parsed) = librqbit::torrent_from_bytes(&bytes)
-            {
-                expected_hash = Some(parsed.info_hash.as_string());
-            }
-            self.add_torrent_bytes_with_policy(
+        expectation: PayloadExpectation,
+    ) -> DownloadResult<DownloadItem> {
+        let save_dir = request.save_dir.as_deref();
+        let verified_hash = if let Some(bytes) = torrent_bytes {
+            self.add_torrent_bytes_verified(
                 &request.title,
                 bytes,
-                request.save_dir.as_deref(),
+                save_dir,
                 request.sequential,
                 policy,
+                expectation,
             )
-            .await?;
+            .await?
+        } else if let Some(magnet) = &request.magnet_uri {
+            self.add_magnet_verified(
+                magnet,
+                request.info_hash.as_deref(),
+                save_dir,
+                request.sequential,
+                policy,
+                expectation,
+            )
+            .await?
+        } else if let Some(torrent_url) = &request.torrent_url {
+            if torrent_url.trim_start().starts_with("magnet:") {
+                self.add_magnet_verified(
+                    torrent_url,
+                    request.info_hash.as_deref(),
+                    save_dir,
+                    request.sequential,
+                    policy,
+                    expectation,
+                )
+                .await?
+            } else {
+                let bytes = self.fetch_torrent_bytes(torrent_url).await?;
+                self.add_torrent_bytes_verified(
+                    &request.title,
+                    bytes,
+                    save_dir,
+                    request.sequential,
+                    policy,
+                    expectation,
+                )
+                .await?
+            }
         } else if let Some(hash) = &request.info_hash {
-            self.add_magnet_with_policy(
+            self.add_magnet_verified(
                 &magnet_from_infohash(hash),
-                request.save_dir.as_deref(),
+                Some(hash.as_str()),
+                save_dir,
                 request.sequential,
                 policy,
+                expectation,
             )
-            .await?;
+            .await?
         } else {
-            return Err(ExtensionError::InvalidInput {
+            return Err(DownloadError::Extension(ExtensionError::InvalidInput {
                 message: "download request requires magnet_uri, torrent_url, or info_hash"
                     .to_owned(),
-            });
-        }
+            }));
+        };
 
-        if let Some(hash) = expected_hash.as_deref()
-            && let Ok(infos) = self.torrents_info(Some(hash)).await
+        if let Ok(infos) = self.torrents_info(Some(&verified_hash)).await
             && let Some(found) = infos.first()
         {
             return Ok(Self::info_to_download_item(found));
         }
 
-        let id = expected_hash.unwrap_or_else(|| request.release_guid.clone());
         Ok(DownloadItem {
-            id,
+            id: verified_hash,
             protocol: DownloadProtocol::QBittorrent,
             name: request.title.clone(),
             state: DownloadState::Queued,
@@ -737,6 +1188,268 @@ impl QBittorrentClient {
             output_path: request.save_dir.clone(),
             error: None,
         })
+    }
+
+    pub async fn submit_with_policy(
+        &self,
+        request: &DownloadRequest,
+        policy: SeedingPolicy,
+    ) -> Result<DownloadItem, ExtensionError> {
+        self.submit_request_verified(request, None, policy, PayloadExpectation::AnyVideo)
+            .await
+            .map_err(DownloadError::into_extension_error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QBitVerifyState {
+    PendingSubmit,
+    AwaitingMetadata {
+        hash: String,
+    },
+    DeselectingFiles {
+        hash: String,
+        unselected_ids: Vec<u64>,
+    },
+    Resuming {
+        hash: String,
+    },
+    Active {
+        hash: String,
+    },
+    Rejected(PayloadRejection),
+    Failed(ExtensionError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QBitVerifyEvent {
+    PreSubmitRejected(PayloadRejection),
+    TorrentSubmittedActive {
+        hash: String,
+    },
+    TorrentSubmittedPaused {
+        hash: String,
+        unselected_ids: Vec<u64>,
+    },
+    MagnetSubmittedPaused {
+        hash: String,
+    },
+    SubmitFailed(ExtensionError),
+    MetadataPending,
+    MetadataResolved {
+        files: Vec<TorrentFileEntry>,
+    },
+    MetadataTimedOut {
+        timeout: Duration,
+    },
+    FilePrioPending,
+    FilePrioApplied,
+    Resumed,
+    RemoteError(ExtensionError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QBitVerifyEffect {
+    PollFiles {
+        hash: String,
+        delay: bool,
+    },
+    SetFilePriorityZero {
+        hash: String,
+        ids: Vec<u64>,
+        delay: bool,
+    },
+    StartTorrent {
+        hash: String,
+    },
+    DeleteRemoteTorrent {
+        hash: String,
+        delete_files: bool,
+    },
+}
+
+pub(crate) struct QBitVerifyMachine {
+    state: QBitVerifyState,
+    expectation: PayloadExpectation,
+    min_large_pack_video_bytes: u64,
+}
+
+impl QBitVerifyMachine {
+    pub(crate) fn new(expectation: PayloadExpectation, min_large_pack_video_bytes: u64) -> Self {
+        Self {
+            state: QBitVerifyState::PendingSubmit,
+            expectation,
+            min_large_pack_video_bytes,
+        }
+    }
+
+    pub(crate) fn into_state(self) -> QBitVerifyState {
+        self.state
+    }
+
+    pub(crate) fn apply(&mut self, event: QBitVerifyEvent) -> Option<QBitVerifyEffect> {
+        let prev = std::mem::replace(&mut self.state, QBitVerifyState::PendingSubmit);
+        match (prev, event) {
+            (QBitVerifyState::PendingSubmit, QBitVerifyEvent::PreSubmitRejected(rej)) => {
+                self.state = QBitVerifyState::Rejected(rej);
+                None
+            }
+            (QBitVerifyState::PendingSubmit, QBitVerifyEvent::TorrentSubmittedActive { hash }) => {
+                self.state = QBitVerifyState::Active { hash };
+                None
+            }
+            (
+                QBitVerifyState::PendingSubmit,
+                QBitVerifyEvent::TorrentSubmittedPaused {
+                    hash,
+                    unselected_ids,
+                },
+            ) => {
+                if unselected_ids.is_empty() {
+                    self.state = QBitVerifyState::Resuming { hash: hash.clone() };
+                    Some(QBitVerifyEffect::StartTorrent { hash })
+                } else {
+                    self.state = QBitVerifyState::DeselectingFiles {
+                        hash: hash.clone(),
+                        unselected_ids: unselected_ids.clone(),
+                    };
+                    Some(QBitVerifyEffect::SetFilePriorityZero {
+                        hash,
+                        ids: unselected_ids,
+                        delay: false,
+                    })
+                }
+            }
+            (QBitVerifyState::PendingSubmit, QBitVerifyEvent::MagnetSubmittedPaused { hash }) => {
+                self.state = QBitVerifyState::AwaitingMetadata { hash: hash.clone() };
+                Some(QBitVerifyEffect::PollFiles { hash, delay: false })
+            }
+            (QBitVerifyState::PendingSubmit, QBitVerifyEvent::SubmitFailed(err)) => {
+                self.state = QBitVerifyState::Failed(err);
+                None
+            }
+            (QBitVerifyState::AwaitingMetadata { hash }, QBitVerifyEvent::MetadataPending) => {
+                self.state = QBitVerifyState::AwaitingMetadata { hash: hash.clone() };
+                Some(QBitVerifyEffect::PollFiles { hash, delay: true })
+            }
+            (
+                QBitVerifyState::AwaitingMetadata { hash },
+                QBitVerifyEvent::MetadataResolved { files },
+            ) => match inspect_torrent_files(
+                &files,
+                self.expectation,
+                self.min_large_pack_video_bytes,
+            ) {
+                Ok(selected_ids) => {
+                    let unselected_ids = unselected_file_ids(&files, &selected_ids);
+                    if unselected_ids.is_empty() {
+                        self.state = QBitVerifyState::Resuming { hash: hash.clone() };
+                        Some(QBitVerifyEffect::StartTorrent { hash })
+                    } else {
+                        self.state = QBitVerifyState::DeselectingFiles {
+                            hash: hash.clone(),
+                            unselected_ids: unselected_ids.clone(),
+                        };
+                        Some(QBitVerifyEffect::SetFilePriorityZero {
+                            hash,
+                            ids: unselected_ids,
+                            delay: false,
+                        })
+                    }
+                }
+                Err(rej) => {
+                    self.state = QBitVerifyState::Rejected(rej);
+                    Some(QBitVerifyEffect::DeleteRemoteTorrent {
+                        hash,
+                        delete_files: true,
+                    })
+                }
+            },
+            (
+                QBitVerifyState::AwaitingMetadata { hash },
+                QBitVerifyEvent::MetadataTimedOut { timeout },
+            ) => {
+                self.state = QBitVerifyState::Failed(ExtensionError::Unavailable {
+                    message: format!(
+                        "qbittorrent magnet metadata resolution timed out after {}ms",
+                        timeout.as_millis()
+                    ),
+                });
+                Some(QBitVerifyEffect::DeleteRemoteTorrent {
+                    hash,
+                    delete_files: true,
+                })
+            }
+            (
+                QBitVerifyState::DeselectingFiles {
+                    hash,
+                    unselected_ids,
+                },
+                QBitVerifyEvent::FilePrioPending,
+            ) => {
+                self.state = QBitVerifyState::DeselectingFiles {
+                    hash: hash.clone(),
+                    unselected_ids: unselected_ids.clone(),
+                };
+                Some(QBitVerifyEffect::SetFilePriorityZero {
+                    hash,
+                    ids: unselected_ids,
+                    delay: true,
+                })
+            }
+            (
+                QBitVerifyState::DeselectingFiles { hash, .. },
+                QBitVerifyEvent::MetadataTimedOut { timeout },
+            ) => {
+                self.state = QBitVerifyState::Failed(ExtensionError::Unavailable {
+                    message: format!(
+                        "qbittorrent file priority update timed out after {}ms",
+                        timeout.as_millis()
+                    ),
+                });
+                Some(QBitVerifyEffect::DeleteRemoteTorrent {
+                    hash,
+                    delete_files: true,
+                })
+            }
+            (QBitVerifyState::DeselectingFiles { hash, .. }, QBitVerifyEvent::FilePrioApplied) => {
+                self.state = QBitVerifyState::Resuming { hash: hash.clone() };
+                Some(QBitVerifyEffect::StartTorrent { hash })
+            }
+            (QBitVerifyState::Resuming { hash }, QBitVerifyEvent::Resumed) => {
+                self.state = QBitVerifyState::Active { hash };
+                None
+            }
+            (
+                QBitVerifyState::AwaitingMetadata { hash }
+                | QBitVerifyState::DeselectingFiles { hash, .. }
+                | QBitVerifyState::Resuming { hash },
+                QBitVerifyEvent::RemoteError(err),
+            ) => {
+                self.state = QBitVerifyState::Failed(err);
+                Some(QBitVerifyEffect::DeleteRemoteTorrent {
+                    hash,
+                    delete_files: true,
+                })
+            }
+            (other_state, unexpected) => {
+                let cleanup_hash = match &other_state {
+                    QBitVerifyState::AwaitingMetadata { hash }
+                    | QBitVerifyState::DeselectingFiles { hash, .. }
+                    | QBitVerifyState::Resuming { hash } => Some(hash.clone()),
+                    _ => None,
+                };
+                self.state = QBitVerifyState::Failed(ExtensionError::Internal {
+                    message: format!(
+                        "invalid qbittorrent verification transition from {other_state:?} on {unexpected:?}"
+                    ),
+                });
+                cleanup_hash.map(|hash| QBitVerifyEffect::DeleteRemoteTorrent {
+                    hash,
+                    delete_files: true,
+                })
+            }
+        }
     }
 }
 
@@ -759,5 +1472,81 @@ impl DownloadClient for QBittorrentClient {
     async fn cancel(&self, id: &str, delete_files: bool) -> Result<(), ExtensionError> {
         let _ = self.stop_torrent(id).await;
         self.delete_torrent(id, delete_files).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_machine_cleans_up_remote_paused_torrent_on_every_post_add_failure() {
+        let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+
+        let mut pre = QBitVerifyMachine::new(
+            PayloadExpectation::AnyVideo,
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+        );
+        assert_eq!(
+            pre.apply(QBitVerifyEvent::PreSubmitRejected(
+                PayloadRejection::EmptyTorrent
+            )),
+            None
+        );
+        assert!(matches!(
+            pre.into_state(),
+            QBitVerifyState::Rejected(PayloadRejection::EmptyTorrent)
+        ));
+
+        let mut on_timeout = QBitVerifyMachine::new(
+            PayloadExpectation::AnyVideo,
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+        );
+        assert_eq!(
+            on_timeout.apply(QBitVerifyEvent::MagnetSubmittedPaused { hash: hash.clone() }),
+            Some(QBitVerifyEffect::PollFiles {
+                hash: hash.clone(),
+                delay: false,
+            })
+        );
+        assert_eq!(
+            on_timeout.apply(QBitVerifyEvent::MetadataTimedOut {
+                timeout: Duration::from_millis(100),
+            }),
+            Some(QBitVerifyEffect::DeleteRemoteTorrent {
+                hash: hash.clone(),
+                delete_files: true,
+            })
+        );
+        assert!(matches!(
+            on_timeout.into_state(),
+            QBitVerifyState::Failed(_)
+        ));
+
+        let mut on_resume_err = QBitVerifyMachine::new(
+            PayloadExpectation::AnyVideo,
+            DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
+        );
+        let _ = on_resume_err.apply(QBitVerifyEvent::TorrentSubmittedPaused {
+            hash: hash.clone(),
+            unselected_ids: vec![1],
+        });
+        assert_eq!(
+            on_resume_err.apply(QBitVerifyEvent::FilePrioApplied),
+            Some(QBitVerifyEffect::StartTorrent { hash: hash.clone() })
+        );
+        assert_eq!(
+            on_resume_err.apply(QBitVerifyEvent::RemoteError(ExtensionError::Unavailable {
+                message: "500".to_owned(),
+            })),
+            Some(QBitVerifyEffect::DeleteRemoteTorrent {
+                hash,
+                delete_files: true,
+            })
+        );
+        assert!(matches!(
+            on_resume_err.into_state(),
+            QBitVerifyState::Failed(_)
+        ));
     }
 }

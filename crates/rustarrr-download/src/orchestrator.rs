@@ -718,18 +718,15 @@ impl DownloadOrchestrator {
             return Ok(false);
         }
 
-        if job.machine.protocol() != DownloadProtocol::BitTorrent
+        if job.machine.protocol() == DownloadProtocol::RealDebrid
             && let Some(bytes) = job.torrent_bytes.as_deref()
         {
-            let min_bytes = match job.machine.protocol() {
-                DownloadProtocol::RealDebrid => self
-                    .real_debrid
-                    .as_ref()
-                    .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
-                        rd.config().min_video_bytes_for_large_pack
-                    }),
-                _ => DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES,
-            };
+            let min_bytes = self
+                .real_debrid
+                .as_ref()
+                .map_or(DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, |rd| {
+                    rd.config().min_video_bytes_for_large_pack
+                });
             if let Err(rej) = inspect_torrent_bytes(bytes, job.payload_expectation, min_bytes) {
                 return self
                     .record_client_failure(
@@ -880,6 +877,11 @@ impl DownloadOrchestrator {
                     }
                     Err(err) => {
                         let cause = match &err {
+                            DownloadError::InvalidPayload(rej) => {
+                                DownloadFailureCause::InvalidPayload {
+                                    reason: rej.to_string(),
+                                }
+                            }
                             DownloadError::Extension(ext) => {
                                 DownloadFailureCause::from_extension_error(ext)
                             }
@@ -912,31 +914,14 @@ impl DownloadOrchestrator {
         qb: &QBittorrentClient,
         job: &ManagedJob,
     ) -> DownloadResult<String> {
-        let save_dir = job.request.save_dir.as_deref();
-        let policy = job.machine.seeding_policy();
-        if let Some(bytes) = &job.torrent_bytes {
-            let expected_hash = job
-                .expected_info_hash()
-                .unwrap_or_else(|| job.download_id.clone());
-            qb.add_torrent_bytes_with_policy(
-                &job.request.title,
-                bytes.clone(),
-                save_dir,
-                job.request.sequential,
-                policy,
+        let item = qb
+            .submit_request_verified(
+                &job.request,
+                job.torrent_bytes.clone(),
+                job.machine.seeding_policy(),
+                job.payload_expectation,
             )
             .await?;
-            return Ok(expected_hash);
-        }
-        if let Some(magnet) = &job.request.magnet_uri {
-            let expected_hash = job
-                .expected_info_hash()
-                .unwrap_or_else(|| job.download_id.clone());
-            qb.add_magnet_with_policy(magnet, save_dir, job.request.sequential, policy)
-                .await?;
-            return Ok(expected_hash);
-        }
-        let item = qb.submit_with_policy(&job.request, policy).await?;
         Ok(item.id)
     }
 

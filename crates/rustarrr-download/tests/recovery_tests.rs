@@ -601,6 +601,21 @@ async fn surrealkv_recovery_never_adopts_mismatched_hash_or_ambiguous_qbit_torre
             }),
         )
         .route(
+            "/api/v2/torrents/files",
+            get(|| async {
+                Json(json!([{
+                    "index": 0,
+                    "name": "Same.Title.mkv",
+                    "size": 1_000_000_000u64,
+                    "priority": 1
+                }]))
+            }),
+        )
+        .route(
+            "/api/v2/torrents/start",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
             "/api/v2/torrents/info",
             get(|Query(q): Query<HashMap<String, String>>| async move {
                 let all = vec![
@@ -661,6 +676,22 @@ async fn surrealkv_recovery_never_adopts_mismatched_hash_or_ambiguous_qbit_torre
         axum::serve(listener, app).await.unwrap();
     });
 
+    let ambiguous_torrent_path = out_dir.path().join("ambiguous.torrent");
+    {
+        let mut torrent = Vec::new();
+        let name = b"Ambiguous.Show.mkv";
+        torrent.extend_from_slice(b"d8:announce10:http://loc4:infod6:lengthi1048576e4:name");
+        torrent.extend_from_slice(name.len().to_string().as_bytes());
+        torrent.push(b':');
+        torrent.extend_from_slice(name);
+        torrent.extend_from_slice(b"12:piece lengthi1048576e6:pieces20:");
+        torrent.extend_from_slice(&[0u8; 20]);
+        torrent.extend_from_slice(b"ee");
+        tokio::fs::write(&ambiguous_torrent_path, torrent)
+            .await
+            .unwrap();
+    }
+
     let target_hash = "3434343434343434343434343434343434343434";
     {
         let store = Store::connect_surrealkv(db_dir.path()).await.unwrap();
@@ -719,8 +750,8 @@ async fn surrealkv_recovery_never_adopts_mismatched_hash_or_ambiguous_qbit_torre
                 "request": {
                     "release_guid": "rel-ambiguous",
                     "title": "Ambiguous.Show.mkv",
-                    "magnet_uri": "magnet:?dn=Ambiguous.Show.mkv",
-                    "torrent_url": null,
+                    "magnet_uri": null,
+                    "torrent_url": format!("file://{}", ambiguous_torrent_path.display()),
                     "info_hash": null,
                     "save_dir": null,
                     "sequential": false
