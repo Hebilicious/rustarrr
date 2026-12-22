@@ -1,20 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use chrono::Utc;
 use crc_turbo::{CrcAlgorithm, Digest};
-use rustarrr_domain::{MediaFile, MediaServer};
+use rustarrr_domain::{DownloadState, MediaFile, MediaServer};
 use rustarrr_store::{EventRecord, ImportJournalState, MediaTarget, Store};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::error::{ImportError, ImportResult};
-use crate::machine::{ImportEffect, ImportEvent, ImportMachine, ImportMode, RecoveryObservation};
+use crate::error::{ImportError, ImportResult, PackCleanupFailure};
+use crate::machine::{
+    ImportEffect, ImportEvent, ImportMachine, ImportMode, PackImportEffect, PackImportEvent,
+    PackImportMachine, PackImportState, RecoveryObservation,
+};
 use crate::naming::{
-    MediaNaming, ensure_contained_in_any_root, ensure_contained_within, find_containing_root,
-    jellyfin_destination_path, prune_empty_ancestors,
+    JellyfinProviderId, MediaNaming, ensure_contained_in_any_root, ensure_contained_within,
+    find_containing_root, jellyfin_destination_path_with_provider_id, prune_empty_ancestors,
 };
 use crate::probe::{ProbeConfig, ProbeOutput, probe_file_async};
 
@@ -37,15 +40,18 @@ const SAMPLE_PATH_MARKERS: &[&str] = &[
 
 const PROMO_CLIP_STEMS: &[&str] = &["rarbg", "rarbg.com", "rarbg.to", "rarbg_do_not_mirror"];
 
-fn is_importable_video_path(path: &Path) -> bool {
+fn has_video_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
     let lower_ext = ext.to_ascii_lowercase();
-    if !IMPORTABLE_VIDEO_EXTENSIONS
+    IMPORTABLE_VIDEO_EXTENSIONS
         .iter()
         .any(|candidate| *candidate == lower_ext)
-    {
+}
+
+fn is_sample_or_promo_video_path(path: &Path) -> bool {
+    if !has_video_extension(path) {
         return false;
     }
     let normalized = path.to_string_lossy().to_ascii_lowercase();
@@ -61,7 +67,7 @@ fn is_importable_video_path(path: &Path) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|token| SAMPLE_PATH_MARKERS.contains(&token))
         {
-            return false;
+            return true;
         }
     }
     let stem = Path::new(filename)
@@ -69,11 +75,14 @@ fn is_importable_video_path(path: &Path) -> bool {
         .and_then(|s| s.to_str())
         .unwrap_or(filename);
     if PROMO_CLIP_STEMS.contains(&stem) {
-        return false;
+        return true;
     }
-    !stem
-        .split(|c: char| !c.is_ascii_alphanumeric())
+    stem.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|token| SAMPLE_PATH_MARKERS.contains(&token))
+}
+
+fn is_importable_video_path(path: &Path) -> bool {
+    has_video_extension(path) && !is_sample_or_promo_video_path(path)
 }
 
 pub fn discover_importable_media_files(dir: &Path) -> ImportResult<Vec<PathBuf>> {
@@ -150,6 +159,59 @@ pub struct ImportOutcome {
     pub crc32: u32,
     pub mode: ImportMode,
     pub jellyfin_sync_warning: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackImportItem {
+    pub job_id: String,
+    pub target: MediaTarget,
+    pub media_file_id: String,
+    pub source_path: PathBuf,
+    pub naming: MediaNaming,
+    pub required_subtitle_languages: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackImportRequest {
+    pub source_dir: PathBuf,
+    pub download_id: Option<String>,
+    pub library_root: PathBuf,
+    pub provider_id: Option<JellyfinProviderId>,
+    pub mode: ImportMode,
+    pub replace_existing: bool,
+    pub items: Vec<PackImportItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackImportOutcome {
+    pub committed: Vec<ImportOutcome>,
+    pub source_cleaned: bool,
+    pub removed_source_files: Vec<PathBuf>,
+    pub pruned_source_dirs: Vec<PathBuf>,
+    pub rescanned_directories: Vec<PathBuf>,
+    pub jellyfin_sync_warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostCommitPolicy {
+    ImmediateSyncAndCleanup,
+    DeferToPackFinalization,
+}
+
+struct ValidatedPackItem {
+    job_id: String,
+    target: MediaTarget,
+    media_file_id: String,
+    canonical_source: PathBuf,
+    naming: MediaNaming,
+    required_subtitle_languages: Vec<String>,
+}
+
+struct ValidatedPack {
+    download_root: PathBuf,
+    canonical_source_dir: PathBuf,
+    canonical_library_root: PathBuf,
+    items: Vec<ValidatedPackItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,6 +487,99 @@ fn remove_file_if_exists(path: &Path) -> ImportResult<()> {
     }
 }
 
+fn has_symlink_in_relative_path(base: &Path, relative: &Path) -> ImportResult<bool> {
+    let mut cursor = base.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => {
+                cursor.push(part);
+                if std::fs::symlink_metadata(&cursor)?.file_type().is_symlink() {
+                    return Ok(true);
+                }
+            }
+            Component::CurDir => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+fn cleanup_authorized_pack_leftovers(canonical_source_dir: &Path) -> ImportResult<Vec<PathBuf>> {
+    let mut visited_dirs = Vec::new();
+    let mut stack = vec![canonical_source_dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        visited_dirs.push(current.clone());
+        for entry in std::fs::read_dir(&current)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let rel = path.strip_prefix(canonical_source_dir).unwrap_or(&path);
+            if has_video_extension(&path) && (meta.len() == 0 || is_sample_or_promo_video_path(rel))
+            {
+                remove_file_if_exists(&path)?;
+            }
+        }
+    }
+    Ok(visited_dirs)
+}
+
+struct PackCleanupOutcome {
+    removed_files: Vec<PathBuf>,
+    remaining_files: Vec<PathBuf>,
+    pruned_dirs: Vec<PathBuf>,
+    error: Option<String>,
+}
+
+fn consolidated_rescan_directories(
+    library_root: &Path,
+    committed: &[ImportOutcome],
+) -> Vec<PathBuf> {
+    let mut parents_by_top_dir: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    for outcome in committed {
+        let dest = Path::new(&outcome.media_file.path);
+        let Ok(rel) = dest.strip_prefix(library_root) else {
+            if let Some(parent) = dest.parent() {
+                parents_by_top_dir
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .insert(parent.to_path_buf());
+            }
+            continue;
+        };
+        let Some(Component::Normal(top_component)) = rel.components().next() else {
+            continue;
+        };
+        let top_dir = library_root.join(top_component);
+        let parent_dir = dest.parent().unwrap_or(&top_dir).to_path_buf();
+        parents_by_top_dir
+            .entry(top_dir)
+            .or_default()
+            .insert(parent_dir);
+    }
+
+    let mut targets = BTreeSet::new();
+    for (top_dir, parent_dirs) in parents_by_top_dir {
+        if parent_dirs.len() == 1
+            && let Some(only_dir) = parent_dirs.into_iter().next()
+        {
+            targets.insert(only_dir);
+        } else {
+            targets.insert(top_dir);
+        }
+    }
+    targets.into_iter().collect()
+}
+
 type DestLockTable = Arc<StdMutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>>;
 
 struct DestinationLockGuard {
@@ -500,11 +655,11 @@ impl ImportRunner {
         }
     }
 
-    async fn sync_media_server(&self, media_file: &mut MediaFile) -> Option<String> {
-        let server = self.media_server.as_ref()?;
-        if let Err(err) = server.rescan_path(&media_file.path).await {
-            return Some(format!("media server rescan failed: {err}"));
-        }
+    async fn lookup_and_persist_jellyfin_id(
+        &self,
+        server: &dyn MediaServer,
+        media_file: &mut MediaFile,
+    ) -> Option<String> {
         match server.lookup_by_path(&media_file.path).await {
             Ok(Some(item_id)) => {
                 match self
@@ -525,6 +680,58 @@ impl ImportRunner {
             )),
             Err(err) => Some(format!("media server lookup failed: {err}")),
         }
+    }
+
+    async fn sync_media_server(&self, media_file: &mut MediaFile) -> Option<String> {
+        let server = self.media_server.as_ref()?;
+        if let Err(err) = server.rescan_path(&media_file.path).await {
+            return Some(format!("media server rescan failed: {err}"));
+        }
+        self.lookup_and_persist_jellyfin_id(server.as_ref(), media_file)
+            .await
+    }
+
+    async fn sync_pack_media_server(
+        &self,
+        library_root: &Path,
+        committed: &mut [ImportOutcome],
+    ) -> (Vec<PathBuf>, Vec<String>) {
+        let Some(server) = self.media_server.as_ref() else {
+            return (Vec::new(), Vec::new());
+        };
+        let rescan_dirs = consolidated_rescan_directories(library_root, committed);
+        let mut rescan_errors: HashMap<PathBuf, String> = HashMap::new();
+        let mut warnings = Vec::new();
+
+        for dir in &rescan_dirs {
+            let dir_str = dir.to_string_lossy();
+            if let Err(err) = server.rescan_path(&dir_str).await {
+                let message = format!("media server rescan failed for `{dir_str}`: {err}");
+                warnings.push(message.clone());
+                rescan_errors.insert(dir.clone(), message);
+            }
+        }
+
+        for outcome in committed.iter_mut() {
+            let dest = Path::new(&outcome.media_file.path);
+            let failed_dir_warning = rescan_errors
+                .iter()
+                .find(|(dir, _)| dest.starts_with(dir))
+                .map(|(_, msg)| msg.clone());
+            if let Some(msg) = failed_dir_warning {
+                outcome.jellyfin_sync_warning = Some(msg);
+                continue;
+            }
+            if let Some(warning) = self
+                .lookup_and_persist_jellyfin_id(server.as_ref(), &mut outcome.media_file)
+                .await
+            {
+                outcome.jellyfin_sync_warning = Some(warning.clone());
+                warnings.push(warning);
+            }
+        }
+
+        (rescan_dirs, warnings)
     }
 
     async fn fail_step_and_cleanup(
@@ -614,7 +821,516 @@ impl ImportRunner {
         Ok(())
     }
 
+    fn prune_pack_source_dirs(
+        download_root: &Path,
+        canonical_source_dir: &Path,
+        parent_dirs: BTreeSet<PathBuf>,
+    ) -> ImportResult<Vec<PathBuf>> {
+        let mut pruned_dirs = BTreeSet::new();
+        let remaining_media = discover_importable_media_files(canonical_source_dir)?;
+        if remaining_media.is_empty() {
+            let mut dirs = cleanup_authorized_pack_leftovers(canonical_source_dir)?;
+            dirs.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+            for dir in dirs {
+                for pruned in prune_empty_ancestors(download_root, &dir)? {
+                    pruned_dirs.insert(pruned);
+                }
+            }
+        } else {
+            let mut sorted_parents: Vec<PathBuf> = parent_dirs.into_iter().collect();
+            sorted_parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+            for parent in sorted_parents {
+                for pruned in prune_empty_ancestors(canonical_source_dir, &parent)? {
+                    pruned_dirs.insert(pruned);
+                }
+            }
+        }
+        Ok(pruned_dirs.into_iter().collect())
+    }
+
+    fn cleanup_pack_sources(
+        &self,
+        download_root: &Path,
+        canonical_source_dir: &Path,
+        committed_sources: &[PathBuf],
+    ) -> PackCleanupOutcome {
+        let mut removed_files = Vec::with_capacity(committed_sources.len());
+        let mut remaining_files = Vec::new();
+        let mut parent_dirs = BTreeSet::new();
+        let mut error = None;
+
+        for source in committed_sources {
+            let remove_result = (|| -> ImportResult<PathBuf> {
+                if let Ok(meta) = std::fs::symlink_metadata(source)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err(ImportError::PathContainment {
+                        path: source.clone(),
+                    });
+                }
+                let resolved = ensure_contained_within(canonical_source_dir, source)?;
+                remove_file_if_exists(&resolved)?;
+                Ok(resolved)
+            })();
+            match remove_result {
+                Ok(resolved) => {
+                    if let Some(parent) = resolved.parent() {
+                        parent_dirs.insert(parent.to_path_buf());
+                    }
+                    removed_files.push(resolved);
+                }
+                Err(err) => {
+                    remaining_files.push(source.clone());
+                    if error.is_none() {
+                        error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+
+        let mut pruned_dirs = Vec::new();
+        if error.is_none() {
+            match Self::prune_pack_source_dirs(download_root, canonical_source_dir, parent_dirs) {
+                Ok(pruned) => pruned_dirs = pruned,
+                Err(err) => error = Some(err.to_string()),
+            }
+        }
+
+        PackCleanupOutcome {
+            removed_files,
+            remaining_files,
+            pruned_dirs,
+            error,
+        }
+    }
+
+    async fn validate_pack_download(&self, download_id: &str) -> ImportResult<()> {
+        let Some(checkpoint) = self.store.get_download_checkpoint(download_id).await? else {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` not found"
+            )));
+        };
+        if checkpoint.imported {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` is already marked imported"
+            )));
+        }
+        if checkpoint.item.state != DownloadState::Completed {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` must be completed before pack import (current state: {:?})",
+                checkpoint.item.state
+            )));
+        }
+        Ok(())
+    }
+
+    async fn finalize_pack_download(&self, download_id: &str) -> ImportResult<()> {
+        let Some(mut checkpoint) = self.store.get_download_checkpoint(download_id).await? else {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` not found during pack finalization"
+            )));
+        };
+        if checkpoint.imported {
+            return Ok(());
+        }
+        checkpoint.imported = true;
+        let updated = self
+            .store
+            .update_existing_download_checkpoint_atomic(&checkpoint, None)
+            .await?;
+        if updated.is_none() {
+            return Err(ImportError::InvalidInput(format!(
+                "download `{download_id}` was removed before pack finalization completed"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn validate_pack_request(
+        &self,
+        request: &PackImportRequest,
+    ) -> ImportResult<ValidatedPack> {
+        if request.items.is_empty() {
+            return Err(ImportError::InvalidInput(
+                "pack import requires at least one item".to_owned(),
+            ));
+        }
+        if let Some(download_id) = request.download_id.as_deref() {
+            self.validate_pack_download(download_id).await?;
+        }
+        let canonical_library_root = self.validate_library_root(&request.library_root)?;
+
+        let (download_root, canonical_source_dir) =
+            find_containing_root(&self.roots.download_roots, &request.source_dir).ok_or_else(
+                || ImportError::PathContainment {
+                    path: request.source_dir.clone(),
+                },
+            )?;
+
+        let dir_meta = std::fs::symlink_metadata(&request.source_dir).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ImportError::InvalidInput(format!(
+                    "pack source directory `{}` does not exist",
+                    request.source_dir.display()
+                ))
+            } else {
+                ImportError::Io(err)
+            }
+        })?;
+        if dir_meta.file_type().is_symlink() {
+            return Err(ImportError::PathContainment {
+                path: request.source_dir.clone(),
+            });
+        }
+        if !dir_meta.is_dir() {
+            return Err(ImportError::InvalidInput(format!(
+                "pack source path `{}` is not a directory",
+                request.source_dir.display()
+            )));
+        }
+
+        if let Some(provider_id) = &request.provider_id {
+            provider_id.folder_tag()?;
+        }
+
+        let discovered: HashSet<PathBuf> = discover_importable_media_files(&canonical_source_dir)?
+            .into_iter()
+            .collect();
+
+        let mut seen_job_ids = HashSet::with_capacity(request.items.len());
+        let mut seen_media_file_ids = HashSet::with_capacity(request.items.len());
+        let mut seen_sources = HashSet::with_capacity(request.items.len());
+        let mut seen_dests = HashSet::with_capacity(request.items.len());
+        let mut validated_items = Vec::with_capacity(request.items.len());
+
+        for item in &request.items {
+            let safe_job_id = sanitize_job_id(&item.job_id)?;
+            if !seen_job_ids.insert(safe_job_id) {
+                return Err(ImportError::InvalidInput(format!(
+                    "duplicate job_id `{}` in pack import",
+                    item.job_id
+                )));
+            }
+            let trimmed_mf_id = item.media_file_id.trim();
+            if trimmed_mf_id.is_empty() {
+                return Err(ImportError::InvalidInput(
+                    "media_file_id cannot be empty in pack import".to_owned(),
+                ));
+            }
+            if !seen_media_file_ids.insert(trimmed_mf_id.to_owned()) {
+                return Err(ImportError::InvalidInput(format!(
+                    "duplicate media_file_id `{}` in pack import",
+                    item.media_file_id
+                )));
+            }
+
+            let raw_source = if item.source_path.is_relative() {
+                canonical_source_dir.join(&item.source_path)
+            } else {
+                item.source_path.clone()
+            };
+
+            let canonical_source = ensure_contained_within(&canonical_source_dir, &raw_source)?;
+            let raw_meta = std::fs::symlink_metadata(&raw_source).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    ImportError::InvalidInput(format!(
+                        "pack item source `{}` does not exist",
+                        raw_source.display()
+                    ))
+                } else {
+                    ImportError::Io(err)
+                }
+            })?;
+            if raw_meta.file_type().is_symlink() {
+                return Err(ImportError::InvalidInput(format!(
+                    "pack item source `{}` is a symlink",
+                    raw_source.display()
+                )));
+            }
+            if let Ok(rel_to_request) = raw_source.strip_prefix(&request.source_dir)
+                && has_symlink_in_relative_path(&request.source_dir, rel_to_request)?
+            {
+                return Err(ImportError::InvalidInput(format!(
+                    "pack item source `{}` traverses a symlink inside pack directory",
+                    raw_source.display()
+                )));
+            }
+            if let Ok(rel_to_canon) = raw_source.strip_prefix(&canonical_source_dir)
+                && has_symlink_in_relative_path(&canonical_source_dir, rel_to_canon)?
+            {
+                return Err(ImportError::InvalidInput(format!(
+                    "pack item source `{}` traverses a symlink inside pack directory",
+                    raw_source.display()
+                )));
+            }
+
+            if !discovered.contains(&canonical_source) {
+                return Err(ImportError::InvalidInput(format!(
+                    "pack item source `{}` is not an importable media file (empty, sample/promo, or unsupported format)",
+                    canonical_source.display()
+                )));
+            }
+            if !seen_sources.insert(canonical_source.clone()) {
+                return Err(ImportError::InvalidInput(format!(
+                    "duplicate source path `{}` in pack import",
+                    canonical_source.display()
+                )));
+            }
+
+            let ext = canonical_source
+                .extension()
+                .and_then(|e| e.to_str())
+                .ok_or_else(|| {
+                    ImportError::InvalidInput(format!(
+                        "source file `{}` has no extension",
+                        canonical_source.display()
+                    ))
+                })?;
+            let dest_path = jellyfin_destination_path_with_provider_id(
+                &canonical_library_root,
+                &item.naming,
+                request.provider_id.as_ref(),
+                ext,
+            )?;
+            if !seen_dests.insert(dest_path.clone()) {
+                return Err(ImportError::InvalidInput(format!(
+                    "duplicate destination path `{}` in pack import",
+                    dest_path.display()
+                )));
+            }
+            let stage_path = stage_path_for(&dest_path, &item.job_id)?;
+            ensure_contained_within(&canonical_library_root, &stage_path)?;
+
+            if !request.replace_existing && std::fs::symlink_metadata(&dest_path).is_ok() {
+                return Err(ImportError::DestinationExists { path: dest_path });
+            }
+            if std::fs::symlink_metadata(&stage_path).is_ok() {
+                return Err(ImportError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("stage path `{}` already exists", stage_path.display()),
+                )));
+            }
+
+            validated_items.push(ValidatedPackItem {
+                job_id: item.job_id.clone(),
+                target: item.target.clone(),
+                media_file_id: item.media_file_id.clone(),
+                canonical_source,
+                naming: item.naming.clone(),
+                required_subtitle_languages: item.required_subtitle_languages.clone(),
+            });
+        }
+
+        Ok(ValidatedPack {
+            download_root,
+            canonical_source_dir,
+            canonical_library_root,
+            items: validated_items,
+        })
+    }
+
     pub async fn import_file(&self, request: ImportRequest) -> ImportResult<ImportOutcome> {
+        self.import_file_inner(request, None, PostCommitPolicy::ImmediateSyncAndCleanup)
+            .await
+    }
+
+    pub async fn import_file_with_provider_id(
+        &self,
+        request: ImportRequest,
+        provider_id: Option<&JellyfinProviderId>,
+    ) -> ImportResult<ImportOutcome> {
+        self.import_file_inner(
+            request,
+            provider_id,
+            PostCommitPolicy::ImmediateSyncAndCleanup,
+        )
+        .await
+    }
+
+    pub async fn import_pack_directory(
+        &self,
+        request: PackImportRequest,
+    ) -> ImportResult<PackImportOutcome> {
+        let mut pack_machine = PackImportMachine::new(request.mode, request.download_id.is_some());
+        let validated = match self.validate_pack_request(&request).await {
+            Ok(validated) => validated,
+            Err(err) => {
+                let _ = pack_machine.transition(PackImportEvent::ValidationFailed {
+                    reason: err.to_string(),
+                });
+                return Err(err);
+            }
+        };
+
+        let mut pending_effects =
+            pack_machine.transition(PackImportEvent::ValidationSucceeded {
+                total_items: validated.items.len(),
+            })?;
+        let mut committed = Vec::with_capacity(validated.items.len());
+        let mut rescanned_directories = Vec::new();
+        let mut jellyfin_sync_warnings = Vec::new();
+        let mut removed_source_files = Vec::new();
+        let mut pruned_source_dirs = Vec::new();
+
+        while !pending_effects.is_empty() {
+            let mut next_effects = Vec::new();
+            for effect in pending_effects {
+                match effect {
+                    PackImportEffect::CommitItem { index } => {
+                        let item = &validated.items[index];
+                        let single_req = ImportRequest {
+                            job_id: item.job_id.clone(),
+                            target: item.target.clone(),
+                            download_id: None,
+                            media_file_id: item.media_file_id.clone(),
+                            source_path: item.canonical_source.clone(),
+                            library_root: validated.canonical_library_root.clone(),
+                            naming: item.naming.clone(),
+                            mode: request.mode,
+                            replace_existing: request.replace_existing,
+                            required_subtitle_languages: item.required_subtitle_languages.clone(),
+                        };
+                        match self
+                            .import_file_inner(
+                                single_req,
+                                request.provider_id.as_ref(),
+                                PostCommitPolicy::DeferToPackFinalization,
+                            )
+                            .await
+                        {
+                            Ok(outcome) => {
+                                committed.push(outcome);
+                                next_effects.extend(
+                                    pack_machine
+                                        .transition(PackImportEvent::ItemCommitted { index })?,
+                                );
+                            }
+                            Err(err) => {
+                                let _ = pack_machine.transition(PackImportEvent::ItemFailed {
+                                    index,
+                                    reason: err.to_string(),
+                                });
+                                return Err(ImportError::PackItemFailed {
+                                    failed_job_id: item.job_id.clone(),
+                                    failed_source_path: item.canonical_source.clone(),
+                                    committed,
+                                    source: Box::new(err),
+                                });
+                            }
+                        }
+                    }
+                    PackImportEffect::MarkDownloadImported => {
+                        let download_id = request.download_id.as_deref().ok_or_else(|| {
+                            ImportError::InvalidInput(
+                                "missing download_id during pack download finalization".to_owned(),
+                            )
+                        })?;
+                        match self.finalize_pack_download(download_id).await {
+                            Ok(()) => {
+                                next_effects.extend(
+                                    pack_machine.transition(PackImportEvent::DownloadFinalized)?,
+                                );
+                            }
+                            Err(err) => {
+                                let remaining_source_files: Vec<PathBuf> = validated
+                                    .items
+                                    .iter()
+                                    .map(|item| item.canonical_source.clone())
+                                    .collect();
+                                let message = err.to_string();
+                                let _ = pack_machine.transition(
+                                    PackImportEvent::DownloadFinalizationFailed {
+                                        reason: message.clone(),
+                                    },
+                                );
+                                return Err(ImportError::PackCleanupFailed {
+                                    failure: Box::new(PackCleanupFailure {
+                                        committed,
+                                        removed_source_files,
+                                        remaining_source_files,
+                                        pruned_source_dirs,
+                                        rescanned_directories,
+                                        jellyfin_sync_warnings,
+                                        message,
+                                    }),
+                                });
+                            }
+                        }
+                    }
+                    PackImportEffect::RescanConsolidatedDirectories => {
+                        let (dirs, warnings) = self
+                            .sync_pack_media_server(
+                                &validated.canonical_library_root,
+                                &mut committed,
+                            )
+                            .await;
+                        rescanned_directories = dirs;
+                        jellyfin_sync_warnings = warnings;
+                        next_effects
+                            .extend(pack_machine.transition(PackImportEvent::RescanFinished)?);
+                    }
+                    PackImportEffect::CleanupPackSources => {
+                        let committed_sources: Vec<PathBuf> = validated
+                            .items
+                            .iter()
+                            .map(|item| item.canonical_source.clone())
+                            .collect();
+                        let cleanup = self.cleanup_pack_sources(
+                            &validated.download_root,
+                            &validated.canonical_source_dir,
+                            &committed_sources,
+                        );
+                        if let Some(message) = cleanup.error {
+                            let _ = pack_machine.transition(PackImportEvent::SourceCleanupFailed {
+                                remaining_sources: cleanup.remaining_files.len(),
+                                reason: message.clone(),
+                            });
+                            return Err(ImportError::PackCleanupFailed {
+                                failure: Box::new(PackCleanupFailure {
+                                    committed,
+                                    removed_source_files: cleanup.removed_files,
+                                    remaining_source_files: cleanup.remaining_files,
+                                    pruned_source_dirs: cleanup.pruned_dirs,
+                                    rescanned_directories,
+                                    jellyfin_sync_warnings,
+                                    message,
+                                }),
+                            });
+                        }
+                        removed_source_files = cleanup.removed_files;
+                        pruned_source_dirs = cleanup.pruned_dirs;
+                        next_effects
+                            .extend(pack_machine.transition(PackImportEvent::SourcesCleaned)?);
+                    }
+                }
+            }
+            pending_effects = next_effects;
+        }
+
+        let source_cleaned = matches!(
+            pack_machine.state,
+            PackImportState::Completed {
+                source_cleaned: true,
+                ..
+            }
+        );
+
+        Ok(PackImportOutcome {
+            committed,
+            source_cleaned,
+            removed_source_files,
+            pruned_source_dirs,
+            rescanned_directories,
+            jellyfin_sync_warnings,
+        })
+    }
+
+    async fn import_file_inner(
+        &self,
+        request: ImportRequest,
+        provider_id: Option<&JellyfinProviderId>,
+        post_commit: PostCommitPolicy,
+    ) -> ImportResult<ImportOutcome> {
         let canonical_library_root = self.validate_library_root(&request.library_root)?;
         let canonical_source =
             ensure_contained_in_any_root(&self.roots.download_roots, &request.source_path)?;
@@ -643,7 +1359,12 @@ impl ImportRunner {
                 ))
             })?;
 
-        let dest_path = jellyfin_destination_path(&canonical_library_root, &request.naming, ext)?;
+        let dest_path = jellyfin_destination_path_with_provider_id(
+            &canonical_library_root,
+            &request.naming,
+            provider_id,
+            ext,
+        )?;
         let stage_path = stage_path_for(&dest_path, &request.job_id)?;
         ensure_contained_within(&canonical_library_root, &stage_path)?;
 
@@ -659,6 +1380,12 @@ impl ImportRunner {
             )));
         }
 
+        let journal_mode = match post_commit {
+            PostCommitPolicy::ImmediateSyncAndCleanup => request.mode,
+            PostCommitPolicy::DeferToPackFinalization => ImportMode::Hardlink {
+                allow_copy_fallback: true,
+            },
+        };
         let mut machine = ImportMachine::planned(
             request.job_id.clone(),
             request.target.clone(),
@@ -667,7 +1394,7 @@ impl ImportRunner {
             canonical_source.to_string_lossy().into_owned(),
             stage_path.to_string_lossy().into_owned(),
             dest_path.to_string_lossy().into_owned(),
-            request.mode,
+            journal_mode,
             request.required_subtitle_languages.clone(),
             Utc::now(),
         );
@@ -858,11 +1585,16 @@ impl ImportRunner {
             });
         }
 
-        let jellyfin_sync_warning = self.sync_media_server(&mut saved_file).await;
-
-        if request.mode.removes_source() {
-            self.cleanup_source_if_move(&canonical_source)?;
-        }
+        let jellyfin_sync_warning = match post_commit {
+            PostCommitPolicy::ImmediateSyncAndCleanup => {
+                let warning = self.sync_media_server(&mut saved_file).await;
+                if request.mode.removes_source() {
+                    self.cleanup_source_if_move(&canonical_source)?;
+                }
+                warning
+            }
+            PostCommitPolicy::DeferToPackFinalization => None,
+        };
 
         let _ = machine.transition(ImportEvent::Committed, Utc::now())?;
         self.store

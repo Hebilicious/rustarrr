@@ -3,11 +3,9 @@ mod support;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Redirect;
-use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::post;
 use chrono::Utc;
 use rustarrr_domain::{ExtensionError, ExternalIds, MediaKind, MediaServer, Title};
 use rustarrr_import::{
@@ -16,121 +14,11 @@ use rustarrr_import::{
     jellyfin_destination_path,
 };
 use rustarrr_store::{MediaTarget, Store};
-use serde_json::{Value, json};
-use support::{SyntheticHdr, build_synthetic_mkv};
+use support::{
+    MockJellyfinState, SyntheticHdr, build_synthetic_mkv, mock_jellyfin_router,
+    spawn_mock_jellyfin, spawn_router,
+};
 use tempfile::tempdir;
-use tokio::net::TcpListener;
-
-#[derive(Default)]
-struct MockJellyfinState {
-    expected_token: String,
-    full_scan_hits: usize,
-    media_updates: Vec<(String, String)>,
-    items_by_path: HashMap<String, String>,
-    deleted_items: Vec<String>,
-    redirect_to: Option<String>,
-}
-
-async fn handle_full_refresh(State(state): State<Arc<Mutex<MockJellyfinState>>>) -> StatusCode {
-    state.lock().unwrap().full_scan_hits += 1;
-    StatusCode::NO_CONTENT
-}
-
-async fn handle_media_updated(
-    State(state): State<Arc<Mutex<MockJellyfinState>>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<StatusCode, Redirect> {
-    let mut guard = state.lock().unwrap();
-    if let Some(target) = guard.redirect_to.clone() {
-        return Err(Redirect::temporary(&target));
-    }
-    let token = headers
-        .get("x-emby-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if token != guard.expected_token {
-        return Ok(StatusCode::UNAUTHORIZED);
-    }
-    if let Some(updates) = body.get("Updates").and_then(Value::as_array) {
-        for entry in updates {
-            let path = entry
-                .get("Path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let kind = entry
-                .get("UpdateType")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            guard.media_updates.push((path, kind));
-        }
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn handle_items_query(
-    State(state): State<Arc<Mutex<MockJellyfinState>>>,
-    headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
-) -> (StatusCode, Json<Value>) {
-    let guard = state.lock().unwrap();
-    let token = headers
-        .get("x-emby-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if token != guard.expected_token {
-        return (StatusCode::UNAUTHORIZED, Json(json!({})));
-    }
-    let requested_path = params.get("Path").cloned().unwrap_or_default();
-    let mut items = Vec::new();
-    if let Some(id) = guard.items_by_path.get(&requested_path) {
-        items.push(json!({
-            "Id": id,
-            "Path": requested_path,
-        }));
-    }
-    items.push(json!({
-        "Id": "unrelated-item",
-        "Path": "/library/Other/Other.mkv",
-    }));
-    (StatusCode::OK, Json(json!({ "Items": items })))
-}
-
-async fn handle_delete_item(
-    State(state): State<Arc<Mutex<MockJellyfinState>>>,
-    headers: HeaderMap,
-    AxumPath(item_id): AxumPath<String>,
-) -> StatusCode {
-    let mut guard = state.lock().unwrap();
-    let token = headers
-        .get("x-emby-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if token != guard.expected_token {
-        return StatusCode::UNAUTHORIZED;
-    }
-    let existed = guard.items_by_path.values().any(|id| id == &item_id);
-    if existed {
-        guard.items_by_path.retain(|_, v| v != &item_id);
-        guard.deleted_items.push(item_id);
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::NOT_FOUND
-    }
-}
-
-async fn spawn_router(router: Router) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
-    let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.expect("serve");
-    });
-    format!("http://{addr}")
-}
 
 #[tokio::test]
 async fn jellyfin_targeted_rescan_item_sync_delete_redaction_and_redirect_guard() {
@@ -143,14 +31,7 @@ async fn jellyfin_targeted_rescan_item_sync_delete_redaction_and_redirect_guard(
         ..Default::default()
     }));
 
-    let router = Router::new()
-        .route("/Library/Refresh", post(handle_full_refresh))
-        .route("/Library/Media/Updated", post(handle_media_updated))
-        .route("/Items", get(handle_items_query))
-        .route("/Items/{item_id}", delete(handle_delete_item))
-        .with_state(state.clone());
-
-    let base_url = spawn_router(router).await;
+    let base_url = spawn_router(mock_jellyfin_router(state.clone())).await;
     let config = JellyfinConfig::new(&base_url, secret_token);
     let client = JellyfinClient::new(config.clone()).expect("build jellyfin client");
 
@@ -244,15 +125,7 @@ async fn import_runner_triggers_jellyfin_targeted_rescan_and_persists_item_id() 
         ..Default::default()
     }));
 
-    let router = Router::new()
-        .route("/Library/Refresh", post(handle_full_refresh))
-        .route("/Library/Media/Updated", post(handle_media_updated))
-        .route("/Items", get(handle_items_query))
-        .with_state(state.clone());
-
-    let base_url = spawn_router(router).await;
-    let jf_client =
-        Arc::new(JellyfinClient::new(JellyfinConfig::new(base_url, token)).expect("jf client"));
+    let jf_client = spawn_mock_jellyfin(state.clone(), token).await;
 
     let store = Store::connect_memory().await.expect("store");
     store

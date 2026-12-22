@@ -1,7 +1,11 @@
+use std::path::Component;
+
 use chrono::Utc;
 use proptest::prelude::*;
 use rustarrr_import::{
-    ImportEffect, ImportEvent, ImportMachine, ImportMode, ImportState, RecoveryObservation,
+    ImportEffect, ImportEvent, ImportMachine, ImportMode, ImportState, JellyfinProviderId,
+    MediaNaming, PackImportEffect, PackImportEvent, PackImportMachine, PackImportState,
+    RecoveryObservation, jellyfin_relative_path_with_provider_id,
 };
 use rustarrr_store::{ImportJournalRecord, MediaTarget};
 
@@ -616,6 +620,259 @@ proptest! {
                 .transition(ImportEvent::Recover(world.observation()), now)
                 .expect("terminal recovery is idempotent");
             prop_assert!(second_recovery.is_empty());
+        }
+    }
+
+    #[test]
+    fn jellyfin_provider_id_naming_sanitizes_and_prevents_traversal(
+        raw_title in ".*{0,40}",
+        year in prop::option::of(1900u16..2100u16),
+        is_movie in any::<bool>(),
+        season in 0u32..50u32,
+        episodes in prop::collection::vec(1u32..100u32, 0..4),
+        provider in prop_oneof![
+            Just(None),
+            any::<u64>().prop_map(|id| Some(JellyfinProviderId::Tmdb(id))),
+            any::<u64>().prop_map(|id| Some(JellyfinProviderId::Tvdb(id))),
+            ".*{0,24}".prop_map(|raw| Some(JellyfinProviderId::Imdb(raw))),
+            (1u64..99_999_999u64).prop_map(|n| Some(JellyfinProviderId::Imdb(format!("tt{n:07}")))),
+        ],
+    ) {
+        let title_has_safe_alnum = raw_title.chars().any(|c| c.is_ascii_alphanumeric())
+            && !raw_title.contains('\0');
+        let episodes_valid = is_movie || !episodes.is_empty();
+        let naming = if is_movie {
+            MediaNaming::Movie {
+                title: raw_title,
+                year,
+            }
+        } else {
+            MediaNaming::Episode {
+                show: raw_title,
+                season,
+                episodes,
+            }
+        };
+
+        let expected_tag: Option<Result<String, ()>> = provider.as_ref().map(|pid| match pid {
+            JellyfinProviderId::Tmdb(id) if *id > 0 => Ok(format!("[tmdbid-{id}]")),
+            JellyfinProviderId::Tvdb(id) if *id > 0 => Ok(format!("[tvdbid-{id}]")),
+            JellyfinProviderId::Imdb(raw)
+                if (9..=14).contains(&raw.len())
+                    && raw.as_bytes()[..2].eq_ignore_ascii_case(b"tt")
+                    && raw[2..].bytes().all(|b| b.is_ascii_digit())
+                    && raw[2..].bytes().any(|b| b != b'0') =>
+            {
+                Ok(format!("[imdbid-tt{}]", &raw[2..]))
+            }
+            _ => Err(()),
+        });
+
+        let result = jellyfin_relative_path_with_provider_id(&naming, provider.as_ref(), "mkv");
+        let tag_valid = !matches!(expected_tag, Some(Err(())));
+        if !tag_valid {
+            prop_assert!(result.is_err());
+        } else if title_has_safe_alnum && episodes_valid {
+            prop_assert!(
+                result.is_ok(),
+                "valid naming+provider must succeed: {:?}",
+                result
+            );
+        }
+        if let Ok(path) = result {
+            prop_assert!(path.is_relative());
+            let components: Vec<_> = path.components().collect();
+            let expected_depth = if is_movie { 2 } else { 3 };
+            prop_assert_eq!(components.len(), expected_depth);
+            for comp in &components {
+                prop_assert!(matches!(comp, Component::Normal(_)));
+            }
+            if let Some(Ok(tag)) = expected_tag {
+                let expected_suffix = format!(" {tag}");
+                let top_dir = components[0].as_os_str().to_string_lossy();
+                prop_assert!(top_dir.ends_with(&expected_suffix));
+            }
+        }
+    }
+
+    #[test]
+    fn pack_import_machine_enforces_deferred_cleanup_and_single_rescan_invariants(
+        (mode, is_hardlink_mode) in arb_mode(),
+        has_download in any::<bool>(),
+        total_items in 0usize..8usize,
+        events in prop::collection::vec(
+            prop_oneof![
+                (0usize..8usize).prop_map(|n| PackImportEvent::ValidationSucceeded { total_items: n }),
+                Just(PackImportEvent::ValidationFailed { reason: "invalid".to_owned() }),
+                (0usize..8usize).prop_map(|index| PackImportEvent::ItemCommitted { index }),
+                (0usize..8usize).prop_map(|index| PackImportEvent::ItemFailed {
+                    index,
+                    reason: "failed".to_owned(),
+                }),
+                Just(PackImportEvent::DownloadFinalized),
+                Just(PackImportEvent::DownloadFinalizationFailed {
+                    reason: "removed".to_owned(),
+                }),
+                Just(PackImportEvent::RescanFinished),
+                Just(PackImportEvent::SourcesCleaned),
+                (1usize..8usize).prop_map(|remaining_sources| PackImportEvent::SourceCleanupFailed {
+                    remaining_sources,
+                    reason: "io failure".to_owned(),
+                }),
+            ],
+            1..35,
+        ),
+    ) {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum RefPhase {
+            Validating,
+            Committing,
+            DownloadFinalize,
+            DownloadFailed,
+            Rescanning,
+            Cleaning,
+            CleanupFailed,
+            Done,
+            Failed,
+            Rejected,
+        }
+
+        let mut machine = PackImportMachine::new(mode, has_download);
+        let mut phase = RefPhase::Validating;
+        let mut total = 0usize;
+        let mut committed = 0usize;
+        let mut download_marks = 0usize;
+        let mut rescans = 0usize;
+        let mut cleanups = 0usize;
+
+        let mut all_events = vec![PackImportEvent::ValidationSucceeded { total_items }];
+        all_events.extend(events);
+
+        for event in all_events {
+            let expected_accept = match (phase, &event) {
+                (RefPhase::Validating, PackImportEvent::ValidationSucceeded { total_items: n }) => *n > 0,
+                (RefPhase::Validating, PackImportEvent::ValidationFailed { .. }) => true,
+                (RefPhase::Committing, PackImportEvent::ItemCommitted { index })
+                | (RefPhase::Committing, PackImportEvent::ItemFailed { index, .. }) => *index == committed,
+                (RefPhase::DownloadFinalize, PackImportEvent::DownloadFinalized)
+                | (RefPhase::DownloadFinalize, PackImportEvent::DownloadFinalizationFailed { .. }) => true,
+                (RefPhase::Rescanning, PackImportEvent::RescanFinished) => true,
+                (RefPhase::Cleaning, PackImportEvent::SourcesCleaned)
+                | (RefPhase::Cleaning, PackImportEvent::SourceCleanupFailed { .. }) => true,
+                _ => false,
+            };
+
+            let prev_state = machine.state.clone();
+            let actual = machine.transition(event.clone());
+            prop_assert_eq!(
+                actual.is_ok(),
+                expected_accept,
+                "event={:?} phase={:?}",
+                event,
+                phase
+            );
+
+            if !expected_accept {
+                prop_assert_eq!(&machine.state, &prev_state);
+                continue;
+            }
+
+            let effects = actual.expect("accepted by reference model");
+            match event {
+                PackImportEvent::ValidationSucceeded { total_items: n } => {
+                    total = n;
+                    phase = RefPhase::Committing;
+                    prop_assert_eq!(effects, vec![PackImportEffect::CommitItem { index: 0 }]);
+                }
+                PackImportEvent::ValidationFailed { .. } => {
+                    phase = RefPhase::Rejected;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(machine.state.is_terminal());
+                }
+                PackImportEvent::ItemCommitted { .. } => {
+                    committed += 1;
+                    if committed < total {
+                        prop_assert_eq!(effects, vec![PackImportEffect::CommitItem { index: committed }]);
+                    } else if has_download {
+                        phase = RefPhase::DownloadFinalize;
+                        download_marks += 1;
+                        prop_assert_eq!(committed, total);
+                        prop_assert_eq!(effects, vec![PackImportEffect::MarkDownloadImported]);
+                    } else {
+                        phase = RefPhase::Rescanning;
+                        rescans += 1;
+                        prop_assert_eq!(committed, total);
+                        prop_assert_eq!(effects, vec![PackImportEffect::RescanConsolidatedDirectories]);
+                    }
+                }
+                PackImportEvent::ItemFailed { .. } => {
+                    phase = RefPhase::Failed;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(machine.state.is_terminal());
+                }
+                PackImportEvent::DownloadFinalized => {
+                    phase = RefPhase::Rescanning;
+                    rescans += 1;
+                    prop_assert_eq!(committed, total);
+                    prop_assert_eq!(effects, vec![PackImportEffect::RescanConsolidatedDirectories]);
+                }
+                PackImportEvent::DownloadFinalizationFailed { .. } => {
+                    phase = RefPhase::DownloadFailed;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(machine.state.is_terminal());
+                }
+                PackImportEvent::RescanFinished => {
+                    prop_assert_eq!(committed, total);
+                    if !is_hardlink_mode {
+                        phase = RefPhase::Cleaning;
+                        cleanups += 1;
+                        prop_assert_eq!(effects, vec![PackImportEffect::CleanupPackSources]);
+                    } else {
+                        phase = RefPhase::Done;
+                        prop_assert!(effects.is_empty());
+                        prop_assert_eq!(
+                            &machine.state,
+                            &PackImportState::Completed {
+                                committed_count: committed,
+                                source_cleaned: false,
+                            }
+                        );
+                    }
+                }
+                PackImportEvent::SourcesCleaned => {
+                    phase = RefPhase::Done;
+                    prop_assert!(effects.is_empty());
+                    prop_assert_eq!(
+                        &machine.state,
+                        &PackImportState::Completed {
+                            committed_count: committed,
+                            source_cleaned: true,
+                        }
+                    );
+                }
+                PackImportEvent::SourceCleanupFailed { .. } => {
+                    phase = RefPhase::CleanupFailed;
+                    prop_assert!(effects.is_empty());
+                    prop_assert!(machine.state.is_terminal());
+                }
+            }
+
+            prop_assert!(rescans <= 1);
+            prop_assert!(download_marks <= usize::from(has_download));
+            if is_hardlink_mode
+                || matches!(
+                    phase,
+                    RefPhase::Failed | RefPhase::Rejected | RefPhase::DownloadFailed
+                )
+            {
+                prop_assert_eq!(cleanups, 0);
+            }
+            if matches!(
+                phase,
+                RefPhase::Failed | RefPhase::Rejected | RefPhase::DownloadFailed
+            ) {
+                prop_assert_eq!(rescans, 0);
+            }
         }
     }
 }

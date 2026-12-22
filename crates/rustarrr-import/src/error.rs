@@ -5,6 +5,7 @@ use rustarrr_store::StoreError;
 use thiserror::Error;
 
 use crate::delete::DeleteReport;
+use crate::importer::ImportOutcome;
 use crate::machine::TransitionError;
 
 #[derive(Debug, Error)]
@@ -57,6 +58,29 @@ pub enum ImportError {
 
     #[error("partial delete failure ({count} place(s) failed); database records preserved for retry", count = report.failures.len())]
     PartialDelete { report: Box<DeleteReport> },
+
+    #[error("pack import failed at item `{failed_job_id}` after committing {committed_count} item(s): {source}", committed_count = committed.len())]
+    PackItemFailed {
+        failed_job_id: String,
+        failed_source_path: PathBuf,
+        committed: Vec<ImportOutcome>,
+        #[source]
+        source: Box<ImportError>,
+    },
+
+    #[error("pack source cleanup failed after committing {committed_count} item(s) with {remaining_count} source file(s) remaining: {message}", committed_count = failure.committed.len(), remaining_count = failure.remaining_source_files.len(), message = failure.message)]
+    PackCleanupFailed { failure: Box<PackCleanupFailure> },
+}
+
+#[derive(Debug, Clone)]
+pub struct PackCleanupFailure {
+    pub committed: Vec<ImportOutcome>,
+    pub removed_source_files: Vec<PathBuf>,
+    pub remaining_source_files: Vec<PathBuf>,
+    pub pruned_source_dirs: Vec<PathBuf>,
+    pub rescanned_directories: Vec<PathBuf>,
+    pub jellyfin_sync_warnings: Vec<String>,
+    pub message: String,
 }
 
 pub type ImportResult<T> = Result<T, ImportError>;
