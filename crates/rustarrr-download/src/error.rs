@@ -168,18 +168,11 @@ impl DownloadError {
     pub(crate) fn into_extension_error(self) -> ExtensionError {
         match self {
             Self::Extension(ext) => ext,
-            Self::InvalidPayload(rej) => ExtensionError::InvalidInput {
-                message: format!("invalid payload: {rej}"),
-            },
-            Self::InvalidPayloadCleanupFailed {
-                rejection,
-                hash,
-                cleanup_error,
-            } => ExtensionError::InvalidInput {
-                message: format!(
-                    "invalid payload: {rejection} (remote cleanup failed for {hash}: {cleanup_error})"
-                ),
-            },
+            Self::InvalidPayload(_) | Self::InvalidPayloadCleanupFailed { .. } => {
+                ExtensionError::InvalidInput {
+                    message: self.to_string(),
+                }
+            }
             other => ExtensionError::Unavailable {
                 message: other.to_string(),
             },

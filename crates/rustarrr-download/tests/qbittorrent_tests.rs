@@ -115,9 +115,6 @@ struct MockQbitInner {
     last_ratio_limit: Option<String>,
     last_seeding_time_limit: Option<String>,
     last_sequential: Option<String>,
-    file_prio_requests: Vec<(String, String, String)>,
-    started_hashes: Vec<String>,
-    resumed_hashes: Vec<String>,
     stopped_hashes: Vec<String>,
     deleted_requests: Vec<(String, bool)>,
     action_log: Vec<String>,
@@ -318,7 +315,6 @@ async fn qbit_file_prio(
     guard
         .action_log
         .push(format!("filePrio:{hash}:{id}:{priority}"));
-    guard.file_prio_requests.push((hash, id, priority));
     StatusCode::OK
 }
 
@@ -339,7 +335,6 @@ async fn qbit_start(
     }
     if let Some(hashes) = form.get("hashes").cloned() {
         guard.action_log.push(format!("start:{hashes}"));
-        guard.started_hashes.push(hashes.clone());
         if let Some(t) = guard.torrents.get_mut(&hashes) {
             t.state = "downloading".to_owned();
         }
@@ -358,7 +353,6 @@ async fn qbit_resume(
     }
     if let Some(hashes) = form.get("hashes").cloned() {
         guard.action_log.push(format!("resume:{hashes}"));
-        guard.resumed_hashes.push(hashes.clone());
         if let Some(t) = guard.torrents.get_mut(&hashes) {
             t.state = "downloading".to_owned();
         }
@@ -463,9 +457,6 @@ async fn spawn_mock_qbit(user: &str, pass: &str) -> (String, SharedQbit) {
             last_ratio_limit: None,
             last_seeding_time_limit: None,
             last_sequential: None,
-            file_prio_requests: Vec::new(),
-            started_hashes: Vec::new(),
-            resumed_hashes: Vec::new(),
             stopped_hashes: Vec::new(),
             deleted_requests: Vec::new(),
             action_log: Vec::new(),
@@ -750,6 +741,99 @@ async fn qbittorrent_submit_with_policy_overrides_client_default_on_all_sources(
     }
 }
 
+fn qb_request(
+    guid: &str,
+    title: &str,
+    magnet_uri: Option<String>,
+    torrent_url: Option<String>,
+    info_hash: Option<String>,
+) -> DownloadRequest {
+    DownloadRequest {
+        release_guid: guid.to_owned(),
+        title: title.to_owned(),
+        magnet_uri,
+        torrent_url,
+        info_hash,
+        save_dir: None,
+        sequential: false,
+    }
+}
+
+fn seed_mock_torrent(
+    guard: &mut MockQbitInner,
+    hash: &str,
+    name: &str,
+    state: &str,
+    files: Vec<Value>,
+) {
+    guard.torrents.insert(
+        hash.to_owned(),
+        MockQbitTorrent {
+            hash: hash.to_owned(),
+            name: name.to_owned(),
+            state: state.to_owned(),
+            progress: 0.0,
+            size: 0,
+            amount_left: 0,
+            uploaded: 0,
+            seeding_time: 0,
+            content_path: format!("/downloads/{name}"),
+        },
+    );
+    guard
+        .files_by_hash
+        .insert(hash.to_owned(), MockFilesBehavior::Immediate(files));
+}
+
+async fn seed_submitting_checkpoint(
+    store: &Store,
+    id: &str,
+    title: &str,
+    magnet_uri: Option<String>,
+    torrent_url: Option<String>,
+    info_hash: Option<String>,
+    torrent_bytes: Option<&[u8]>,
+) {
+    let mut envelope = json!({
+        "request": {
+            "release_guid": id,
+            "title": title,
+            "magnet_uri": magnet_uri,
+            "torrent_url": torrent_url,
+            "info_hash": info_hash,
+            "save_dir": null,
+            "sequential": false
+        },
+        "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+    });
+    if let Some(bytes) = torrent_bytes {
+        envelope["torrent_bytes_b64"] = json!(BASE64.encode(bytes));
+    }
+    let cp = DownloadCheckpoint {
+        item: DownloadItem {
+            id: id.to_owned(),
+            protocol: DownloadProtocol::QBittorrent,
+            name: title.to_owned(),
+            state: DownloadState::Resolving,
+            progress_bps: 0,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            output_path: None,
+            error: None,
+        },
+        imported: false,
+        external_id: None,
+        orchestrator_state: Some("submitting".to_owned()),
+        failure_cause: None,
+        request: Some(envelope),
+        rerouted_from: None,
+    };
+    store
+        .upsert_download_checkpoint_atomic(&cp, None, None)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn qbittorrent_rejects_invalid_torrent_bytes_and_urls_before_torrents_add() {
     let dir = TempDir::new().unwrap();
@@ -795,86 +879,44 @@ async fn qbittorrent_rejects_invalid_torrent_bytes_and_urls_before_torrents_add(
         StartDownloadSpec::new(
             "dl_qb_mal_bytes",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-mal".to_owned(),
-                title: "Malware.Release".to_owned(),
-                magnet_uri: None,
-                torrent_url: None,
-                info_hash: None,
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request("g-mal", "Malware.Release", None, None, None),
         )
         .with_torrent_bytes(malware_bytes),
         StartDownloadSpec::new(
             "dl_qb_archive_bytes",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-arc".to_owned(),
-                title: "Archive.Release".to_owned(),
-                magnet_uri: None,
-                torrent_url: None,
-                info_hash: None,
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request("g-arc", "Archive.Release", None, None, None),
         )
         .with_torrent_bytes(archive_bytes),
         StartDownloadSpec::new(
             "dl_qb_sample_bytes",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-smp".to_owned(),
-                title: "SampleOnly.Release".to_owned(),
-                magnet_uri: None,
-                torrent_url: None,
-                info_hash: None,
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request("g-smp", "SampleOnly.Release", None, None, None),
         )
         .with_torrent_bytes(sample_only_bytes),
         StartDownloadSpec::new(
             "dl_qb_fake_pack_bytes",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-pack".to_owned(),
-                title: "FakePack.S01".to_owned(),
-                magnet_uri: None,
-                torrent_url: None,
-                info_hash: None,
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request("g-pack", "FakePack.S01", None, None, None),
         )
         .with_torrent_bytes(single_ep_bytes)
         .with_payload_expectation(PayloadExpectation::SeasonPack { min_episodes: 3 }),
         StartDownloadSpec::new(
             "dl_qb_malformed_bytes",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-bad".to_owned(),
-                title: "Malformed.Torrent".to_owned(),
-                magnet_uri: None,
-                torrent_url: None,
-                info_hash: None,
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request("g-bad", "Malformed.Torrent", None, None, None),
         )
         .with_torrent_bytes(b"not-valid-bencode".to_vec()),
         StartDownloadSpec::new(
             "dl_qb_mal_url",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-url".to_owned(),
-                title: "Malware.Url".to_owned(),
-                magnet_uri: None,
-                torrent_url: Some(format!("file://{}", url_malware_path.display())),
-                info_hash: None,
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request(
+                "g-url",
+                "Malware.Url",
+                None,
+                Some(format!("file://{}", url_malware_path.display())),
+                None,
+            ),
         ),
     ];
 
@@ -918,15 +960,13 @@ async fn qbittorrent_rejects_invalid_torrent_bytes_and_urls_before_torrents_add(
             StartDownloadSpec::new(
                 "dl_qb_valid_pack_bytes",
                 DownloadProtocol::QBittorrent,
-                DownloadRequest {
-                    release_guid: "g-valid-pack".to_owned(),
-                    title: "ValidPack".to_owned(),
-                    magnet_uri: None,
-                    torrent_url: None,
-                    info_hash: Some(valid_pack_hash.clone()),
-                    save_dir: None,
-                    sequential: false,
-                },
+                qb_request(
+                    "g-valid-pack",
+                    "ValidPack",
+                    None,
+                    None,
+                    Some(valid_pack_hash.clone()),
+                ),
             )
             .with_torrent_bytes(valid_pack_bytes)
             .with_payload_expectation(PayloadExpectation::SeasonPack { min_episodes: 2 }),
@@ -1002,15 +1042,13 @@ async fn qbittorrent_paused_magnet_valid_multi_file_deselects_samples_and_resume
             StartDownloadSpec::new(
                 "dl_qb_mag_v5",
                 DownloadProtocol::QBittorrent,
-                DownloadRequest {
-                    release_guid: "g-v5".to_owned(),
-                    title: "Show.S01".to_owned(),
-                    magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash_v5}")),
-                    torrent_url: None,
-                    info_hash: None,
-                    save_dir: None,
-                    sequential: false,
-                },
+                qb_request(
+                    "g-v5",
+                    "Show.S01",
+                    Some(format!("magnet:?xt=urn:btih:{hash_v5}")),
+                    None,
+                    None,
+                ),
             )
             .with_payload_expectation(PayloadExpectation::SeasonPack { min_episodes: 2 }),
         )
@@ -1026,15 +1064,13 @@ async fn qbittorrent_paused_magnet_valid_multi_file_deselects_samples_and_resume
             StartDownloadSpec::new(
                 "dl_qb_mag_v4",
                 DownloadProtocol::QBittorrent,
-                DownloadRequest {
-                    release_guid: "g-v4".to_owned(),
-                    title: "Movie.2025".to_owned(),
-                    magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash_v4_base32}")),
-                    torrent_url: None,
-                    info_hash: None,
-                    save_dir: None,
-                    sequential: false,
-                },
+                qb_request(
+                    "g-v4",
+                    "Movie.2025",
+                    Some(format!("magnet:?xt=urn:btih:{hash_v4_base32}")),
+                    None,
+                    None,
+                ),
             )
             .with_payload_expectation(PayloadExpectation::SingleMedia),
         )
@@ -1134,15 +1170,13 @@ async fn qbittorrent_paused_magnet_rejects_invalid_payloads_deletes_remote_and_f
                 StartDownloadSpec::new(
                     *dl_id,
                     DownloadProtocol::QBittorrent,
-                    DownloadRequest {
-                        release_guid: format!("guid-{dl_id}"),
-                        title: (*dl_id).to_owned(),
-                        magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash}")),
-                        torrent_url: None,
-                        info_hash: Some((*hash).to_owned()),
-                        save_dir: None,
-                        sequential: false,
-                    },
+                    qb_request(
+                        &format!("guid-{dl_id}"),
+                        dl_id,
+                        Some(format!("magnet:?xt=urn:btih:{hash}")),
+                        None,
+                        Some((*hash).to_owned()),
+                    ),
                 )
                 .with_payload_expectation(*expectation),
             )
@@ -1166,9 +1200,9 @@ async fn qbittorrent_paused_magnet_rejects_invalid_payloads_deletes_remote_and_f
     }
 
     let guard = mock.inner.lock().await;
-    assert!(guard.started_hashes.is_empty());
-    assert!(guard.resumed_hashes.is_empty());
-    assert!(guard.file_prio_requests.is_empty());
+    assert!(!guard.action_log.iter().any(|a| a.starts_with("start:")
+        || a.starts_with("resume:")
+        || a.starts_with("filePrio:")));
     assert!(guard.torrents.is_empty());
     for (_, hash, _, _) in &cases {
         assert!(
@@ -1203,15 +1237,13 @@ async fn qbittorrent_paused_magnet_metadata_timeout_cleans_up_remote_torrent() {
         .start_download(StartDownloadSpec::new(
             "dl_qb_mag_timeout",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-timeout".to_owned(),
-                title: "Stalled.Magnet".to_owned(),
-                magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash}")),
-                torrent_url: None,
-                info_hash: Some(hash.clone()),
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request(
+                "g-timeout",
+                "Stalled.Magnet",
+                Some(format!("magnet:?xt=urn:btih:{hash}")),
+                None,
+                Some(hash.clone()),
+            ),
         ))
         .await
         .unwrap();
@@ -1231,8 +1263,12 @@ async fn qbittorrent_paused_magnet_metadata_timeout_cleans_up_remote_torrent() {
         guard.add_flags,
         vec![(Some("true".to_owned()), Some("true".to_owned()))]
     );
-    assert!(guard.started_hashes.is_empty());
-    assert!(guard.resumed_hashes.is_empty());
+    assert!(
+        !guard
+            .action_log
+            .iter()
+            .any(|a| a.starts_with("start:") || a.starts_with("resume:"))
+    );
     assert!(
         guard.torrents.is_empty(),
         "stalled paused torrent must not be orphaned"
@@ -1251,19 +1287,12 @@ async fn qbittorrent_rejects_mismatched_magnet_hash_and_surfaces_cleanup_and_res
 
     {
         let mut guard = mock.inner.lock().await;
-        guard.torrents.insert(
-            hash_b.clone(),
-            MockQbitTorrent {
-                hash: hash_b.clone(),
-                name: "Unrelated.Existing.mkv".to_owned(),
-                state: "downloading".to_owned(),
-                progress: 0.5,
-                size: 1_000,
-                amount_left: 500,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Unrelated.Existing.mkv".to_owned(),
-            },
+        seed_mock_torrent(
+            &mut guard,
+            &hash_b,
+            "Unrelated.Existing.mkv",
+            "downloading",
+            vec![],
         );
         guard.files_by_hash.insert(
             hash_resume_fail.clone(),
@@ -1294,15 +1323,13 @@ async fn qbittorrent_rejects_mismatched_magnet_hash_and_surfaces_cleanup_and_res
         .start_download(StartDownloadSpec::new(
             "dl_qb_hash_mismatch",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-mismatch".to_owned(),
-                title: "Mismatch.Magnet".to_owned(),
-                magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash_a}")),
-                torrent_url: None,
-                info_hash: Some(hash_b.clone()),
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request(
+                "g-mismatch",
+                "Mismatch.Magnet",
+                Some(format!("magnet:?xt=urn:btih:{hash_a}")),
+                None,
+                Some(hash_b.clone()),
+            ),
         ))
         .await
         .unwrap();
@@ -1319,15 +1346,13 @@ async fn qbittorrent_rejects_mismatched_magnet_hash_and_surfaces_cleanup_and_res
         .start_download(StartDownloadSpec::new(
             "dl_qb_resume_fail",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-resume-fail".to_owned(),
-                title: "ResumeFail.Movie".to_owned(),
-                magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash_resume_fail}")),
-                torrent_url: None,
-                info_hash: Some(hash_resume_fail.clone()),
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request(
+                "g-resume-fail",
+                "ResumeFail.Movie",
+                Some(format!("magnet:?xt=urn:btih:{hash_resume_fail}")),
+                None,
+                Some(hash_resume_fail.clone()),
+            ),
         ))
         .await
         .unwrap();
@@ -1349,15 +1374,13 @@ async fn qbittorrent_rejects_mismatched_magnet_hash_and_surfaces_cleanup_and_res
         .start_download(StartDownloadSpec::new(
             "dl_qb_del_fail",
             DownloadProtocol::QBittorrent,
-            DownloadRequest {
-                release_guid: "g-del-fail".to_owned(),
-                title: "DeleteFail.Trap".to_owned(),
-                magnet_uri: Some(format!("magnet:?xt=urn:btih:{hash_del_fail}")),
-                torrent_url: None,
-                info_hash: Some(hash_del_fail.clone()),
-                save_dir: None,
-                sequential: false,
-            },
+            qb_request(
+                "g-del-fail",
+                "DeleteFail.Trap",
+                Some(format!("magnet:?xt=urn:btih:{hash_del_fail}")),
+                None,
+                Some(hash_del_fail.clone()),
+            ),
         ))
         .await
         .unwrap();
@@ -1390,170 +1413,68 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
 
     {
         let mut guard = mock.inner.lock().await;
-        guard.torrents.insert(
-            bad_hash.clone(),
-            MockQbitTorrent {
-                hash: bad_hash.clone(),
-                name: "Crashed.Trap".to_owned(),
-                state: "pausedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Crashed.Trap".to_owned(),
-            },
+        seed_mock_torrent(
+            &mut guard,
+            &bad_hash,
+            "Crashed.Trap",
+            "pausedDL",
+            vec![json!({ "index": 0, "name": "Movie.2025.lnk", "size": 2048u64, "priority": 1 })],
         );
-        guard.files_by_hash.insert(
-            bad_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
-                json!({ "index": 0, "name": "Movie.2025.lnk", "size": 2048u64, "priority": 1 }),
-            ]),
-        );
-
-        guard.torrents.insert(
-            good_hash.clone(),
-            MockQbitTorrent {
-                hash: good_hash.clone(),
-                name: "Crashed.Valid".to_owned(),
-                state: "stoppedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Crashed.Valid".to_owned(),
-            },
-        );
-        guard.files_by_hash.insert(
-            good_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
+        seed_mock_torrent(
+            &mut guard,
+            &good_hash,
+            "Crashed.Valid",
+            "stoppedDL",
+            vec![
                 json!({ "index": 0, "name": "Show.S01E01.mkv", "size": 500_000_000u64, "priority": 1 }),
                 json!({ "index": 1, "name": "Sample/sample.mkv", "size": 10_000_000u64, "priority": 1 }),
-            ]),
+            ],
         );
-
-        guard.torrents.insert(
-            unknown_state_hash.clone(),
-            MockQbitTorrent {
-                hash: unknown_state_hash.clone(),
-                name: "Crashed.UnknownState".to_owned(),
-                state: "unknownState".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Crashed.UnknownState".to_owned(),
-            },
+        seed_mock_torrent(
+            &mut guard,
+            &unknown_state_hash,
+            "Crashed.UnknownState",
+            "unknownState",
+            vec![json!({ "index": 0, "name": "Trap.exe", "size": 4096u64, "priority": 1 })],
         );
-        guard.files_by_hash.insert(
-            unknown_state_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
-                json!({ "index": 0, "name": "Trap.exe", "size": 4096u64, "priority": 1 }),
-            ]),
+        seed_mock_torrent(
+            &mut guard,
+            &unrelated_existing_hash,
+            "Unrelated.Paused.Torrent",
+            "pausedDL",
+            vec![json!({ "index": 0, "name": "NotVideo.zip", "size": 4096u64, "priority": 1 })],
         );
-
-        guard.torrents.insert(
-            unrelated_existing_hash.clone(),
-            MockQbitTorrent {
-                hash: unrelated_existing_hash.clone(),
-                name: "Unrelated.Paused.Torrent".to_owned(),
-                state: "pausedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Unrelated.Paused.Torrent".to_owned(),
-            },
+        seed_mock_torrent(
+            &mut guard,
+            &same_title_unrelated_hash,
+            "Shared.Title.Release",
+            "pausedDL",
+            vec![json!({ "index": 0, "name": "Other.exe", "size": 4096u64, "priority": 1 })],
         );
-        guard.files_by_hash.insert(
-            unrelated_existing_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
-                json!({ "index": 0, "name": "NotVideo.zip", "size": 4096u64, "priority": 1 }),
-            ]),
-        );
-
-        guard.torrents.insert(
-            same_title_unrelated_hash.clone(),
-            MockQbitTorrent {
-                hash: same_title_unrelated_hash.clone(),
-                name: "Shared.Title.Release".to_owned(),
-                state: "pausedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Shared.Title.Release".to_owned(),
-            },
-        );
-        guard.files_by_hash.insert(
-            same_title_unrelated_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
-                json!({ "index": 0, "name": "Other.exe", "size": 4096u64, "priority": 1 }),
-            ]),
-        );
-        guard.torrents.insert(
-            url_magnet_hash.clone(),
-            MockQbitTorrent {
-                hash: url_magnet_hash.clone(),
-                name: "Different.Name.On.Client".to_owned(),
-                state: "pausedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/UrlMagnet.mkv".to_owned(),
-            },
-        );
-        guard.files_by_hash.insert(
-            url_magnet_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
+        seed_mock_torrent(
+            &mut guard,
+            &url_magnet_hash,
+            "Different.Name.On.Client",
+            "pausedDL",
+            vec![
                 json!({ "index": 0, "name": "UrlMagnet.mkv", "size": 900_000_000u64, "priority": 1 }),
-            ]),
+            ],
         );
-        guard.torrents.insert(
-            hash_bytes_a.clone(),
-            MockQbitTorrent {
-                hash: hash_bytes_a.clone(),
-                name: "BytesPrecedence.Movie.mkv".to_owned(),
-                state: "pausedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/BytesPrecedence.Movie.mkv".to_owned(),
-            },
-        );
-        guard.files_by_hash.insert(
-            hash_bytes_a.clone(),
-            MockFilesBehavior::Immediate(vec![
+        seed_mock_torrent(
+            &mut guard,
+            &hash_bytes_a,
+            "BytesPrecedence.Movie.mkv",
+            "pausedDL",
+            vec![
                 json!({ "index": 0, "name": "BytesPrecedence.Movie.mkv", "size": 2_000_000u64, "priority": 1 }),
-            ]),
+            ],
         );
-        guard.torrents.insert(
-            url_magnet_b_hash.clone(),
-            MockQbitTorrent {
-                hash: url_magnet_b_hash.clone(),
-                name: "Unrelated.UrlMagnetB".to_owned(),
-                state: "pausedDL".to_owned(),
-                progress: 0.0,
-                size: 0,
-                amount_left: 0,
-                uploaded: 0,
-                seeding_time: 0,
-                content_path: "/downloads/Unrelated.UrlMagnetB".to_owned(),
-            },
-        );
-        guard.files_by_hash.insert(
-            url_magnet_b_hash.clone(),
-            MockFilesBehavior::Immediate(vec![
-                json!({ "index": 0, "name": "TrapB.exe", "size": 4096u64, "priority": 1 }),
-            ]),
+        seed_mock_torrent(
+            &mut guard,
+            &url_magnet_b_hash,
+            "Unrelated.UrlMagnetB",
+            "pausedDL",
+            vec![json!({ "index": 0, "name": "TrapB.exe", "size": 4096u64, "priority": 1 })],
         );
     }
 
@@ -1574,148 +1495,47 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
             "Crashed.Mismatch",
         ),
     ] {
-        let cp = DownloadCheckpoint {
-            item: DownloadItem {
-                id: id.to_owned(),
-                protocol: DownloadProtocol::QBittorrent,
-                name: title.to_owned(),
-                state: DownloadState::Resolving,
-                progress_bps: 0,
-                total_bytes: 0,
-                downloaded_bytes: 0,
-                output_path: None,
-                error: None,
-            },
-            imported: false,
-            external_id: None,
-            orchestrator_state: Some("submitting".to_owned()),
-            failure_cause: None,
-            request: Some(json!({
-                "request": {
-                    "release_guid": id,
-                    "title": title,
-                    "magnet_uri": format!("magnet:?xt=urn:btih:{magnet_hash}"),
-                    "torrent_url": null,
-                    "info_hash": req_info_hash,
-                    "save_dir": null,
-                    "sequential": false
-                },
-                "seeding_policy": { "_tag": "move_and_remove_at_zero" }
-            })),
-            rerouted_from: None,
-        };
-        store
-            .upsert_download_checkpoint_atomic(&cp, None, None)
-            .await
-            .unwrap();
+        seed_submitting_checkpoint(
+            &store,
+            id,
+            title,
+            Some(format!("magnet:?xt=urn:btih:{magnet_hash}")),
+            None,
+            Some(req_info_hash.clone()),
+            None,
+        )
+        .await;
     }
-
-    let url_magnet_cp = DownloadCheckpoint {
-        item: DownloadItem {
-            id: "dl_recover_url_magnet".to_owned(),
-            protocol: DownloadProtocol::QBittorrent,
-            name: "Shared.Title.Release".to_owned(),
-            state: DownloadState::Resolving,
-            progress_bps: 0,
-            total_bytes: 0,
-            downloaded_bytes: 0,
-            output_path: None,
-            error: None,
-        },
-        imported: false,
-        external_id: None,
-        orchestrator_state: Some("submitting".to_owned()),
-        failure_cause: None,
-        request: Some(json!({
-            "request": {
-                "release_guid": "dl_recover_url_magnet",
-                "title": "Shared.Title.Release",
-                "magnet_uri": null,
-                "torrent_url": format!("magnet:?xt=urn:btih:{url_magnet_base32}"),
-                "info_hash": null,
-                "save_dir": null,
-                "sequential": false
-            },
-            "seeding_policy": { "_tag": "move_and_remove_at_zero" }
-        })),
-        rerouted_from: None,
-    };
-    store
-        .upsert_download_checkpoint_atomic(&url_magnet_cp, None, None)
-        .await
-        .unwrap();
-
-    let bytes_precedence_cp = DownloadCheckpoint {
-        item: DownloadItem {
-            id: "dl_recover_bytes_precedence".to_owned(),
-            protocol: DownloadProtocol::QBittorrent,
-            name: "BytesPrecedence.Movie.mkv".to_owned(),
-            state: DownloadState::Resolving,
-            progress_bps: 0,
-            total_bytes: 0,
-            downloaded_bytes: 0,
-            output_path: None,
-            error: None,
-        },
-        imported: false,
-        external_id: None,
-        orchestrator_state: Some("submitting".to_owned()),
-        failure_cause: None,
-        request: Some(json!({
-            "request": {
-                "release_guid": "dl_recover_bytes_precedence",
-                "title": "BytesPrecedence.Movie.mkv",
-                "magnet_uri": null,
-                "torrent_url": format!("magnet:?xt=urn:btih:{url_magnet_b_hash}"),
-                "info_hash": null,
-                "save_dir": null,
-                "sequential": false
-            },
-            "torrent_bytes_b64": BASE64.encode(&bytes_a),
-            "seeding_policy": { "_tag": "move_and_remove_at_zero" }
-        })),
-        rerouted_from: None,
-    };
-    store
-        .upsert_download_checkpoint_atomic(&bytes_precedence_cp, None, None)
-        .await
-        .unwrap();
-
-    let malformed_bytes_cp = DownloadCheckpoint {
-        item: DownloadItem {
-            id: "dl_recover_malformed_bytes".to_owned(),
-            protocol: DownloadProtocol::QBittorrent,
-            name: "MalformedBytes.Release".to_owned(),
-            state: DownloadState::Resolving,
-            progress_bps: 0,
-            total_bytes: 0,
-            downloaded_bytes: 0,
-            output_path: None,
-            error: None,
-        },
-        imported: false,
-        external_id: None,
-        orchestrator_state: Some("submitting".to_owned()),
-        failure_cause: None,
-        request: Some(json!({
-            "request": {
-                "release_guid": "dl_recover_malformed_bytes",
-                "title": "MalformedBytes.Release",
-                "magnet_uri": format!("magnet:?xt=urn:btih:{url_magnet_b_hash}"),
-                "torrent_url": null,
-                "info_hash": mismatch_magnet_hash,
-                "save_dir": null,
-                "sequential": false
-            },
-            "torrent_bytes_b64": BASE64.encode(b"not-valid-bencode"),
-            "seeding_policy": { "_tag": "move_and_remove_at_zero" }
-        })),
-        rerouted_from: None,
-    };
-    store
-        .upsert_download_checkpoint_atomic(&malformed_bytes_cp, None, None)
-        .await
-        .unwrap();
+    seed_submitting_checkpoint(
+        &store,
+        "dl_recover_url_magnet",
+        "Shared.Title.Release",
+        None,
+        Some(format!("magnet:?xt=urn:btih:{url_magnet_base32}")),
+        None,
+        None,
+    )
+    .await;
+    seed_submitting_checkpoint(
+        &store,
+        "dl_recover_bytes_precedence",
+        "BytesPrecedence.Movie.mkv",
+        None,
+        Some(format!("magnet:?xt=urn:btih:{url_magnet_b_hash}")),
+        None,
+        Some(&bytes_a),
+    )
+    .await;
+    seed_submitting_checkpoint(
+        &store,
+        "dl_recover_malformed_bytes",
+        "MalformedBytes.Release",
+        Some(format!("magnet:?xt=urn:btih:{url_magnet_b_hash}")),
+        None,
+        Some(mismatch_magnet_hash),
+        Some(b"not-valid-bencode"),
+    )
+    .await;
 
     let client = Arc::new(
         QBittorrentClient::new(QBittorrentConfig::new(
@@ -1728,94 +1548,52 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
     let orch = DownloadOrchestrator::new(store, dir.path()).with_qbittorrent(client);
     let _ = orch.resume_from_store().await.unwrap();
 
-    let bad = orch.get_snapshot("dl_recover_bad").await.unwrap();
-    assert_eq!(bad.state, OrchestratorState::Failed);
-    assert!(matches!(
-        bad.failure_cause,
-        Some(DownloadFailureCause::InvalidPayload { .. })
-    ));
-
-    let unknown = orch.get_snapshot("dl_recover_unknown").await.unwrap();
-    assert_eq!(unknown.state, OrchestratorState::Failed);
-    assert!(matches!(
-        unknown.failure_cause,
-        Some(DownloadFailureCause::InvalidPayload { .. })
-    ));
-
-    let mismatch = orch.get_snapshot("dl_recover_mismatch").await.unwrap();
-    assert_eq!(mismatch.state, OrchestratorState::Failed);
-
-    let good = orch.get_snapshot("dl_recover_good").await.unwrap();
-    assert_eq!(good.state, OrchestratorState::Active);
-    assert_eq!(good.external_id.as_deref(), Some(good_hash.as_str()));
-
-    let url_mag = orch.get_snapshot("dl_recover_url_magnet").await.unwrap();
-    assert_eq!(url_mag.state, OrchestratorState::Active);
+    for id in [
+        "dl_recover_bad",
+        "dl_recover_unknown",
+        "dl_recover_malformed_bytes",
+    ] {
+        let snap = orch.get_snapshot(id).await.unwrap();
+        assert_eq!(snap.state, OrchestratorState::Failed, "case {id}");
+        assert!(matches!(
+            snap.failure_cause,
+            Some(DownloadFailureCause::InvalidPayload { .. })
+        ));
+    }
     assert_eq!(
-        url_mag.external_id.as_deref(),
-        Some(url_magnet_hash.as_str())
+        orch.get_snapshot("dl_recover_mismatch")
+            .await
+            .unwrap()
+            .state,
+        OrchestratorState::Failed
     );
-
-    let bytes_prec = orch
-        .get_snapshot("dl_recover_bytes_precedence")
-        .await
-        .unwrap();
-    assert_eq!(bytes_prec.state, OrchestratorState::Active);
-    assert_eq!(
-        bytes_prec.external_id.as_deref(),
-        Some(hash_bytes_a.as_str())
-    );
-
-    let malformed_bytes = orch
-        .get_snapshot("dl_recover_malformed_bytes")
-        .await
-        .unwrap();
-    assert_eq!(malformed_bytes.state, OrchestratorState::Failed);
-    assert!(matches!(
-        malformed_bytes.failure_cause,
-        Some(DownloadFailureCause::InvalidPayload { .. })
-    ));
+    for (id, expected_hash) in [
+        ("dl_recover_good", &good_hash),
+        ("dl_recover_url_magnet", &url_magnet_hash),
+        ("dl_recover_bytes_precedence", &hash_bytes_a),
+    ] {
+        let snap = orch.get_snapshot(id).await.unwrap();
+        assert_eq!(snap.state, OrchestratorState::Active, "case {id}");
+        assert_eq!(snap.external_id.as_deref(), Some(expected_hash.as_str()));
+    }
 
     let guard = mock.inner.lock().await;
     assert!(guard.added_magnets.is_empty());
-    assert!(guard.deleted_requests.contains(&(bad_hash.clone(), true)));
-    assert!(!guard.torrents.contains_key(&bad_hash));
-    assert!(
-        guard
-            .deleted_requests
-            .contains(&(unknown_state_hash.clone(), true))
-    );
-    assert!(!guard.torrents.contains_key(&unknown_state_hash));
-    assert!(
-        guard.torrents.contains_key(&unrelated_existing_hash),
-        "mismatched recovery checkpoint must never inspect or delete an unrelated torrent"
-    );
-    assert!(
-        !guard
-            .deleted_requests
-            .iter()
-            .any(|(h, _)| h == &unrelated_existing_hash)
-    );
-    assert!(
-        guard.torrents.contains_key(&same_title_unrelated_hash),
-        "torrent_url magnet recovery must match by canonical hash instead of falling back to title"
-    );
-    assert!(
-        !guard
-            .deleted_requests
-            .iter()
-            .any(|(h, _)| h == &same_title_unrelated_hash)
-    );
-    assert!(
-        guard.torrents.contains_key(&url_magnet_b_hash),
-        "recovery with torrent_bytes must follow bytes precedence and leave url-magnet torrent untouched"
-    );
-    assert!(
-        !guard
-            .deleted_requests
-            .iter()
-            .any(|(h, _)| h == &url_magnet_b_hash)
-    );
+    for deleted in [&bad_hash, &unknown_state_hash] {
+        assert!(guard.deleted_requests.contains(&(deleted.clone(), true)));
+        assert!(!guard.torrents.contains_key(deleted));
+    }
+    for untouched in [
+        &unrelated_existing_hash,
+        &same_title_unrelated_hash,
+        &url_magnet_b_hash,
+    ] {
+        assert!(
+            guard.torrents.contains_key(untouched),
+            "unrelated torrent {untouched} must remain untouched during recovery"
+        );
+        assert!(!guard.deleted_requests.iter().any(|(h, _)| h == untouched));
+    }
     assert_eq!(
         guard
             .action_log

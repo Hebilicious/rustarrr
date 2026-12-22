@@ -769,64 +769,63 @@ impl DownloadOrchestrator {
             self.persist_job(job, None).await?;
         }
 
-        if job.machine.protocol() == DownloadProtocol::QBittorrent
-            && let Err(err) = job.validate_qbit_identity()
-        {
-            return self
-                .record_client_failure(job, qb_error_to_failure_cause(&err))
-                .await;
-        }
-
-        if (reconcile_first || was_submitting)
-            && job.machine.external_id().is_none()
-            && let Some(reconciled) = self.reconcile_existing_on_backend(job).await?
-        {
-            let adopted_id = match reconciled {
-                ReconciledBackend::Adopted { external_id } => external_id,
-                ReconciledBackend::NeedsQBitVerification { external_id } => {
-                    let qb =
-                        self.qbittorrent
-                            .as_ref()
-                            .ok_or(DownloadError::ClientNotConfigured(
-                                DownloadProtocol::QBittorrent,
-                            ))?;
-                    match qb
-                        .verify_existing_torrent(&external_id, job.payload_expectation)
-                        .await
-                    {
-                        Ok(verified_hash) => verified_hash,
-                        Err(err) => {
-                            let cause = qb_error_to_failure_cause(&err);
-                            return self.record_client_failure(job, cause).await;
+        if (reconcile_first || was_submitting) && job.machine.external_id().is_none() {
+            if job.machine.protocol() == DownloadProtocol::QBittorrent
+                && let Err(err) = job.validate_qbit_identity()
+            {
+                return self
+                    .record_client_failure(job, qb_error_to_failure_cause(&err))
+                    .await;
+            }
+            if let Some(reconciled) = self.reconcile_existing_on_backend(job).await? {
+                let adopted_id =
+                    match reconciled {
+                        ReconciledBackend::Adopted { external_id } => external_id,
+                        ReconciledBackend::NeedsQBitVerification { external_id } => {
+                            let qb = self.qbittorrent.as_ref().ok_or(
+                                DownloadError::ClientNotConfigured(DownloadProtocol::QBittorrent),
+                            )?;
+                            match qb
+                                .verify_existing_torrent(&external_id, job.payload_expectation)
+                                .await
+                            {
+                                Ok(verified_hash) => verified_hash,
+                                Err(err) => {
+                                    let cause = qb_error_to_failure_cause(&err);
+                                    return self.record_client_failure(job, cause).await;
+                                }
+                            }
                         }
-                    }
-                }
-                ReconciledBackend::RemoteError { detail } => {
-                    return self
-                        .record_client_failure(job, DownloadFailureCause::ClientError { detail })
-                        .await;
-                }
-            };
-            let waiting_cache = job.machine.protocol() == DownloadProtocol::RealDebrid;
-            let _ = job.machine.apply(OrchestratorEvent::Submitted {
-                external_id: adopted_id.clone(),
-                waiting_cache,
-            })?;
-            self.persist_job(
-                job,
-                Some((
-                    "download.progressed",
-                    json!({
-                        "download_id": job.download_id,
-                        "state": job.machine.state(),
-                        "protocol": job.machine.protocol(),
-                        "external_id": adopted_id,
-                        "reconciled": true,
-                    }),
-                )),
-            )
-            .await?;
-            return Ok(false);
+                        ReconciledBackend::RemoteError { detail } => {
+                            return self
+                                .record_client_failure(
+                                    job,
+                                    DownloadFailureCause::ClientError { detail },
+                                )
+                                .await;
+                        }
+                    };
+                let waiting_cache = job.machine.protocol() == DownloadProtocol::RealDebrid;
+                let _ = job.machine.apply(OrchestratorEvent::Submitted {
+                    external_id: adopted_id.clone(),
+                    waiting_cache,
+                })?;
+                self.persist_job(
+                    job,
+                    Some((
+                        "download.progressed",
+                        json!({
+                            "download_id": job.download_id,
+                            "state": job.machine.state(),
+                            "protocol": job.machine.protocol(),
+                            "external_id": adopted_id,
+                            "reconciled": true,
+                        }),
+                    )),
+                )
+                .await?;
+                return Ok(false);
+            }
         }
 
         if job.machine.protocol() == DownloadProtocol::RealDebrid

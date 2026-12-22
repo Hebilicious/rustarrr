@@ -24,9 +24,7 @@ pub use payload::{
 pub use plays_cache::{
     ActivePlayGuard, EvictionOutcome, PlayEntryRecord, PlayStreamSession, PlaysCacheManager,
 };
-pub use qbittorrent::{
-    QBitSeedingOutcome, QBitTorrentFile, QBitTorrentInfo, QBittorrentClient, QBittorrentConfig,
-};
+pub use qbittorrent::{QBitSeedingOutcome, QBitTorrentInfo, QBittorrentClient, QBittorrentConfig};
 pub use real_debrid::{
     DEFAULT_REAL_DEBRID_BASE_URL, RdAddTorrentResponse, RdTorrentFile, RdTorrentInfo,
     RdTorrentPhase, RdUnrestrictedLink, RealDebridClient, RealDebridConfig, classify_rd_info,
