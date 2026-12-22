@@ -867,10 +867,11 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
             }
             _ => false,
         };
-        let prefix_allowed = i == 0
-            || !prev_sep.is_some_and(is_inline)
-            || next_sep.is_some_and(|s| s.contains(':'))
-            || (prev_is_lang && (prev_sep == next_sep || next_binds_tighter));
+        let prefix_allowed = !prev_binds_tighter
+            && (i == 0
+                || !prev_sep.is_some_and(is_inline)
+                || next_sep.is_some_and(|s| s.contains(':'))
+                || (prev_is_lang && (prev_sep == next_sep || next_binds_tighter)));
         let next_inline = i + 1 < spans.len()
             && next_sep.is_some_and(is_inline)
             && is_known_lang_or_sub_code(&spans[i + 1].2)
@@ -878,17 +879,19 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
                 && is_inline(&raw_title[spans[i + 1].1..spans[i + 2].0])
                 && is_sub_word(&spans[i + 2].2));
         if tok != "subbed" && prefix_allowed && next_inline {
-            let hyphen_only = next_sep == Some("-");
+            let tight_sep = match next_sep {
+                Some("-") => Some("-"),
+                Some("_") if next_binds_tighter => Some("_"),
+                _ => None,
+            };
             let mut j = i + 1;
             while j < spans.len()
                 && is_known_lang_or_sub_code(&spans[j].2)
                 && if j == i + 1 {
                     next_sep.is_some_and(is_inline)
-                } else if hyphen_only {
-                    matches!(
-                        &raw_title[spans[j - 1].1..spans[j].0],
-                        "-" | "/" | "+" | "&"
-                    )
+                } else if let Some(ts) = tight_sep {
+                    let sep = &raw_title[spans[j - 1].1..spans[j].0];
+                    sep == ts || matches!(sep, "/" | "+" | "&")
                 } else {
                     is_inline(&raw_title[spans[j - 1].1..spans[j].0])
                 }
