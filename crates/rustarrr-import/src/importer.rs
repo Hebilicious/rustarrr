@@ -1331,9 +1331,9 @@ impl ImportRunner {
 
     pub async fn retry_pack_source_cleanup(
         &self,
-        failure: &PackCleanupFailure,
+        failure: PackCleanupFailure,
     ) -> ImportResult<PackImportOutcome> {
-        let mut pack_machine = failure.retry_machine.clone().ok_or_else(|| {
+        let mut pack_machine = failure.retry_machine.ok_or_else(|| {
             ImportError::InvalidInput(
                 "pack failure is not eligible for source cleanup retry".to_owned(),
             )
@@ -1348,7 +1348,8 @@ impl ImportRunner {
                 },
             )?;
 
-        let mut verified_committed_sources = HashSet::with_capacity(failure.committed.len());
+        let mut verified_committed_sources: HashMap<PathBuf, (u64, u32)> =
+            HashMap::with_capacity(failure.committed.len());
         for outcome in &failure.committed {
             let Some(journal) = self.store.get_import_journal(&outcome.job_id).await? else {
                 return Err(ImportError::InvalidInput(format!(
@@ -1364,15 +1365,43 @@ impl ImportRunner {
                     outcome.job_id, outcome.media_file.id
                 )));
             }
-            verified_committed_sources.insert(PathBuf::from(journal.source_path));
+            let (Some(expected_size), Some(expected_crc)) =
+                (journal.source_size_bytes, journal.source_crc32)
+            else {
+                return Err(ImportError::InvalidInput(format!(
+                    "committed pack journal `{}` is missing source checksum metadata",
+                    outcome.job_id
+                )));
+            };
+            verified_committed_sources.insert(
+                PathBuf::from(journal.source_path),
+                (expected_size, expected_crc),
+            );
         }
 
         for remaining in &failure.remaining_source_files {
-            if !verified_committed_sources.contains(remaining) {
+            let Some(&(expected_size, expected_crc)) = verified_committed_sources.get(remaining)
+            else {
                 return Err(ImportError::InvalidInput(format!(
                     "refusing to delete unverified source `{}` during pack cleanup retry",
                     remaining.display()
                 )));
+            };
+            if let Ok(meta) = std::fs::symlink_metadata(remaining) {
+                if meta.file_type().is_symlink() {
+                    return Err(ImportError::PathContainment {
+                        path: remaining.clone(),
+                    });
+                }
+                let (actual_size, actual_crc) = crc32_file_async(remaining.clone()).await?;
+                if actual_size != expected_size || actual_crc != expected_crc {
+                    return Err(ImportError::ChecksumMismatch {
+                        expected: expected_crc,
+                        actual: actual_crc,
+                        expected_size,
+                        actual_size,
+                    });
+                }
             }
         }
 
@@ -1381,10 +1410,9 @@ impl ImportRunner {
             &canonical_source_dir,
             &failure.remaining_source_files,
         );
-        let mut all_removed = failure.removed_source_files.clone();
+        let mut all_removed = failure.removed_source_files;
         all_removed.extend(cleanup.removed_files);
-        let mut all_pruned: BTreeSet<PathBuf> =
-            failure.pruned_source_dirs.iter().cloned().collect();
+        let mut all_pruned: BTreeSet<PathBuf> = failure.pruned_source_dirs.into_iter().collect();
         all_pruned.extend(cleanup.pruned_dirs);
 
         if let Some(message) = cleanup.error {
@@ -1395,12 +1423,12 @@ impl ImportRunner {
             return Err(ImportError::PackCleanupFailed {
                 failure: Box::new(PackCleanupFailure {
                     source_dir: canonical_source_dir,
-                    committed: failure.committed.clone(),
+                    committed: failure.committed,
                     removed_source_files: all_removed,
                     remaining_source_files: cleanup.remaining_files,
                     pruned_source_dirs: all_pruned.into_iter().collect(),
-                    rescanned_directories: failure.rescanned_directories.clone(),
-                    jellyfin_sync_warnings: failure.jellyfin_sync_warnings.clone(),
+                    rescanned_directories: failure.rescanned_directories,
+                    jellyfin_sync_warnings: failure.jellyfin_sync_warnings,
                     message,
                     retry_machine: Some(pack_machine),
                 }),
@@ -1409,12 +1437,12 @@ impl ImportRunner {
 
         let _ = pack_machine.transition(PackImportEvent::SourcesCleaned)?;
         Ok(PackImportOutcome {
-            committed: failure.committed.clone(),
+            committed: failure.committed,
             source_cleaned: true,
             removed_source_files: all_removed,
             pruned_source_dirs: all_pruned.into_iter().collect(),
-            rescanned_directories: failure.rescanned_directories.clone(),
-            jellyfin_sync_warnings: failure.jellyfin_sync_warnings.clone(),
+            rescanned_directories: failure.rescanned_directories,
+            jellyfin_sync_warnings: failure.jellyfin_sync_warnings,
         })
     }
 

@@ -393,7 +393,7 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         "frieren",
         "Frieren",
         MediaKind::Anime,
-        &[(1, &[1, 2, 3, 4]), (2, &[1, 2])],
+        &[(1, &[1, 2, 3, 4]), (2, &[1, 2, 3])],
     )
     .await;
     seed_pack_download(
@@ -624,8 +624,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
             .import_pack_directory(PackImportRequest {
                 source_dir: retry_pack.clone(),
                 download_id: None,
-                library_root: lib_root,
-                provider_id: Some(provider),
+                library_root: lib_root.clone(),
+                provider_id: Some(provider.clone()),
                 mode: ImportMode::MoveAndRemove,
                 replace_existing: false,
                 items: vec![PackImportItem {
@@ -650,15 +650,16 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
             .expect("restore pack dir permissions");
 
         let failure = match cleanup_err {
-            ImportError::PackCleanupFailed { failure } => failure,
+            ImportError::PackCleanupFailed { failure } => *failure,
             other => panic!("expected PackCleanupFailed, got {other:?}"),
         };
-        assert_eq!(failure.committed.len(), 1);
-        assert_eq!(failure.remaining_source_files.len(), 1);
+        assert!(failure.can_retry_source_cleanup());
+        assert_eq!(failure.committed().len(), 1);
+        assert_eq!(failure.remaining_source_files().len(), 1);
         assert!(retry_ep.exists());
 
         let retried = runner
-            .retry_pack_source_cleanup(&failure)
+            .retry_pack_source_cleanup(failure)
             .await
             .expect("verified cleanup retry succeeds");
         assert!(retried.source_cleaned);
@@ -666,6 +667,70 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         assert_eq!(retried.removed_source_files.len(), 1);
         assert!(!retry_ep.exists());
         assert!(!retry_pack.exists());
+
+        let replaced_pack = dl_root.join("Retry.Replaced.Pack");
+        std::fs::create_dir_all(&replaced_pack).expect("replaced pack");
+        let replaced_ep = replaced_pack.join("Frieren.S02E03.mkv");
+        std::fs::write(
+            &replaced_ep,
+            build_synthetic_mkv(
+                "V_MPEGH/ISO/HEVC",
+                1920,
+                1080,
+                60_000.0,
+                SyntheticHdr::Sdr,
+                32,
+            ),
+        )
+        .expect("write replaced ep");
+        std::fs::set_permissions(&replaced_pack, std::fs::Permissions::from_mode(0o555))
+            .expect("make replaced pack read-only");
+
+        let replaced_err = runner
+            .import_pack_directory(PackImportRequest {
+                source_dir: replaced_pack.clone(),
+                download_id: None,
+                library_root: lib_root,
+                provider_id: Some(provider),
+                mode: ImportMode::MoveAndRemove,
+                replace_existing: false,
+                items: vec![PackImportItem {
+                    job_id: "pack-s2e03".to_owned(),
+                    target: MediaTarget::Episode {
+                        id: "frieren-s02e03".to_owned(),
+                    },
+                    media_file_id: "mf-frieren-s02e03".to_owned(),
+                    source_path: replaced_ep.clone(),
+                    naming: MediaNaming::Episode {
+                        show: "Frieren".to_owned(),
+                        season: 2,
+                        episodes: vec![3],
+                    },
+                    required_subtitle_languages: vec![],
+                }],
+            })
+            .await
+            .expect_err("read-only replaced pack must fail cleanup");
+
+        std::fs::set_permissions(&replaced_pack, std::fs::Permissions::from_mode(0o755))
+            .expect("restore replaced pack permissions");
+
+        let replaced_failure = match replaced_err {
+            ImportError::PackCleanupFailed { failure } => *failure,
+            other => panic!("expected PackCleanupFailed, got {other:?}"),
+        };
+        let replacement_bytes = b"newer uncommitted download content";
+        std::fs::write(&replaced_ep, replacement_bytes).expect("replace file contents");
+
+        let mismatch_err = runner
+            .retry_pack_source_cleanup(replaced_failure)
+            .await
+            .expect_err("retry must refuse deleting replaced content");
+        assert!(matches!(mismatch_err, ImportError::ChecksumMismatch { .. }));
+        assert_eq!(
+            std::fs::read(&replaced_ep).expect("read preserved replacement"),
+            replacement_bytes
+        );
     }
 }
 
