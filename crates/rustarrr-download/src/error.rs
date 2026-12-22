@@ -144,6 +144,12 @@ pub enum DownloadError {
     InvalidConfig(String),
     #[error("invalid payload: {0}")]
     InvalidPayload(#[from] PayloadRejection),
+    #[error("invalid payload: {rejection} (remote cleanup failed for {hash}: {cleanup_error})")]
+    InvalidPayloadCleanupFailed {
+        rejection: PayloadRejection,
+        hash: String,
+        cleanup_error: String,
+    },
     #[error("store error: {0}")]
     Store(#[from] rustarrr_store::StoreError),
     #[error("policy error: {0}")]
@@ -164,6 +170,15 @@ impl DownloadError {
             Self::Extension(ext) => ext,
             Self::InvalidPayload(rej) => ExtensionError::InvalidInput {
                 message: format!("invalid payload: {rej}"),
+            },
+            Self::InvalidPayloadCleanupFailed {
+                rejection,
+                hash,
+                cleanup_error,
+            } => ExtensionError::InvalidInput {
+                message: format!(
+                    "invalid payload: {rejection} (remote cleanup failed for {hash}: {cleanup_error})"
+                ),
             },
             other => ExtensionError::Unavailable {
                 message: other.to_string(),

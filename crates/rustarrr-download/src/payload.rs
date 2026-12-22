@@ -222,6 +222,7 @@ pub fn inspect_torrent_files(
 
 pub(crate) struct InspectedTorrentBytes {
     pub info_hash: String,
+    pub selected_ids: Vec<u64>,
     pub unselected_ids: Vec<u64>,
 }
 
@@ -256,6 +257,7 @@ pub(crate) fn inspect_torrent_bytes_detailed(
     let unselected_ids = unselected_file_ids(&files, &selected_ids);
     Ok(InspectedTorrentBytes {
         info_hash: parsed.info_hash.as_string(),
+        selected_ids,
         unselected_ids,
     })
 }
@@ -265,19 +267,8 @@ pub fn inspect_torrent_bytes(
     expectation: PayloadExpectation,
     min_large_pack_video_bytes: u64,
 ) -> Result<Vec<u64>, PayloadRejection> {
-    let parsed =
-        librqbit::torrent_from_bytes(bytes).map_err(|err| PayloadRejection::MalformedTorrent {
-            detail: err.to_string(),
-        })?;
-    let validated =
-        parsed
-            .info
-            .data
-            .validate()
-            .map_err(|err| PayloadRejection::MalformedTorrent {
-                detail: err.to_string(),
-            })?;
-    inspect_validated_torrent_info(&validated, expectation, min_large_pack_video_bytes)
+    inspect_torrent_bytes_detailed(bytes, expectation, min_large_pack_video_bytes)
+        .map(|inspected| inspected.selected_ids)
 }
 
 pub(crate) fn inspect_validated_torrent_info<BufType: AsRef<[u8]>>(

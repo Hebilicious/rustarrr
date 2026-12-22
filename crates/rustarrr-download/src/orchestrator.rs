@@ -696,6 +696,26 @@ impl DownloadOrchestrator {
             && job.machine.external_id().is_none()
             && let Some(adopted_id) = self.reconcile_existing_on_backend(job).await?
         {
+            if job.machine.protocol() == DownloadProtocol::QBittorrent
+                && let Some(qb) = &self.qbittorrent
+                && let Some(info) = qb
+                    .torrents_info(Some(&adopted_id))
+                    .await?
+                    .into_iter()
+                    .next()
+                && matches!(info.state.as_str(), "pausedDL" | "stoppedDL" | "metaDL")
+            {
+                match qb
+                    .verify_existing_torrent(&adopted_id, job.payload_expectation)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(err) => {
+                        let cause = qb_error_to_failure_cause(&err);
+                        return self.record_client_failure(job, cause).await;
+                    }
+                }
+            }
             let waiting_cache = job.machine.protocol() == DownloadProtocol::RealDebrid;
             let _ = job.machine.apply(OrchestratorEvent::Submitted {
                 external_id: adopted_id.clone(),
@@ -830,19 +850,7 @@ impl DownloadOrchestrator {
                         Ok(false)
                     }
                     Err(err) => {
-                        let cause = match &err {
-                            DownloadError::InvalidPayload(rej) => {
-                                DownloadFailureCause::InvalidPayload {
-                                    reason: rej.to_string(),
-                                }
-                            }
-                            DownloadError::Extension(ext) => {
-                                DownloadFailureCause::from_extension_error(ext)
-                            }
-                            other => DownloadFailureCause::ClientError {
-                                detail: other.to_string(),
-                            },
-                        };
+                        let cause = qb_error_to_failure_cause(&err);
                         self.record_client_failure(job, cause).await
                     }
                 }
@@ -876,19 +884,7 @@ impl DownloadOrchestrator {
                         Ok(false)
                     }
                     Err(err) => {
-                        let cause = match &err {
-                            DownloadError::InvalidPayload(rej) => {
-                                DownloadFailureCause::InvalidPayload {
-                                    reason: rej.to_string(),
-                                }
-                            }
-                            DownloadError::Extension(ext) => {
-                                DownloadFailureCause::from_extension_error(ext)
-                            }
-                            other => DownloadFailureCause::ClientError {
-                                detail: other.to_string(),
-                            },
-                        };
+                        let cause = qb_error_to_failure_cause(&err);
                         self.record_client_failure(job, cause).await
                     }
                 }
@@ -1566,5 +1562,24 @@ impl DownloadOrchestrator {
             jobs.insert(job.download_id.clone(), job);
         }
         Ok(snap)
+    }
+}
+
+fn qb_error_to_failure_cause(err: &DownloadError) -> DownloadFailureCause {
+    match err {
+        DownloadError::InvalidPayload(rej) => DownloadFailureCause::InvalidPayload {
+            reason: rej.to_string(),
+        },
+        DownloadError::InvalidPayloadCleanupFailed {
+            rejection,
+            hash,
+            cleanup_error,
+        } => DownloadFailureCause::InvalidPayload {
+            reason: format!("{rejection} (remote cleanup failed for {hash}: {cleanup_error})"),
+        },
+        DownloadError::Extension(ext) => DownloadFailureCause::from_extension_error(ext),
+        other => DownloadFailureCause::ClientError {
+            detail: other.to_string(),
+        },
     }
 }
