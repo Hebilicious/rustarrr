@@ -15,7 +15,10 @@ use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::bittorrent::BitTorrentClient;
 use crate::error::{DownloadError, DownloadFailureCause, DownloadResult};
-use crate::http::{disambiguate_filename, extract_infohash_from_magnet, magnet_from_infohash};
+use crate::http::{
+    disambiguate_filename, extract_infohash_from_magnet, magnet_from_infohash,
+    normalize_infohash_hex,
+};
 use crate::machine::{DownloadMachine, MachineEffect, OrchestratorEvent, OrchestratorState};
 use crate::payload::{
     DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, inspect_torrent_bytes,
@@ -130,15 +133,23 @@ impl ManagedJob {
 
     fn expected_info_hash(&self) -> Option<String> {
         self.request
-            .info_hash
-            .as_ref()
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
+            .magnet_uri
+            .as_deref()
+            .and_then(extract_infohash_from_magnet)
             .or_else(|| {
                 self.request
-                    .magnet_uri
+                    .torrent_url
                     .as_deref()
+                    .filter(|u| u.trim_start().starts_with("magnet:"))
                     .and_then(extract_infohash_from_magnet)
+            })
+            .or_else(|| {
+                self.request.info_hash.as_deref().and_then(|h| {
+                    normalize_infohash_hex(h).or_else(|| {
+                        let trimmed = h.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
+                    })
+                })
             })
             .or_else(|| {
                 self.torrent_bytes.as_deref().and_then(|bytes| {

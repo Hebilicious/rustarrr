@@ -1380,6 +1380,9 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
     let unknown_state_hash = "efefefefefefefefefefefefefefefefefefefef".to_owned();
     let mismatch_magnet_hash = "1212121212121212121212121212121212121212".to_owned();
     let unrelated_existing_hash = "3434343434343434343434343434343434343434".to_owned();
+    let url_magnet_hash = "bdef7bdef7bdef7bdef7bdef7bdef7bdef7bdef7".to_owned();
+    let url_magnet_base32 = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
+    let same_title_unrelated_hash = "5656565656565656565656565656565656565656".to_owned();
 
     {
         let mut guard = mock.inner.lock().await;
@@ -1467,6 +1470,47 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
                 json!({ "index": 0, "name": "NotVideo.zip", "size": 4096u64, "priority": 1 }),
             ]),
         );
+
+        guard.torrents.insert(
+            same_title_unrelated_hash.clone(),
+            MockQbitTorrent {
+                hash: same_title_unrelated_hash.clone(),
+                name: "Shared.Title.Release".to_owned(),
+                state: "pausedDL".to_owned(),
+                progress: 0.0,
+                size: 0,
+                amount_left: 0,
+                uploaded: 0,
+                seeding_time: 0,
+                content_path: "/downloads/Shared.Title.Release".to_owned(),
+            },
+        );
+        guard.files_by_hash.insert(
+            same_title_unrelated_hash.clone(),
+            MockFilesBehavior::Immediate(vec![
+                json!({ "index": 0, "name": "Other.exe", "size": 4096u64, "priority": 1 }),
+            ]),
+        );
+        guard.torrents.insert(
+            url_magnet_hash.clone(),
+            MockQbitTorrent {
+                hash: url_magnet_hash.clone(),
+                name: "Different.Name.On.Client".to_owned(),
+                state: "pausedDL".to_owned(),
+                progress: 0.0,
+                size: 0,
+                amount_left: 0,
+                uploaded: 0,
+                seeding_time: 0,
+                content_path: "/downloads/UrlMagnet.mkv".to_owned(),
+            },
+        );
+        guard.files_by_hash.insert(
+            url_magnet_hash.clone(),
+            MockFilesBehavior::Immediate(vec![
+                json!({ "index": 0, "name": "UrlMagnet.mkv", "size": 900_000_000u64, "priority": 1 }),
+            ]),
+        );
     }
 
     let store = Store::connect_memory().await.unwrap();
@@ -1522,6 +1566,41 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
             .unwrap();
     }
 
+    let url_magnet_cp = DownloadCheckpoint {
+        item: DownloadItem {
+            id: "dl_recover_url_magnet".to_owned(),
+            protocol: DownloadProtocol::QBittorrent,
+            name: "Shared.Title.Release".to_owned(),
+            state: DownloadState::Resolving,
+            progress_bps: 0,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            output_path: None,
+            error: None,
+        },
+        imported: false,
+        external_id: None,
+        orchestrator_state: Some("submitting".to_owned()),
+        failure_cause: None,
+        request: Some(json!({
+            "request": {
+                "release_guid": "dl_recover_url_magnet",
+                "title": "Shared.Title.Release",
+                "magnet_uri": null,
+                "torrent_url": format!("magnet:?xt=urn:btih:{url_magnet_base32}"),
+                "info_hash": null,
+                "save_dir": null,
+                "sequential": false
+            },
+            "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+        })),
+        rerouted_from: None,
+    };
+    store
+        .upsert_download_checkpoint_atomic(&url_magnet_cp, None, None)
+        .await
+        .unwrap();
+
     let client = Arc::new(
         QBittorrentClient::new(QBittorrentConfig::new(
             base_url,
@@ -1554,6 +1633,13 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
     assert_eq!(good.state, OrchestratorState::Active);
     assert_eq!(good.external_id.as_deref(), Some(good_hash.as_str()));
 
+    let url_mag = orch.get_snapshot("dl_recover_url_magnet").await.unwrap();
+    assert_eq!(url_mag.state, OrchestratorState::Active);
+    assert_eq!(
+        url_mag.external_id.as_deref(),
+        Some(url_magnet_hash.as_str())
+    );
+
     let guard = mock.inner.lock().await;
     assert!(guard.added_magnets.is_empty());
     assert!(guard.deleted_requests.contains(&(bad_hash.clone(), true)));
@@ -1573,6 +1659,16 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
             .deleted_requests
             .iter()
             .any(|(h, _)| h == &unrelated_existing_hash)
+    );
+    assert!(
+        guard.torrents.contains_key(&same_title_unrelated_hash),
+        "torrent_url magnet recovery must match by canonical hash instead of falling back to title"
+    );
+    assert!(
+        !guard
+            .deleted_requests
+            .iter()
+            .any(|(h, _)| h == &same_title_unrelated_hash)
     );
     assert_eq!(
         guard
