@@ -867,7 +867,7 @@ fn scan_title_language_positions(raw_title: &str) -> LanguagePositionScan {
             }
             _ => false,
         };
-        let prefix_allowed = !prev_binds_tighter
+        let prefix_allowed = !(prev_is_lang && prev_binds_tighter)
             && (i == 0
                 || !prev_sep.is_some_and(is_inline)
                 || next_sep.is_some_and(|s| s.contains(':'))
