@@ -582,6 +582,10 @@ pub enum PackImportState {
     FinalizingDownload {
         committed_count: usize,
     },
+    DownloadFinalizationFailed {
+        committed_count: usize,
+        reason: String,
+    },
     RescanningMediaServer {
         committed_count: usize,
     },
@@ -611,7 +615,10 @@ impl PackImportState {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Completed { .. } | Self::PartiallyFailed { .. } | Self::Rejected { .. }
+            Self::Completed { .. }
+                | Self::DownloadFinalizationFailed { .. }
+                | Self::PartiallyFailed { .. }
+                | Self::Rejected { .. }
         )
     }
 }
@@ -633,7 +640,6 @@ pub enum PackImportEvent {
     },
     DownloadFinalized,
     DownloadFinalizationFailed {
-        remaining_sources: usize,
         reason: String,
     },
     RescanFinished,
@@ -666,23 +672,6 @@ impl PackImportMachine {
             mode,
             has_download,
             state: PackImportState::Validating,
-        }
-    }
-
-    pub fn for_cleanup_retry(
-        mode: ImportMode,
-        committed_count: usize,
-        remaining_sources: usize,
-        reason: String,
-    ) -> Self {
-        Self {
-            mode,
-            has_download: false,
-            state: PackImportState::CleanupFailed {
-                committed_count,
-                remaining_sources,
-                reason,
-            },
         }
     }
 
@@ -765,14 +754,10 @@ impl PackImportMachine {
             }
             (
                 PackImportState::FinalizingDownload { committed_count },
-                PackImportEvent::DownloadFinalizationFailed {
-                    remaining_sources,
-                    reason,
-                },
+                PackImportEvent::DownloadFinalizationFailed { reason },
             ) => {
-                self.state = PackImportState::CleanupFailed {
+                self.state = PackImportState::DownloadFinalizationFailed {
                     committed_count: *committed_count,
-                    remaining_sources,
                     reason,
                 };
                 Ok(Vec::new())
@@ -843,6 +828,7 @@ fn pack_state_name(state: &PackImportState) -> &'static str {
         PackImportState::Validating => "validating",
         PackImportState::CommittingItems { .. } => "committing_items",
         PackImportState::FinalizingDownload { .. } => "finalizing_download",
+        PackImportState::DownloadFinalizationFailed { .. } => "download_finalization_failed",
         PackImportState::RescanningMediaServer { .. } => "rescanning_media_server",
         PackImportState::FinalizingSources { .. } => "finalizing_sources",
         PackImportState::CleanupFailed { .. } => "cleanup_failed",

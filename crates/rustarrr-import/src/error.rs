@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::delete::DeleteReport;
 use crate::importer::ImportOutcome;
-use crate::machine::TransitionError;
+use crate::machine::{PackImportMachine, TransitionError};
 
 #[derive(Debug, Error)]
 pub enum ImportError {
@@ -74,6 +74,7 @@ pub enum ImportError {
 
 #[derive(Debug, Clone)]
 pub struct PackCleanupFailure {
+    pub source_dir: PathBuf,
     pub committed: Vec<ImportOutcome>,
     pub removed_source_files: Vec<PathBuf>,
     pub remaining_source_files: Vec<PathBuf>,
@@ -81,6 +82,7 @@ pub struct PackCleanupFailure {
     pub rescanned_directories: Vec<PathBuf>,
     pub jellyfin_sync_warnings: Vec<String>,
     pub message: String,
+    pub(crate) retry_machine: Option<PackImportMachine>,
 }
 
 pub type ImportResult<T> = Result<T, ImportError>;

@@ -710,8 +710,7 @@ proptest! {
                     reason: "failed".to_owned(),
                 }),
                 Just(PackImportEvent::DownloadFinalized),
-                (1usize..8usize).prop_map(|remaining_sources| PackImportEvent::DownloadFinalizationFailed {
-                    remaining_sources,
+                Just(PackImportEvent::DownloadFinalizationFailed {
                     reason: "removed".to_owned(),
                 }),
                 Just(PackImportEvent::RescanFinished),
@@ -730,6 +729,7 @@ proptest! {
             Validating,
             Committing,
             DownloadFinalize,
+            DownloadFailed,
             Rescanning,
             Cleaning,
             CleanupFailed,
@@ -819,9 +819,9 @@ proptest! {
                     prop_assert_eq!(effects, vec![PackImportEffect::RescanConsolidatedDirectories]);
                 }
                 PackImportEvent::DownloadFinalizationFailed { .. } => {
-                    phase = RefPhase::CleanupFailed;
+                    phase = RefPhase::DownloadFailed;
                     prop_assert!(effects.is_empty());
-                    prop_assert!(!machine.state.is_terminal());
+                    prop_assert!(machine.state.is_terminal());
                 }
                 PackImportEvent::RescanFinished => {
                     prop_assert_eq!(committed, total);
@@ -861,16 +861,25 @@ proptest! {
                     phase = RefPhase::Cleaning;
                     cleanups += 1;
                     prop_assert_eq!(committed, total);
+                    prop_assert_eq!(rescans, 1);
                     prop_assert_eq!(effects, vec![PackImportEffect::CleanupPackSources]);
                 }
             }
 
             prop_assert!(rescans <= 1);
             prop_assert!(download_marks <= usize::from(has_download));
-            if is_hardlink_mode || matches!(phase, RefPhase::Failed | RefPhase::Rejected) {
+            if is_hardlink_mode
+                || matches!(
+                    phase,
+                    RefPhase::Failed | RefPhase::Rejected | RefPhase::DownloadFailed
+                )
+            {
                 prop_assert_eq!(cleanups, 0);
             }
-            if matches!(phase, RefPhase::Failed | RefPhase::Rejected) {
+            if matches!(
+                phase,
+                RefPhase::Failed | RefPhase::Rejected | RefPhase::DownloadFailed
+            ) {
                 prop_assert_eq!(rescans, 0);
             }
         }

@@ -393,7 +393,7 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         "frieren",
         "Frieren",
         MediaKind::Anime,
-        &[(1, &[1, 2, 3, 4]), (2, &[1])],
+        &[(1, &[1, 2, 3, 4]), (2, &[1, 2])],
     )
     .await;
     seed_pack_download(
@@ -558,8 +558,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         .import_pack_directory(PackImportRequest {
             source_dir: sidecar_pack.clone(),
             download_id: None,
-            library_root: lib_root,
-            provider_id: Some(provider),
+            library_root: lib_root.clone(),
+            provider_id: Some(provider.clone()),
             mode: ImportMode::MoveAndRemove,
             replace_existing: false,
             items: vec![PackImportItem {
@@ -599,17 +599,74 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         "non-empty directory with preserved unrelated files must not be deleted"
     );
 
-    let retry_pack = dl_root.join("Retry.Cleanup.Pack");
-    std::fs::create_dir_all(&retry_pack).expect("retry pack");
-    let retry_ep = retry_pack.join("Retry.S01E01.mkv");
-    std::fs::write(&retry_ep, b"leftover committed source").expect("write retry ep");
-    let (retried_removed, retried_pruned) = runner
-        .retry_pack_source_cleanup(&retry_pack, std::slice::from_ref(&retry_ep))
-        .expect("retry pack source cleanup");
-    assert_eq!(retried_removed.len(), 1);
-    assert!(!retry_ep.exists());
-    assert!(!retry_pack.exists());
-    assert!(!retried_pruned.is_empty());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let retry_pack = dl_root.join("Retry.Cleanup.Pack");
+        std::fs::create_dir_all(&retry_pack).expect("retry pack");
+        let retry_ep = retry_pack.join("Frieren.S02E02.mkv");
+        std::fs::write(
+            &retry_ep,
+            build_synthetic_mkv(
+                "V_MPEGH/ISO/HEVC",
+                1920,
+                1080,
+                60_000.0,
+                SyntheticHdr::Sdr,
+                16,
+            ),
+        )
+        .expect("write retry ep");
+        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o555))
+            .expect("make pack dir read-only");
+
+        let cleanup_err = runner
+            .import_pack_directory(PackImportRequest {
+                source_dir: retry_pack.clone(),
+                download_id: None,
+                library_root: lib_root,
+                provider_id: Some(provider),
+                mode: ImportMode::MoveAndRemove,
+                replace_existing: false,
+                items: vec![PackImportItem {
+                    job_id: "pack-s2e02".to_owned(),
+                    target: MediaTarget::Episode {
+                        id: "frieren-s02e02".to_owned(),
+                    },
+                    media_file_id: "mf-frieren-s02e02".to_owned(),
+                    source_path: retry_ep.clone(),
+                    naming: MediaNaming::Episode {
+                        show: "Frieren".to_owned(),
+                        season: 2,
+                        episodes: vec![2],
+                    },
+                    required_subtitle_languages: vec![],
+                }],
+            })
+            .await
+            .expect_err("read-only pack dir must fail source cleanup");
+
+        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o755))
+            .expect("restore pack dir permissions");
+
+        let failure = match cleanup_err {
+            ImportError::PackCleanupFailed { failure } => failure,
+            other => panic!("expected PackCleanupFailed, got {other:?}"),
+        };
+        assert_eq!(failure.committed.len(), 1);
+        assert_eq!(failure.remaining_source_files.len(), 1);
+        assert!(retry_ep.exists());
+
+        let retried = runner
+            .retry_pack_source_cleanup(&failure)
+            .await
+            .expect("verified cleanup retry succeeds");
+        assert!(retried.source_cleaned);
+        assert_eq!(retried.committed.len(), 1);
+        assert_eq!(retried.removed_source_files.len(), 1);
+        assert!(!retry_ep.exists());
+        assert!(!retry_pack.exists());
+    }
 }
 
 #[tokio::test]
