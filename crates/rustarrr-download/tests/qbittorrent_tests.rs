@@ -1377,6 +1377,9 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
     let (base_url, mock) = spawn_mock_qbit("qbit_admin", "qbit_secret_pw").await;
     let bad_hash = "abababababababababababababababababababab".to_owned();
     let good_hash = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_owned();
+    let unknown_state_hash = "efefefefefefefefefefefefefefefefefefefef".to_owned();
+    let mismatch_magnet_hash = "1212121212121212121212121212121212121212".to_owned();
+    let unrelated_existing_hash = "3434343434343434343434343434343434343434".to_owned();
 
     {
         let mut guard = mock.inner.lock().await;
@@ -1422,12 +1425,66 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
                 json!({ "index": 1, "name": "Sample/sample.mkv", "size": 10_000_000u64, "priority": 1 }),
             ]),
         );
+
+        guard.torrents.insert(
+            unknown_state_hash.clone(),
+            MockQbitTorrent {
+                hash: unknown_state_hash.clone(),
+                name: "Crashed.UnknownState".to_owned(),
+                state: "unknownState".to_owned(),
+                progress: 0.0,
+                size: 0,
+                amount_left: 0,
+                uploaded: 0,
+                seeding_time: 0,
+                content_path: "/downloads/Crashed.UnknownState".to_owned(),
+            },
+        );
+        guard.files_by_hash.insert(
+            unknown_state_hash.clone(),
+            MockFilesBehavior::Immediate(vec![
+                json!({ "index": 0, "name": "Trap.exe", "size": 4096u64, "priority": 1 }),
+            ]),
+        );
+
+        guard.torrents.insert(
+            unrelated_existing_hash.clone(),
+            MockQbitTorrent {
+                hash: unrelated_existing_hash.clone(),
+                name: "Unrelated.Paused.Torrent".to_owned(),
+                state: "pausedDL".to_owned(),
+                progress: 0.0,
+                size: 0,
+                amount_left: 0,
+                uploaded: 0,
+                seeding_time: 0,
+                content_path: "/downloads/Unrelated.Paused.Torrent".to_owned(),
+            },
+        );
+        guard.files_by_hash.insert(
+            unrelated_existing_hash.clone(),
+            MockFilesBehavior::Immediate(vec![
+                json!({ "index": 0, "name": "NotVideo.zip", "size": 4096u64, "priority": 1 }),
+            ]),
+        );
     }
 
     let store = Store::connect_memory().await.unwrap();
-    for (id, hash, title) in [
-        ("dl_recover_bad", &bad_hash, "Crashed.Trap"),
-        ("dl_recover_good", &good_hash, "Crashed.Valid"),
+    for (id, magnet_hash, req_info_hash, title) in [
+        ("dl_recover_bad", &bad_hash, &bad_hash, "Crashed.Trap"),
+        ("dl_recover_good", &good_hash, &good_hash, "Crashed.Valid"),
+        (
+            "dl_recover_unknown",
+            &unknown_state_hash,
+            &unknown_state_hash,
+            "Crashed.UnknownState",
+        ),
+        (
+            "dl_recover_mismatch",
+            &mismatch_magnet_hash,
+            &unrelated_existing_hash,
+            "Crashed.Mismatch",
+        ),
     ] {
         let cp = DownloadCheckpoint {
             item: DownloadItem {
@@ -1449,9 +1506,9 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
                 "request": {
                     "release_guid": id,
                     "title": title,
-                    "magnet_uri": format!("magnet:?xt=urn:btih:{hash}"),
+                    "magnet_uri": format!("magnet:?xt=urn:btih:{magnet_hash}"),
                     "torrent_url": null,
-                    "info_hash": hash,
+                    "info_hash": req_info_hash,
                     "save_dir": null,
                     "sequential": false
                 },
@@ -1483,6 +1540,16 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
         Some(DownloadFailureCause::InvalidPayload { .. })
     ));
 
+    let unknown = orch.get_snapshot("dl_recover_unknown").await.unwrap();
+    assert_eq!(unknown.state, OrchestratorState::Failed);
+    assert!(matches!(
+        unknown.failure_cause,
+        Some(DownloadFailureCause::InvalidPayload { .. })
+    ));
+
+    let mismatch = orch.get_snapshot("dl_recover_mismatch").await.unwrap();
+    assert_eq!(mismatch.state, OrchestratorState::Failed);
+
     let good = orch.get_snapshot("dl_recover_good").await.unwrap();
     assert_eq!(good.state, OrchestratorState::Active);
     assert_eq!(good.external_id.as_deref(), Some(good_hash.as_str()));
@@ -1491,6 +1558,22 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
     assert!(guard.added_magnets.is_empty());
     assert!(guard.deleted_requests.contains(&(bad_hash.clone(), true)));
     assert!(!guard.torrents.contains_key(&bad_hash));
+    assert!(
+        guard
+            .deleted_requests
+            .contains(&(unknown_state_hash.clone(), true))
+    );
+    assert!(!guard.torrents.contains_key(&unknown_state_hash));
+    assert!(
+        guard.torrents.contains_key(&unrelated_existing_hash),
+        "mismatched recovery checkpoint must never inspect or delete an unrelated torrent"
+    );
+    assert!(
+        !guard
+            .deleted_requests
+            .iter()
+            .any(|(h, _)| h == &unrelated_existing_hash)
+    );
     assert_eq!(
         guard
             .action_log

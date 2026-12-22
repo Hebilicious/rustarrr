@@ -147,6 +147,50 @@ pub struct QBitTorrentFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QBitRecoveryDisposition {
+    AlreadyActive,
+    NeedsVerification,
+    RemoteError(String),
+}
+
+pub(crate) fn classify_qbit_recovery(info: &QBitTorrentInfo) -> QBitRecoveryDisposition {
+    match info.state.as_str() {
+        "downloading" | "forcedDL" | "stalledDL" | "queuedDL" | "uploading" | "stalledUP"
+        | "queuedUP" | "forcedUP" | "pausedUP" | "stoppedUP" => {
+            QBitRecoveryDisposition::AlreadyActive
+        }
+        "error" | "missingFiles" => {
+            QBitRecoveryDisposition::RemoteError(format!("qbittorrent state `{}`", info.state))
+        }
+        _ => QBitRecoveryDisposition::NeedsVerification,
+    }
+}
+
+pub(crate) fn resolve_magnet_hash(
+    magnet_uri: &str,
+    expected_hash: Option<&str>,
+) -> Result<String, ExtensionError> {
+    let magnet_hash =
+        extract_infohash_from_magnet(magnet_uri).ok_or_else(|| ExtensionError::InvalidInput {
+            message: "magnet URI missing valid btih info-hash for payload verification".to_owned(),
+        })?;
+    if let Some(raw_expected) = expected_hash {
+        let normalized_expected =
+            normalize_infohash_hex(raw_expected).ok_or_else(|| ExtensionError::InvalidInput {
+                message: "request info_hash is not a valid btih info-hash".to_owned(),
+            })?;
+        if normalized_expected != magnet_hash {
+            return Err(ExtensionError::InvalidInput {
+                message: format!(
+                    "magnet URI info-hash `{magnet_hash}` does not match request info_hash `{normalized_expected}`"
+                ),
+            });
+        }
+    }
+    Ok(magnet_hash)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QBitSeedingOutcome {
     InProgress,
     RemovedAfterPolicy { output_path: Option<String> },
@@ -754,26 +798,7 @@ impl QBittorrentClient {
         policy: SeedingPolicy,
         expectation: PayloadExpectation,
     ) -> DownloadResult<String> {
-        let magnet_hash = extract_infohash_from_magnet(magnet_uri).ok_or_else(|| {
-            DownloadError::Extension(ExtensionError::InvalidInput {
-                message: "magnet URI missing valid btih info-hash for payload verification"
-                    .to_owned(),
-            })
-        })?;
-        if let Some(raw_expected) = expected_hash {
-            let normalized_expected = normalize_infohash_hex(raw_expected).ok_or_else(|| {
-                DownloadError::Extension(ExtensionError::InvalidInput {
-                    message: "request info_hash is not a valid btih info-hash".to_owned(),
-                })
-            })?;
-            if normalized_expected != magnet_hash {
-                return Err(DownloadError::Extension(ExtensionError::InvalidInput {
-                    message: format!(
-                        "magnet URI info-hash `{magnet_hash}` does not match request info_hash `{normalized_expected}`"
-                    ),
-                }));
-            }
-        }
+        let magnet_hash = resolve_magnet_hash(magnet_uri, expected_hash)?;
 
         let machine = QBitVerifyMachine::new(expectation, DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES);
         match self
