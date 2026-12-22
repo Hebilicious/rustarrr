@@ -7,6 +7,8 @@ use axum::extract::{Multipart, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use rustarrr_domain::{
     DownloadClient, DownloadItem, DownloadProtocol, DownloadRequest, DownloadState, ExtensionError,
 };
@@ -1383,6 +1385,8 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
     let url_magnet_hash = "bdef7bdef7bdef7bdef7bdef7bdef7bdef7bdef7".to_owned();
     let url_magnet_base32 = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
     let same_title_unrelated_hash = "5656565656565656565656565656565656565656".to_owned();
+    let (bytes_a, hash_bytes_a) = build_single_file_torrent("BytesPrecedence.Movie.mkv", 2_000_000);
+    let url_magnet_b_hash = "7878787878787878787878787878787878787878".to_owned();
 
     {
         let mut guard = mock.inner.lock().await;
@@ -1511,6 +1515,46 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
                 json!({ "index": 0, "name": "UrlMagnet.mkv", "size": 900_000_000u64, "priority": 1 }),
             ]),
         );
+        guard.torrents.insert(
+            hash_bytes_a.clone(),
+            MockQbitTorrent {
+                hash: hash_bytes_a.clone(),
+                name: "BytesPrecedence.Movie.mkv".to_owned(),
+                state: "pausedDL".to_owned(),
+                progress: 0.0,
+                size: 0,
+                amount_left: 0,
+                uploaded: 0,
+                seeding_time: 0,
+                content_path: "/downloads/BytesPrecedence.Movie.mkv".to_owned(),
+            },
+        );
+        guard.files_by_hash.insert(
+            hash_bytes_a.clone(),
+            MockFilesBehavior::Immediate(vec![
+                json!({ "index": 0, "name": "BytesPrecedence.Movie.mkv", "size": 2_000_000u64, "priority": 1 }),
+            ]),
+        );
+        guard.torrents.insert(
+            url_magnet_b_hash.clone(),
+            MockQbitTorrent {
+                hash: url_magnet_b_hash.clone(),
+                name: "Unrelated.UrlMagnetB".to_owned(),
+                state: "pausedDL".to_owned(),
+                progress: 0.0,
+                size: 0,
+                amount_left: 0,
+                uploaded: 0,
+                seeding_time: 0,
+                content_path: "/downloads/Unrelated.UrlMagnetB".to_owned(),
+            },
+        );
+        guard.files_by_hash.insert(
+            url_magnet_b_hash.clone(),
+            MockFilesBehavior::Immediate(vec![
+                json!({ "index": 0, "name": "TrapB.exe", "size": 4096u64, "priority": 1 }),
+            ]),
+        );
     }
 
     let store = Store::connect_memory().await.unwrap();
@@ -1601,6 +1645,42 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
         .await
         .unwrap();
 
+    let bytes_precedence_cp = DownloadCheckpoint {
+        item: DownloadItem {
+            id: "dl_recover_bytes_precedence".to_owned(),
+            protocol: DownloadProtocol::QBittorrent,
+            name: "BytesPrecedence.Movie.mkv".to_owned(),
+            state: DownloadState::Resolving,
+            progress_bps: 0,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            output_path: None,
+            error: None,
+        },
+        imported: false,
+        external_id: None,
+        orchestrator_state: Some("submitting".to_owned()),
+        failure_cause: None,
+        request: Some(json!({
+            "request": {
+                "release_guid": "dl_recover_bytes_precedence",
+                "title": "BytesPrecedence.Movie.mkv",
+                "magnet_uri": null,
+                "torrent_url": format!("magnet:?xt=urn:btih:{url_magnet_b_hash}"),
+                "info_hash": null,
+                "save_dir": null,
+                "sequential": false
+            },
+            "torrent_bytes_b64": BASE64.encode(&bytes_a),
+            "seeding_policy": { "_tag": "move_and_remove_at_zero" }
+        })),
+        rerouted_from: None,
+    };
+    store
+        .upsert_download_checkpoint_atomic(&bytes_precedence_cp, None, None)
+        .await
+        .unwrap();
+
     let client = Arc::new(
         QBittorrentClient::new(QBittorrentConfig::new(
             base_url,
@@ -1640,6 +1720,16 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
         Some(url_magnet_hash.as_str())
     );
 
+    let bytes_prec = orch
+        .get_snapshot("dl_recover_bytes_precedence")
+        .await
+        .unwrap();
+    assert_eq!(bytes_prec.state, OrchestratorState::Active);
+    assert_eq!(
+        bytes_prec.external_id.as_deref(),
+        Some(hash_bytes_a.as_str())
+    );
+
     let guard = mock.inner.lock().await;
     assert!(guard.added_magnets.is_empty());
     assert!(guard.deleted_requests.contains(&(bad_hash.clone(), true)));
@@ -1669,6 +1759,16 @@ async fn qbittorrent_restart_recovery_verifies_paused_unverified_torrents_before
             .deleted_requests
             .iter()
             .any(|(h, _)| h == &same_title_unrelated_hash)
+    );
+    assert!(
+        guard.torrents.contains_key(&url_magnet_b_hash),
+        "recovery with torrent_bytes must follow bytes precedence and leave url-magnet torrent untouched"
+    );
+    assert!(
+        !guard
+            .deleted_requests
+            .iter()
+            .any(|(h, _)| h == &url_magnet_b_hash)
     );
     assert_eq!(
         guard

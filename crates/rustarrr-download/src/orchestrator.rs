@@ -121,6 +121,9 @@ struct ManagedJob {
 
 impl ManagedJob {
     fn validate_qbit_identity(&self) -> Result<(), ExtensionError> {
+        if self.torrent_bytes.is_some() {
+            return Ok(());
+        }
         if let Some(magnet) = self.request.magnet_uri.as_deref() {
             let _ = resolve_magnet_hash(magnet, self.request.info_hash.as_deref())?;
         } else if let Some(url) = self.request.torrent_url.as_deref()
@@ -132,32 +135,45 @@ impl ManagedJob {
     }
 
     fn expected_info_hash(&self) -> Option<String> {
-        self.request
-            .magnet_uri
-            .as_deref()
-            .and_then(extract_infohash_from_magnet)
-            .or_else(|| {
-                self.request
-                    .torrent_url
-                    .as_deref()
-                    .filter(|u| u.trim_start().starts_with("magnet:"))
-                    .and_then(extract_infohash_from_magnet)
+        let bytes_hash = || {
+            self.torrent_bytes.as_deref().and_then(|bytes| {
+                librqbit::torrent_from_bytes(bytes)
+                    .ok()
+                    .map(|t| t.info_hash.as_string())
             })
-            .or_else(|| {
-                self.request.info_hash.as_deref().and_then(|h| {
-                    normalize_infohash_hex(h).or_else(|| {
-                        let trimmed = h.trim();
-                        (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
-                    })
+        };
+        let magnet_hash = || {
+            self.request
+                .magnet_uri
+                .as_deref()
+                .and_then(extract_infohash_from_magnet)
+        };
+        let url_magnet_hash = || {
+            self.request
+                .torrent_url
+                .as_deref()
+                .filter(|u| u.trim_start().starts_with("magnet:"))
+                .and_then(extract_infohash_from_magnet)
+        };
+        let explicit_hash = || {
+            self.request.info_hash.as_deref().and_then(|h| {
+                normalize_infohash_hex(h).or_else(|| {
+                    let trimmed = h.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
                 })
             })
-            .or_else(|| {
-                self.torrent_bytes.as_deref().and_then(|bytes| {
-                    librqbit::torrent_from_bytes(bytes)
-                        .ok()
-                        .map(|t| t.info_hash.as_string())
-                })
-            })
+        };
+
+        match self.machine.protocol() {
+            DownloadProtocol::RealDebrid => magnet_hash()
+                .or_else(bytes_hash)
+                .or_else(url_magnet_hash)
+                .or_else(explicit_hash),
+            DownloadProtocol::BitTorrent | DownloadProtocol::QBittorrent => bytes_hash()
+                .or_else(magnet_hash)
+                .or_else(url_magnet_hash)
+                .or_else(explicit_hash),
+        }
     }
 
     fn to_snapshot(&self) -> DownloadSnapshot {
