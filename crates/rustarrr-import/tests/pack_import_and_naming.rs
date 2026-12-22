@@ -743,12 +743,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
             ImportError::PackCleanupFailed { failure } => *failure,
             other => panic!("expected PackCleanupFailed with checksum mismatch, got {other:?}"),
         };
-        assert!(
-            mismatch_failure.message().contains("crc32"),
-            "unexpected message: {}",
-            mismatch_failure.message()
-        );
         assert!(mismatch_failure.can_retry_source_cleanup());
+        assert_eq!(mismatch_failure.remaining_source_files().len(), 1);
         assert_eq!(
             std::fs::read(&replaced_ep).expect("read preserved replacement"),
             replacement_bytes
