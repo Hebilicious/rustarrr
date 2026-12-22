@@ -1125,7 +1125,7 @@ pub async fn run_aired_episode_check_once(
             }
             let search_result = if reservation.is_some() {
                 Some(
-                    ctx.download_releases(DownloadReleasesInput {
+                    ctx.download_releases_with_search_status(DownloadReleasesInput {
                         title_id: title.id.clone(),
                         season: Some(ep.season_number),
                         episode: Some(ep.episode_number),
@@ -1136,7 +1136,7 @@ pub async fn run_aired_episode_check_once(
             } else {
                 None
             };
-            let search_started = matches!(search_result, Some(Ok(_)));
+            let search_started = matches!(search_result, Some(Ok((_, true))));
 
             if !ctx
                 .store()
@@ -1167,7 +1167,7 @@ pub async fn run_aired_episode_check_once(
                 continue;
             };
 
-            if let Some(Ok(found)) = search_result
+            if let Some(Ok((found, _))) = search_result
                 && let Some(best) = found.releases.first()
                 && let Ok(grabbed) = ctx
                     .download_grab(DownloadGrabInput {

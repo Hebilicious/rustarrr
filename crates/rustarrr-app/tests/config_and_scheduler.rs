@@ -1732,7 +1732,10 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         .await
         .expect("aired worker must enter search while holding target reservation");
 
-    let rss_res = run_rss_sync_once(&race_ctx).await.expect("rss");
+    let rss_res = tokio::time::timeout(HANG_GUARD, run_rss_sync_once(&race_ctx))
+        .await
+        .expect("RSS sync must complete without hanging while aired search is held")
+        .expect("rss");
     assert!(
         rss_res.grabbed_download_ids.is_empty(),
         "RSS must be blocked by target reservation even while 0 downloads are persisted"
@@ -1790,6 +1793,94 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
     );
 
     race_ctx.shutdown().await;
+
+    let backoff_store = Arc::new(Store::connect_memory().await.expect("backoff store"));
+    let backoff_base = AppContext::from_store(Arc::clone(&backoff_store), false)
+        .await
+        .expect("backoff ctx")
+        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]));
+    backoff_base.seed_native_defaults().await.expect("seed");
+    let (backoff_ctx, _dl_bo) = attach_mock_downloads(backoff_base, dl_root, false).await;
+    backoff_store
+        .upsert_title(&Title {
+            id: "tvdb:82002".to_owned(),
+            kind: DomainMediaKind::Series,
+            name: "Backed Off Show".to_owned(),
+            sort_name: "backed off show".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                tvdb: Some(82002),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: Some("native-media".to_owned()),
+            root_path: None,
+            aired_episode_count: Some(1),
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed backoff show");
+    backoff_store
+        .upsert_season(&Season {
+            id: "tvdb:82002-s01".to_owned(),
+            title_id: "tvdb:82002".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("seed backoff season");
+    backoff_store
+        .upsert_episode(
+            "tvdb:82002-s01",
+            &Episode {
+                id: "ep-backoff-1".to_owned(),
+                title_id: "tvdb:82002".to_owned(),
+                season_number: 1,
+                episode_number: 1,
+                absolute_number: None,
+                name: Some("Ep 1".to_owned()),
+                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
+                monitored: true,
+                canon_status: CanonStatus::Canon,
+            },
+        )
+        .await
+        .expect("seed backoff ep");
+    backoff_ctx
+        .register_indexer(Arc::new(MockIndexer {
+            id: "idx-backed-off".to_owned(),
+            fail: Arc::new(AtomicBool::new(true)),
+            releases: Vec::new(),
+        }))
+        .await;
+    let _ = backoff_ctx
+        .download_releases(rustarrr_app::schema::DownloadReleasesInput {
+            title_id: "tvdb:82002".to_owned(),
+            season: Some(1),
+            episode: Some(1),
+            include_rejected: Some(true),
+        })
+        .await
+        .expect("prime indexer backoff");
+
+    let bo_aired = run_aired_episode_check_once(&backoff_ctx, today)
+        .await
+        .expect("backoff aired check");
+    assert_eq!(bo_aired.newly_emitted_episodes, vec!["ep-backoff-1"]);
+    assert!(bo_aired.grabbed_download_ids.is_empty());
+    let bo_events = backoff_store.events_after(0).await.expect("backoff events");
+    let bo_event = bo_events
+        .iter()
+        .find(|e| e.event_type == "episode.aired" && e.entity_id.as_deref() == Some("ep-backoff-1"))
+        .expect("backoff episode.aired persisted");
+    assert_eq!(
+        bo_event.payload["searchStarted"],
+        serde_json::json!(false),
+        "all-backed-off indexers must record searchStarted=false"
+    );
+
+    backoff_ctx.shutdown().await;
 }
 
 #[tokio::test]

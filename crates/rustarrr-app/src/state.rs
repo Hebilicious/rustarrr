@@ -2301,6 +2301,15 @@ impl AppContext {
         &self,
         input: DownloadReleasesInput,
     ) -> Result<DownloadReleasesOutput, DownloadReleasesFailure> {
+        self.download_releases_with_search_status(input)
+            .await
+            .map(|(output, _)| output)
+    }
+
+    pub(crate) async fn download_releases_with_search_status(
+        &self,
+        input: DownloadReleasesInput,
+    ) -> Result<(DownloadReleasesOutput, bool), DownloadReleasesFailure> {
         let Some(title) = self.store.get_title(&input.title_id).await.ok().flatten() else {
             return Err(DownloadReleasesFailure::TitleNotFound {
                 title_id: input.title_id,
@@ -2361,6 +2370,13 @@ impl AppContext {
                 Some(rt.manager.search_filtered(&query, None).await)
             }
         };
+
+        let search_attempted = live_report.as_ref().is_some_and(|report| {
+            report
+                .outcomes
+                .iter()
+                .any(|o| !matches!(o, IndexerOutcome::BackedOff { .. }))
+        });
 
         if let Some(report) = live_report {
             self.persist_indexer_outcomes(&report.outcomes).await;
@@ -2454,10 +2470,13 @@ impl AppContext {
             .collect();
         releases.sort_by_key(|a| std::cmp::Reverse(a.decision.total_score));
 
-        Ok(DownloadReleasesOutput {
-            title_id: input.title_id,
-            releases,
-        })
+        Ok((
+            DownloadReleasesOutput {
+                title_id: input.title_id,
+                releases,
+            },
+            search_attempted,
+        ))
     }
 
     pub async fn download_grab(
