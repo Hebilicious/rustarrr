@@ -676,12 +676,12 @@ impl QBittorrentClient {
                             ) {
                                 Ok(selected_ids) => {
                                     poll_delay = INITIAL_METADATA_POLL_DELAY;
-                                    deadline = tokio::time::Instant::now() + timeout;
                                     let unselected_ids =
                                         unselected_file_ids(&entries, &selected_ids);
                                     if unselected_ids.is_empty() {
                                         VerifyStep::Resuming
                                     } else {
+                                        deadline = tokio::time::Instant::now() + timeout;
                                         VerifyStep::DeselectingFiles {
                                             unselected_ids,
                                             delay: false,
