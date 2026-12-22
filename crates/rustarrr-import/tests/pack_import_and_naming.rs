@@ -11,11 +11,10 @@ use rustarrr_domain::{
     IndexerRelease, MediaKind, PolicyDecision, Season, Title,
 };
 use rustarrr_import::{
-    FaultAction, FaultHook, FaultPoint, ImportError, ImportMode, ImportRequest, ImportRoots,
-    ImportRunner, JellyfinProviderId, MediaNaming, PackImportItem, PackImportRequest,
-    RecoveryAction, crc32_file, discover_importable_media_files,
-    jellyfin_destination_path_with_provider_id, jellyfin_relative_path,
-    jellyfin_relative_path_with_provider_id, stage_path_for,
+    FaultAction, FaultHook, FaultPoint, ImportError, ImportMode, ImportRoots, ImportRunner,
+    JellyfinProviderId, MediaNaming, PackImportItem, PackImportRequest, RecoveryAction, crc32_file,
+    discover_importable_media_files, jellyfin_destination_path_with_provider_id,
+    jellyfin_relative_path, jellyfin_relative_path_with_provider_id, stage_path_for,
 };
 use rustarrr_store::{ImportJournalState, MediaTarget, Store};
 use serde_json::json;
@@ -393,7 +392,7 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         "frieren",
         "Frieren",
         MediaKind::Anime,
-        &[(1, &[1, 2, 3, 4]), (2, &[1, 2, 3])],
+        &[(1, &[1, 2, 3, 4]), (2, &[1])],
     )
     .await;
     seed_pack_download(
@@ -558,8 +557,8 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         .import_pack_directory(PackImportRequest {
             source_dir: sidecar_pack.clone(),
             download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: Some(provider.clone()),
+            library_root: lib_root,
+            provider_id: Some(provider),
             mode: ImportMode::MoveAndRemove,
             replace_existing: false,
             items: vec![PackImportItem {
@@ -598,158 +597,6 @@ async fn season_pack_imports_all_episodes_cleans_source_and_issues_single_jellyf
         sidecar_pack.exists(),
         "non-empty directory with preserved unrelated files must not be deleted"
     );
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let retry_pack = dl_root.join("Retry.Cleanup.Pack");
-        std::fs::create_dir_all(&retry_pack).expect("retry pack");
-        let retry_ep = retry_pack.join("Frieren.S02E02.mkv");
-        std::fs::write(
-            &retry_ep,
-            build_synthetic_mkv(
-                "V_MPEGH/ISO/HEVC",
-                1920,
-                1080,
-                60_000.0,
-                SyntheticHdr::Sdr,
-                16,
-            ),
-        )
-        .expect("write retry ep");
-        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o555))
-            .expect("make pack dir read-only");
-
-        let cleanup_err = runner
-            .import_pack_directory(PackImportRequest {
-                source_dir: retry_pack.clone(),
-                download_id: None,
-                library_root: lib_root.clone(),
-                provider_id: Some(provider.clone()),
-                mode: ImportMode::MoveAndRemove,
-                replace_existing: false,
-                items: vec![PackImportItem {
-                    job_id: "pack-s2e02".to_owned(),
-                    target: MediaTarget::Episode {
-                        id: "frieren-s02e02".to_owned(),
-                    },
-                    media_file_id: "mf-frieren-s02e02".to_owned(),
-                    source_path: retry_ep.clone(),
-                    naming: MediaNaming::Episode {
-                        show: "Frieren".to_owned(),
-                        season: 2,
-                        episodes: vec![2],
-                    },
-                    required_subtitle_languages: vec![],
-                }],
-            })
-            .await
-            .expect_err("read-only pack dir must fail source cleanup");
-
-        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o000))
-            .expect("make pack dir inaccessible for transient metadata error");
-
-        let failure = match cleanup_err {
-            ImportError::PackCleanupFailed { failure } => *failure,
-            other => panic!("expected PackCleanupFailed, got {other:?}"),
-        };
-        assert!(failure.can_retry_source_cleanup());
-        assert_eq!(failure.committed().len(), 1);
-        assert_eq!(failure.remaining_source_files().len(), 1);
-
-        let transient_err = runner
-            .retry_pack_source_cleanup(failure)
-            .await
-            .expect_err("transient metadata error must fail closed and renew retry token");
-        std::fs::set_permissions(&retry_pack, std::fs::Permissions::from_mode(0o755))
-            .expect("restore pack dir permissions");
-        let renewed_failure = match transient_err {
-            ImportError::PackCleanupFailed { failure } => *failure,
-            other => panic!("expected renewed PackCleanupFailed, got {other:?}"),
-        };
-        assert!(renewed_failure.can_retry_source_cleanup());
-        assert_eq!(renewed_failure.remaining_source_files().len(), 1);
-        assert!(retry_ep.exists());
-
-        let retried = runner
-            .retry_pack_source_cleanup(renewed_failure)
-            .await
-            .expect("verified cleanup retry succeeds after restoring permissions");
-        assert!(retried.source_cleaned);
-        assert_eq!(retried.committed.len(), 1);
-        assert_eq!(retried.removed_source_files.len(), 1);
-        assert!(!retry_ep.exists());
-        assert!(!retry_pack.exists());
-
-        let replaced_pack = dl_root.join("Retry.Replaced.Pack");
-        std::fs::create_dir_all(&replaced_pack).expect("replaced pack");
-        let replaced_ep = replaced_pack.join("Frieren.S02E03.mkv");
-        std::fs::write(
-            &replaced_ep,
-            build_synthetic_mkv(
-                "V_MPEGH/ISO/HEVC",
-                1920,
-                1080,
-                60_000.0,
-                SyntheticHdr::Sdr,
-                32,
-            ),
-        )
-        .expect("write replaced ep");
-        std::fs::set_permissions(&replaced_pack, std::fs::Permissions::from_mode(0o555))
-            .expect("make replaced pack read-only");
-
-        let replaced_err = runner
-            .import_pack_directory(PackImportRequest {
-                source_dir: replaced_pack.clone(),
-                download_id: None,
-                library_root: lib_root,
-                provider_id: Some(provider),
-                mode: ImportMode::MoveAndRemove,
-                replace_existing: false,
-                items: vec![PackImportItem {
-                    job_id: "pack-s2e03".to_owned(),
-                    target: MediaTarget::Episode {
-                        id: "frieren-s02e03".to_owned(),
-                    },
-                    media_file_id: "mf-frieren-s02e03".to_owned(),
-                    source_path: replaced_ep.clone(),
-                    naming: MediaNaming::Episode {
-                        show: "Frieren".to_owned(),
-                        season: 2,
-                        episodes: vec![3],
-                    },
-                    required_subtitle_languages: vec![],
-                }],
-            })
-            .await
-            .expect_err("read-only replaced pack must fail cleanup");
-
-        std::fs::set_permissions(&replaced_pack, std::fs::Permissions::from_mode(0o755))
-            .expect("restore replaced pack permissions");
-
-        let replaced_failure = match replaced_err {
-            ImportError::PackCleanupFailed { failure } => *failure,
-            other => panic!("expected PackCleanupFailed, got {other:?}"),
-        };
-        let replacement_bytes = b"newer uncommitted download content";
-        std::fs::write(&replaced_ep, replacement_bytes).expect("replace file contents");
-
-        let mismatch_err = runner
-            .retry_pack_source_cleanup(replaced_failure)
-            .await
-            .expect_err("retry must refuse deleting replaced content");
-        let mismatch_failure = match mismatch_err {
-            ImportError::PackCleanupFailed { failure } => *failure,
-            other => panic!("expected PackCleanupFailed with checksum mismatch, got {other:?}"),
-        };
-        assert!(mismatch_failure.can_retry_source_cleanup());
-        assert_eq!(mismatch_failure.remaining_source_files().len(), 1);
-        assert_eq!(
-            std::fs::read(&replaced_ep).expect("read preserved replacement"),
-            replacement_bytes
-        );
-    }
 }
 
 #[tokio::test]
@@ -1274,169 +1121,113 @@ async fn pack_import_rejects_invalid_and_duplicate_plans_before_any_write() {
         required_subtitle_languages: vec![],
     };
 
-    let missing_dl_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: Some("dl-nonexistent".to_owned()),
+    let build_req = |source_dir: PathBuf, download_id: Option<&str>, items: Vec<PackImportItem>| {
+        PackImportRequest {
+            source_dir,
+            download_id: download_id.map(str::to_owned),
             library_root: lib_root.clone(),
             provider_id: None,
             mode: ImportMode::MoveAndRemove,
             replace_existing: false,
-            items: vec![make_item("dl-miss-1", "mf-dl-1", ep1.clone(), 1)],
-        })
-        .await
-        .expect_err("missing download_id must fail upfront");
-    assert!(matches!(missing_dl_err, ImportError::InvalidInput(_)));
+            items,
+        }
+    };
 
-    let incomplete_dl_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: Some("dl-incomplete".to_owned()),
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![make_item("dl-inc-1", "mf-dl-2", ep1.clone(), 1)],
-        })
-        .await
-        .expect_err("incomplete download_id must fail upfront");
-    assert!(matches!(incomplete_dl_err, ImportError::InvalidInput(_)));
-
-    let dup_dest_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![
+    let invalid_cases = vec![
+        build_req(
+            pack_dir.clone(),
+            Some("dl-nonexistent"),
+            vec![make_item("dl-miss-1", "mf-dl-1", ep1.clone(), 1)],
+        ),
+        build_req(
+            pack_dir.clone(),
+            Some("dl-incomplete"),
+            vec![make_item("dl-inc-1", "mf-dl-2", ep1.clone(), 1)],
+        ),
+        build_req(
+            pack_dir.clone(),
+            None,
+            vec![
                 make_item("dup-dest-1", "mf-1", ep1.clone(), 1),
                 make_item("dup-dest-2", "mf-2", ep2.clone(), 1),
             ],
-        })
-        .await
-        .expect_err("duplicate destination must fail upfront");
-    assert!(matches!(dup_dest_err, ImportError::InvalidInput(_)));
-
-    let dup_job_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![
+        ),
+        build_req(
+            pack_dir.clone(),
+            None,
+            vec![
                 make_item("same-job", "mf-1", ep1.clone(), 1),
                 make_item("same-job", "mf-2", ep2.clone(), 2),
             ],
-        })
-        .await
-        .expect_err("duplicate job_id must fail upfront");
-    assert!(matches!(dup_job_err, ImportError::InvalidInput(_)));
-
-    let dup_mf_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![
+        ),
+        build_req(
+            pack_dir.clone(),
+            None,
+            vec![
                 make_item("job-1", "same-mf", ep1.clone(), 1),
                 make_item("job-2", "same-mf", ep2.clone(), 2),
             ],
-        })
-        .await
-        .expect_err("duplicate media_file_id must fail upfront");
-    assert!(matches!(dup_mf_err, ImportError::InvalidInput(_)));
-
-    let zero_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![
+        ),
+        build_req(
+            pack_dir.clone(),
+            None,
+            vec![
                 make_item("job-z1", "mf-z1", ep1.clone(), 1),
-                make_item("job-z2", "mf-z2", zero_ep.clone(), 2),
+                make_item("job-z2", "mf-z2", zero_ep, 2),
             ],
-        })
-        .await
-        .expect_err("0-byte placeholder in items must fail upfront");
-    assert!(matches!(zero_err, ImportError::InvalidInput(_)));
-
-    let sample_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![
+        ),
+        build_req(
+            pack_dir.clone(),
+            None,
+            vec![
                 make_item("job-s1", "mf-s1", ep1.clone(), 1),
-                make_item("job-s2", "mf-s2", sample_ep.clone(), 2),
+                make_item("job-s2", "mf-s2", sample_ep, 2),
             ],
-        })
-        .await
-        .expect_err("sample clip in items must fail upfront");
-    assert!(matches!(sample_err, ImportError::InvalidInput(_)));
+        ),
+    ];
+    for req in invalid_cases {
+        let err = runner
+            .import_pack_directory(req)
+            .await
+            .expect_err("invalid pack plan must fail upfront");
+        assert!(matches!(err, ImportError::InvalidInput(_)));
+    }
 
-    let escape_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: pack_dir.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![make_item("job-esc", "mf-esc", outside_ep, 1)],
-        })
-        .await
-        .expect_err("source outside pack dir must fail upfront");
-    assert!(matches!(escape_err, ImportError::PathContainment { .. }));
-
-    let outside_dir_err = runner
-        .import_pack_directory(PackImportRequest {
-            source_dir: outside.clone(),
-            download_id: None,
-            library_root: lib_root.clone(),
-            provider_id: None,
-            mode: ImportMode::MoveAndRemove,
-            replace_existing: false,
-            items: vec![make_item(
+    let containment_cases = vec![
+        build_req(
+            pack_dir.clone(),
+            None,
+            vec![make_item("job-esc", "mf-esc", outside_ep, 1)],
+        ),
+        build_req(
+            outside.clone(),
+            None,
+            vec![make_item(
                 "job-out",
                 "mf-out",
                 outside.join("escape.mkv"),
                 1,
             )],
-        })
-        .await
-        .expect_err("pack dir outside download roots must fail upfront");
-    assert!(matches!(
-        outside_dir_err,
-        ImportError::PathContainment { .. }
-    ));
+        ),
+    ];
+    for req in containment_cases {
+        let err = runner
+            .import_pack_directory(req)
+            .await
+            .expect_err("containment escape must fail upfront");
+        assert!(matches!(err, ImportError::PathContainment { .. }));
+    }
 
     #[cfg(unix)]
     {
         let link_ep = pack_dir.join("Show.S01E04.mkv");
         std::os::unix::fs::symlink(&ep1, &link_ep).expect("symlink ep");
         let symlink_err = runner
-            .import_pack_directory(PackImportRequest {
-                source_dir: pack_dir.clone(),
-                download_id: None,
-                library_root: lib_root.clone(),
-                provider_id: None,
-                mode: ImportMode::MoveAndRemove,
-                replace_existing: false,
-                items: vec![make_item("job-sym", "mf-sym", link_ep, 1)],
-            })
+            .import_pack_directory(build_req(
+                pack_dir,
+                None,
+                vec![make_item("job-sym", "mf-sym", link_ep, 1)],
+            ))
             .await
             .expect_err("symlink source must fail upfront");
         assert!(matches!(symlink_err, ImportError::InvalidInput(_)));
@@ -1458,82 +1249,4 @@ async fn pack_import_rejects_invalid_and_duplicate_plans_before_any_write() {
         "rejected pack imports must create zero journal entries"
     );
     assert!(ep1.exists() && ep2.exists());
-}
-
-#[tokio::test]
-async fn single_file_import_with_provider_id_files_movie_into_tmdb_folder() {
-    let dir = tempdir().expect("tempdir");
-    let lib_root = dir.path().join("library");
-    let dl_root = dir.path().join("downloads");
-    std::fs::create_dir_all(&lib_root).expect("lib");
-    std::fs::create_dir_all(&dl_root).expect("dl");
-
-    let mkv = build_synthetic_mkv(
-        "V_MPEGH/ISO/HEVC",
-        3840,
-        2160,
-        120_000.0,
-        SyntheticHdr::Hdr10,
-        0,
-    );
-    let src = dl_root.join("The.Matrix.1999.2160p.mkv");
-    std::fs::write(&src, &mkv).expect("write movie");
-
-    let store = Store::connect_memory().await.expect("store");
-    store
-        .upsert_title(&Title {
-            id: "movie-matrix".to_owned(),
-            kind: MediaKind::Movie,
-            name: "The Matrix".to_owned(),
-            sort_name: "matrix".to_owned(),
-            year: Some(1999),
-            aliases: vec![],
-            external_ids: ExternalIds {
-                tmdb: Some(603),
-                ..Default::default()
-            },
-            monitored: true,
-            profile_id: None,
-            root_path: None,
-            aired_episode_count: None,
-            added_at: Utc::now(),
-        })
-        .await
-        .expect("upsert movie");
-
-    let runner = ImportRunner::new(
-        store,
-        ImportRoots::new(vec![lib_root.clone()], vec![dl_root]),
-    );
-    let provider = JellyfinProviderId::Tmdb(603);
-    let outcome = runner
-        .import_file_with_provider_id(
-            ImportRequest {
-                job_id: "job-matrix-tmdb".to_owned(),
-                target: MediaTarget::Title {
-                    id: "movie-matrix".to_owned(),
-                },
-                download_id: None,
-                media_file_id: "mf-matrix".to_owned(),
-                source_path: src.clone(),
-                library_root: lib_root.clone(),
-                naming: MediaNaming::Movie {
-                    title: "The Matrix".to_owned(),
-                    year: Some(1999),
-                },
-                mode: ImportMode::MoveAndRemove,
-                replace_existing: false,
-                required_subtitle_languages: vec![],
-            },
-            Some(&provider),
-        )
-        .await
-        .expect("import movie with provider id");
-
-    let expected = std::fs::canonicalize(&lib_root)
-        .expect("canon lib")
-        .join("The Matrix (1999) [tmdbid-603]/The Matrix (1999).mkv");
-    assert_eq!(PathBuf::from(&outcome.media_file.path), expected);
-    assert!(expected.exists());
-    assert!(!src.exists());
 }

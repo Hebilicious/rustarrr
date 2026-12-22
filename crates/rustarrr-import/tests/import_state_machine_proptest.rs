@@ -719,7 +719,6 @@ proptest! {
                     remaining_sources,
                     reason: "io failure".to_owned(),
                 }),
-                Just(PackImportEvent::RetrySourceCleanup),
             ],
             1..35,
         ),
@@ -760,7 +759,6 @@ proptest! {
                 (RefPhase::Rescanning, PackImportEvent::RescanFinished) => true,
                 (RefPhase::Cleaning, PackImportEvent::SourcesCleaned)
                 | (RefPhase::Cleaning, PackImportEvent::SourceCleanupFailed { .. }) => true,
-                (RefPhase::CleanupFailed, PackImportEvent::RetrySourceCleanup) => !is_hardlink_mode,
                 _ => false,
             };
 
@@ -855,14 +853,7 @@ proptest! {
                 PackImportEvent::SourceCleanupFailed { .. } => {
                     phase = RefPhase::CleanupFailed;
                     prop_assert!(effects.is_empty());
-                    prop_assert!(!machine.state.is_terminal());
-                }
-                PackImportEvent::RetrySourceCleanup => {
-                    phase = RefPhase::Cleaning;
-                    cleanups += 1;
-                    prop_assert_eq!(committed, total);
-                    prop_assert_eq!(rescans, 1);
-                    prop_assert_eq!(effects, vec![PackImportEffect::CleanupPackSources]);
+                    prop_assert!(machine.state.is_terminal());
                 }
             }
 

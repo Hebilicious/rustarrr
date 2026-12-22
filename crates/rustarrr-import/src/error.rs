@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::delete::DeleteReport;
 use crate::importer::ImportOutcome;
-use crate::machine::{PackImportMachine, TransitionError};
+use crate::machine::TransitionError;
 
 #[derive(Debug, Error)]
 pub enum ImportError {
@@ -72,55 +72,15 @@ pub enum ImportError {
     PackCleanupFailed { failure: Box<PackCleanupFailure> },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PackCleanupFailure {
-    pub(crate) source_dir: PathBuf,
-    pub(crate) committed: Vec<ImportOutcome>,
-    pub(crate) removed_source_files: Vec<PathBuf>,
-    pub(crate) remaining_source_files: Vec<PathBuf>,
-    pub(crate) pruned_source_dirs: Vec<PathBuf>,
-    pub(crate) rescanned_directories: Vec<PathBuf>,
-    pub(crate) jellyfin_sync_warnings: Vec<String>,
-    pub(crate) message: String,
-    pub(crate) retry_machine: Option<PackImportMachine>,
-}
-
-impl PackCleanupFailure {
-    pub fn source_dir(&self) -> &std::path::Path {
-        &self.source_dir
-    }
-
-    pub fn committed(&self) -> &[ImportOutcome] {
-        &self.committed
-    }
-
-    pub fn removed_source_files(&self) -> &[PathBuf] {
-        &self.removed_source_files
-    }
-
-    pub fn remaining_source_files(&self) -> &[PathBuf] {
-        &self.remaining_source_files
-    }
-
-    pub fn pruned_source_dirs(&self) -> &[PathBuf] {
-        &self.pruned_source_dirs
-    }
-
-    pub fn rescanned_directories(&self) -> &[PathBuf] {
-        &self.rescanned_directories
-    }
-
-    pub fn jellyfin_sync_warnings(&self) -> &[String] {
-        &self.jellyfin_sync_warnings
-    }
-
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    pub fn can_retry_source_cleanup(&self) -> bool {
-        self.retry_machine.is_some()
-    }
+    pub committed: Vec<ImportOutcome>,
+    pub removed_source_files: Vec<PathBuf>,
+    pub remaining_source_files: Vec<PathBuf>,
+    pub pruned_source_dirs: Vec<PathBuf>,
+    pub rescanned_directories: Vec<PathBuf>,
+    pub jellyfin_sync_warnings: Vec<String>,
+    pub message: String,
 }
 
 pub type ImportResult<T> = Result<T, ImportError>;

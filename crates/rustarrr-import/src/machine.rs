@@ -575,7 +575,6 @@ fn event_name(event: &ImportEvent) -> &'static str {
 pub enum PackImportState {
     Validating,
     CommittingItems {
-        next_index: usize,
         total_items: usize,
         committed_count: usize,
     },
@@ -616,6 +615,7 @@ impl PackImportState {
         matches!(
             self,
             Self::Completed { .. }
+                | Self::CleanupFailed { .. }
                 | Self::DownloadFinalizationFailed { .. }
                 | Self::PartiallyFailed { .. }
                 | Self::Rejected { .. }
@@ -648,7 +648,6 @@ pub enum PackImportEvent {
         remaining_sources: usize,
         reason: String,
     },
-    RetrySourceCleanup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -687,7 +686,6 @@ impl PackImportMachine {
                 if total_items > 0 =>
             {
                 self.state = PackImportState::CommittingItems {
-                    next_index: 0,
                     total_items,
                     committed_count: 0,
                 };
@@ -699,17 +697,15 @@ impl PackImportMachine {
             }
             (
                 PackImportState::CommittingItems {
-                    next_index,
                     total_items,
                     committed_count,
                 },
                 PackImportEvent::ItemCommitted { index },
-            ) if index == *next_index => {
+            ) if index == *committed_count => {
                 let new_committed = *committed_count + 1;
                 let total = *total_items;
                 if new_committed < total {
                     self.state = PackImportState::CommittingItems {
-                        next_index: new_committed,
                         total_items: total,
                         committed_count: new_committed,
                     };
@@ -730,12 +726,10 @@ impl PackImportMachine {
             }
             (
                 PackImportState::CommittingItems {
-                    next_index,
-                    committed_count,
-                    ..
+                    committed_count, ..
                 },
                 PackImportEvent::ItemFailed { index, reason },
-            ) if index == *next_index => {
+            ) if index == *committed_count => {
                 self.state = PackImportState::PartiallyFailed {
                     committed_count: *committed_count,
                     failed_index: index,
@@ -804,17 +798,6 @@ impl PackImportMachine {
                 };
                 Ok(Vec::new())
             }
-            (
-                PackImportState::CleanupFailed {
-                    committed_count, ..
-                },
-                PackImportEvent::RetrySourceCleanup,
-            ) if self.mode.removes_source() => {
-                self.state = PackImportState::FinalizingSources {
-                    committed_count: *committed_count,
-                };
-                Ok(vec![PackImportEffect::CleanupPackSources])
-            }
             _ => Err(TransitionError {
                 state: state_label,
                 event: event_label,
@@ -849,6 +832,5 @@ fn pack_event_name(event: &PackImportEvent) -> &'static str {
         PackImportEvent::RescanFinished => "rescan_finished",
         PackImportEvent::SourcesCleaned => "sources_cleaned",
         PackImportEvent::SourceCleanupFailed { .. } => "source_cleanup_failed",
-        PackImportEvent::RetrySourceCleanup => "retry_source_cleanup",
     }
 }
