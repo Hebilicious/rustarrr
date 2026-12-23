@@ -18,6 +18,7 @@ use rustarrr_app::engines::{
     default_native_rule_packs, derive_existing_release, evaluate_release_for_title_with_context,
     profile_record_to_effective_profile, profile_record_to_policy_profile,
 };
+use rustarrr_app::scheduler::run_aired_episode_check_once;
 use rustarrr_app::schema::{
     LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind, ProfileSetInput,
     SubtitleCheckInput, SubtitleGetInput, SubtitleSyncInput, SubtitleSyncMode,
@@ -27,8 +28,8 @@ use rustarrr_app::shadow::{
 };
 use rustarrr_app::surfaces::{TARGET_API, run_daemon_serve};
 use rustarrr_app::{
-    AppContext, AppEndpointConfig, AuthContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE,
-    build_app, run_shadow_cycle,
+    AppContext, AppEndpointConfig, AuthContext, RustarrrConfig, SCOPE_ADMIN, SCOPE_MEDIA_READ,
+    SCOPE_MEDIA_WRITE, build_app, render_config_schema, run_shadow_cycle,
 };
 use rustarrr_domain::{
     AudioStreamInfo, CanonStatus, DownloadClient, DownloadProtocol as DomainProtocol,
@@ -1464,6 +1465,7 @@ fn synthetic_multi_file_torrent_bytes(dir_name: &str, files: &[(&str, usize)]) -
 async fn check_shift_left_native_engine(
     sandbox_dir: &Path,
     dl_root: &Path,
+    mkv_path: &Path,
 ) -> Result<Value, String> {
     let packs = default_native_rule_packs();
     let unified_engine = build_unified_scoring_engine(&packs)?;
@@ -1997,6 +1999,123 @@ async fn check_shift_left_native_engine(
     drop(shadow_ctx);
     let _ = shadow_store.shutdown().await;
 
+    let uhd_parsed = parse_release(
+        "Sandbox.Movie.2026.4K.UHD.BluRay.x265.Eng-Subs.Japanese-GRP",
+        DomainMediaKind::Movie,
+    );
+    let uhd_and_lang_split_ok = uhd_parsed.quality.resolution
+        == rustarrr_domain::Resolution::Uhd2160
+        && uhd_parsed.languages == vec!["Japanese".to_owned()];
+
+    let cfg_loaded = RustarrrConfig::load_from_str(
+        "[daemon]\nrss_interval_secs = 420\nauto_import = false\n[import]\njellyfin_provider_id_tags = false\n",
+        "sandbox.toml",
+    )
+    .map_err(|e| format!("schematic config load: {e}"))?;
+    let schema_a = render_config_schema().map_err(|e| e.to_string())?;
+    let committed_schema = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/rustarrr.config.schema.json"),
+    )
+    .map_err(|e| format!("read committed config schema: {e}"))?;
+    let schematic_config_ok = cfg_loaded.daemon.rss_interval_secs == 420
+        && !cfg_loaded.daemon.auto_import
+        && !cfg_loaded.import.jellyfin_provider_id_tags
+        && schema_a == committed_schema;
+
+    let pack_tmp = sandbox_dir.join("pack-import-check");
+    let pack_dl_root = pack_tmp.join("dl");
+    let pack_lib_root = pack_tmp.join("lib");
+    let pack_src_dir = pack_dl_root.join("Sandbox.Pack.S01.1080p");
+    std::fs::create_dir_all(&pack_src_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&pack_lib_root).map_err(|e| e.to_string())?;
+    std::fs::copy(
+        mkv_path,
+        pack_src_dir.join("Sandbox.Pack.S01E01.1080p.WEB-DL.mkv"),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::copy(
+        mkv_path,
+        pack_src_dir.join("Sandbox.Pack.S01E02.1080p.WEB-DL.mkv"),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let aired_store = Store::connect_memory().await.map_err(|e| e.to_string())?;
+    let aired_ctx = AppContext::from_store(Arc::new(aired_store.clone()), false)
+        .await
+        .map_err(|e| e.to_string())?
+        .with_import_roots(ImportRoots::new(vec![pack_lib_root], vec![pack_dl_root]))
+        .with_jellyfin_provider_id_tags(true);
+    aired_store
+        .upsert_title(&Title {
+            id: "tvdb:991122".to_owned(),
+            kind: DomainMediaKind::Series,
+            name: "Sandbox Aired Check".to_owned(),
+            sort_name: "sandbox aired check".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                tvdb: Some(991122),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: Some(2),
+            added_at: Utc::now(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    aired_store
+        .upsert_season(&Season {
+            id: "tvdb:991122-s01".to_owned(),
+            title_id: "tvdb:991122".to_owned(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    aired_store
+        .upsert_episode(
+            "tvdb:991122-s01",
+            &Episode {
+                id: "tvdb:991122-s01e01".to_owned(),
+                title_id: "tvdb:991122".to_owned(),
+                season_number: 1,
+                episode_number: 1,
+                absolute_number: None,
+                name: Some("Ep 1".to_owned()),
+                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
+                monitored: true,
+                canon_status: CanonStatus::Canon,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let aired_first = run_aired_episode_check_once(&aired_ctx, Utc::now().date_naive()).await?;
+    let aired_second = run_aired_episode_check_once(&aired_ctx, Utc::now().date_naive()).await?;
+    let aired_monitor_deduped_ok = aired_first.newly_emitted_episodes == vec!["tvdb:991122-s01e01"]
+        && aired_second.newly_emitted_episodes.is_empty();
+
+    let pack_out = aired_ctx
+        .library_import(LibraryImportInput {
+            title_id: "tvdb:991122".to_owned(),
+            source_path: pack_src_dir.to_string_lossy().into_owned(),
+            season: None,
+            episode: None,
+            hardlink: Some(false),
+        })
+        .await
+        .map_err(|e| format!("sandbox pack import: {e:?}"))?;
+    let pack_import_and_provider_id_tags_ok = pack_out.imported_files.len() == 2
+        && pack_out.imported_files.iter().all(|f| {
+            f.destination_path
+                .contains("Sandbox Aired Check [tvdbid-991122]/Season 01/")
+        })
+        && !pack_src_dir.exists();
+    aired_ctx.shutdown().await;
+    drop(aired_ctx);
+    let _ = aired_store.shutdown().await;
+
     Ok(json!({
         "mediaprobeGroundTruthUpgrades": mediaprobe_ground_truth_upgrades,
         "invalidPayloadMalwareRejectedNoReroute": malware_rejected_no_reroute,
@@ -2006,6 +2125,10 @@ async fn check_shift_left_native_engine(
         "honestAnimeSourceHandling": honest_anime_source_handling,
         "outcomeClassifiedShadowDiffs": outcome_classified_shadow_diffs,
         "batchedEvaluationsPersisted": batched_evals_persisted,
+        "uhdAndAudioSubtitleSplit": uhd_and_lang_split_ok,
+        "schematicConfigAndSchema": schematic_config_ok,
+        "packImportAndProviderIdTags": pack_import_and_provider_id_tags_ok,
+        "airedMonitorDeduped": aired_monitor_deduped_ok,
         "shadowImprovementReasons": shadow_cycle.by_improvement_reason,
     }))
 }
@@ -2041,7 +2164,7 @@ async fn cmd_e2e_sandbox(
     let live_bt_result = check_live_bittorrent(&bt_client, &bt_dir, torrent_source).await;
     let dmca_fell_back = check_dmca_fallback_to_offline_bittorrent(sandbox_dir, &dl_root).await?;
     let plays_eviction_ok = check_plays_cache_eviction(&plays_dir, Arc::clone(&bt_client)).await?;
-    let shift_left_native = check_shift_left_native_engine(sandbox_dir, &dl_root).await?;
+    let shift_left_native = check_shift_left_native_engine(sandbox_dir, &dl_root, mkv_path).await?;
 
     let staged_src_mkv = dl_root.join("Open.Movie.Sandbox.2026.1080p.WEB-DL.mkv");
     std::fs::copy(mkv_path, &staged_src_mkv).map_err(|e| e.to_string())?;

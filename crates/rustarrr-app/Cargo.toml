@@ -28,6 +28,7 @@ rustarrr-policy.workspace = true
 rustarrr-store.workspace = true
 rustarrr-subtitles.workspace = true
 schemars = "1.2.3"
+schematic.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.3"

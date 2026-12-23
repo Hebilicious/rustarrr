@@ -1,0 +1,663 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "BazarrLegacyConfig": {
+      "additionalProperties": false,
+      "description": "Read-only Bazarr endpoint for migration.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "BazarrLegacyConfig",
+      "type": "object"
+    },
+    "DaemonSectionConfig": {
+      "additionalProperties": false,
+      "description": "Autonomous daemon background loop intervals and toggles.",
+      "properties": {
+        "aired_check_interval_secs": {
+          "default": 1800,
+          "description": "Periodic aired-episode scan interval in seconds (default 1800s = 30m).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "auto_import": {
+          "default": true,
+          "description": "Automatically import completed downloads into the media library.",
+          "type": "boolean"
+        },
+        "auto_subtitles": {
+          "default": true,
+          "description": "Automatically ensure required subtitles after import to emit `library.ready`.",
+          "type": "boolean"
+        },
+        "enable_scheduler": {
+          "default": true,
+          "description": "Enable autonomous background loops inside `daemon.serve`.",
+          "type": "boolean"
+        },
+        "rss_interval_secs": {
+          "default": 900,
+          "description": "Periodic RSS feed sync interval in seconds (default 900s = 15m).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shadow_interval_secs": {
+          "default": 900,
+          "description": "Periodic shadow evaluation cycle interval in seconds when `shadow_mode` is true (default 900s = 15m).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "title": "DaemonSectionConfig",
+      "type": "object"
+    },
+    "DatabaseConfig": {
+      "additionalProperties": false,
+      "description": "SurrealDB storage configuration (`surrealkv://` local path, `ws://`/`wss://` server, or in-memory default).",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SurrealDB database name for remote connections."
+        },
+        "namespace": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SurrealDB namespace for remote connections."
+        },
+        "pass": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root password for remote SurrealDB authentication."
+        },
+        "path": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Embedded SurrealKV directory path."
+        },
+        "token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bearer token for remote SurrealDB authentication."
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Remote SurrealDB WebSocket URL (`ws://` or `wss://`)."
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root username for remote SurrealDB authentication."
+        }
+      },
+      "title": "DatabaseConfig",
+      "type": "object"
+    },
+    "DownloadsSectionConfig": {
+      "additionalProperties": false,
+      "description": "Download client credentials, built-in BitTorrent settings, and polling interval.",
+      "properties": {
+        "bittorrent_enabled": {
+          "default": false,
+          "description": "Enable the built-in `librqbit` BitTorrent client.",
+          "type": "boolean"
+        },
+        "bittorrent_listen_addr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional socket address (`ip:port`) for built-in BitTorrent listener."
+        },
+        "poll_interval_secs": {
+          "default": 5,
+          "description": "Download status polling interval in seconds.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "qbittorrent_pass": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional external qBittorrent password."
+        },
+        "qbittorrent_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional external qBittorrent Web API base URL."
+        },
+        "qbittorrent_user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional external qBittorrent username."
+        },
+        "real_debrid_token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Real-Debrid API bearer token."
+        }
+      },
+      "title": "DownloadsSectionConfig",
+      "type": "object"
+    },
+    "ImportSectionConfig": {
+      "additionalProperties": false,
+      "description": "Media library roots, download roots, and Jellyfin folder naming options.",
+      "properties": {
+        "download_roots": {
+          "description": "Allowed download staging/source root directories (colon-separated in `RUSTARRR_DOWNLOAD_ROOT`).",
+          "items": {
+            "format": "path",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "jellyfin_provider_id_tags": {
+          "default": true,
+          "description": "Append Jellyfin provider-ID tags (`[tmdbid-X]` / `[tvdbid-Y]`) to library folder names.",
+          "type": "boolean"
+        },
+        "library_roots": {
+          "description": "Allowed library destination root directories (colon-separated in `RUSTARRR_LIBRARY_ROOT`).",
+          "items": {
+            "format": "path",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "download_roots",
+        "library_roots"
+      ],
+      "title": "ImportSectionConfig",
+      "type": "object"
+    },
+    "IndexersSectionConfig": {
+      "additionalProperties": false,
+      "description": "Indexer definition cache settings.",
+      "properties": {
+        "cardigann_cache_dir": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Local cache directory for fetched Cardigann v12 YAML definitions."
+        }
+      },
+      "title": "IndexersSectionConfig",
+      "type": "object"
+    },
+    "JellyfinSectionConfig": {
+      "additionalProperties": false,
+      "description": "Optional Jellyfin media server connection for path rescan, item lookup, and 4-place delete.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Jellyfin API key."
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Jellyfin base URL (`http://` or `https://`)."
+        }
+      },
+      "title": "JellyfinSectionConfig",
+      "type": "object"
+    },
+    "LegacySourcesConfig": {
+      "additionalProperties": false,
+      "description": "Legacy `*arr` read-only endpoints used by `migrate.import` and shadow mode.",
+      "properties": {
+        "bazarr": {
+          "$ref": "#/definitions/BazarrLegacyConfig"
+        },
+        "prowlarr": {
+          "$ref": "#/definitions/ProwlarrLegacyConfig"
+        },
+        "radarr": {
+          "$ref": "#/definitions/RadarrLegacyConfig"
+        },
+        "sonarr": {
+          "$ref": "#/definitions/SonarrLegacyConfig"
+        }
+      },
+      "required": [
+        "bazarr",
+        "prowlarr",
+        "radarr",
+        "sonarr"
+      ],
+      "title": "LegacySourcesConfig",
+      "type": "object"
+    },
+    "MetadataSectionConfig": {
+      "additionalProperties": false,
+      "description": "Metadata providers and proxy configuration.",
+      "properties": {
+        "anilist_token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional AniList bearer access token."
+        },
+        "anilist_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Custom AniList GraphQL endpoint URL."
+        },
+        "radarr_proxy_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional custom Radarr metadata proxy base URL."
+        },
+        "skyhook_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional custom SkyHook metadata proxy base URL."
+        },
+        "tmdb_api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional TMDB API key."
+        },
+        "tvdb_api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional TVDB API key."
+        },
+        "use_proxy": {
+          "default": false,
+          "description": "Enable default metadata proxies (Radarr proxy, SkyHook, AniList, Fribb, XEM).",
+          "type": "boolean"
+        }
+      },
+      "title": "MetadataSectionConfig",
+      "type": "object"
+    },
+    "ProwlarrLegacyConfig": {
+      "additionalProperties": false,
+      "description": "Read-only Prowlarr endpoint for migration.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "ProwlarrLegacyConfig",
+      "type": "object"
+    },
+    "RadarrLegacyConfig": {
+      "additionalProperties": false,
+      "description": "Read-only Radarr endpoint for migration and shadow-mode comparison.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "RadarrLegacyConfig",
+      "type": "object"
+    },
+    "SonarrLegacyConfig": {
+      "additionalProperties": false,
+      "description": "Read-only Sonarr endpoint for migration and shadow-mode comparison.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "SonarrLegacyConfig",
+      "type": "object"
+    },
+    "SubtitlesSectionConfig": {
+      "additionalProperties": false,
+      "description": "Subtitle providers, cache directory, and optional LLM translation fallback.",
+      "properties": {
+        "cache_dir": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Disk cache directory for extracted embedded reference subtitles."
+        },
+        "llm_translate_api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "API key for the LLM translation endpoint."
+        },
+        "llm_translate_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Model name for LLM subtitle translation (defaults to `gpt-4o-mini`)."
+        },
+        "llm_translate_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "OpenAI-compatible LLM translation endpoint URL."
+        },
+        "opensubtitles_api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "OpenSubtitles REST API key."
+        },
+        "opensubtitles_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "OpenSubtitles REST API base URL."
+        },
+        "subdl_api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SubDL API key."
+        },
+        "subdl_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SubDL API base URL."
+        }
+      },
+      "title": "SubtitlesSectionConfig",
+      "type": "object"
+    }
+  },
+  "description": "Top-level layered configuration for `rustarrr`.",
+  "properties": {
+    "api_token": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional bearer token granted local-operator scopes on HTTP, MCP, and Cap'n Proto surfaces."
+    },
+    "daemon": {
+      "$ref": "#/definitions/DaemonSectionConfig"
+    },
+    "database": {
+      "$ref": "#/definitions/DatabaseConfig"
+    },
+    "downloads": {
+      "$ref": "#/definitions/DownloadsSectionConfig"
+    },
+    "import": {
+      "$ref": "#/definitions/ImportSectionConfig"
+    },
+    "indexers": {
+      "$ref": "#/definitions/IndexersSectionConfig"
+    },
+    "jellyfin": {
+      "$ref": "#/definitions/JellyfinSectionConfig"
+    },
+    "legacy": {
+      "$ref": "#/definitions/LegacySourcesConfig"
+    },
+    "metadata": {
+      "$ref": "#/definitions/MetadataSectionConfig"
+    },
+    "shadow_mode": {
+      "default": false,
+      "description": "Run in read-only shadow mode beside legacy `*arr` apps (disables mutating capabilities).",
+      "type": "boolean"
+    },
+    "subtitles": {
+      "$ref": "#/definitions/SubtitlesSectionConfig"
+    }
+  },
+  "required": [
+    "daemon",
+    "database",
+    "downloads",
+    "import",
+    "indexers",
+    "jellyfin",
+    "legacy",
+    "metadata",
+    "subtitles"
+  ],
+  "title": "RustarrrConfig",
+  "type": "object"
+}

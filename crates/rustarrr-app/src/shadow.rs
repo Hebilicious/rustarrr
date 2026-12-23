@@ -1476,7 +1476,10 @@ fn build_title_metadata(title: &Title, episodes: &[Episode]) -> TitleMetadata {
     }
 }
 
-fn match_release_to_title<'a>(release_title: &str, titles: &'a [Title]) -> Option<&'a Title> {
+pub(crate) fn match_release_to_title<'a>(
+    release_title: &str,
+    titles: &'a [Title],
+) -> Option<&'a Title> {
     let movie_parsed = parse_release(release_title, MediaKind::Movie);
     let series_parsed = parse_release(release_title, MediaKind::Series);
 
@@ -1529,7 +1532,7 @@ fn match_release_to_title<'a>(release_title: &str, titles: &'a [Title]) -> Optio
     None
 }
 
-fn match_parsed_episode<'a>(
+pub(crate) fn match_parsed_episode<'a>(
     parsed: &rustarrr_domain::ParsedRelease,
     episodes: &'a [Episode],
 ) -> Option<&'a Episode> {

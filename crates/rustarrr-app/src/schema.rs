@@ -424,6 +424,20 @@ pub struct LibraryImportInput {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ImportedFileSummary {
+    pub media_file_id: String,
+    pub destination_path: String,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crc32: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct LibraryImportOutput {
     pub media_file_id: String,
     pub title_id: String,
@@ -432,6 +446,8 @@ pub struct LibraryImportOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crc32: Option<u32>,
     pub jellyfin_notified: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_files: Vec<ImportedFileSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

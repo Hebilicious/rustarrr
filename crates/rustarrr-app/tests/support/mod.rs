@@ -787,6 +787,27 @@ pub async fn attach_mock_downloads(
             }),
         )
         .route(
+            "/api/v2/torrents/files",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!([{
+                        "index": 0,
+                        "name": "Example.Magnet.2024.1080p.WEB-DL.mkv",
+                        "size": 2_000_000_000u64
+                    }])),
+                )
+            }),
+        )
+        .route(
+            "/api/v2/torrents/filePrio",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
+            "/api/v2/torrents/start",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
             "/api/v2/torrents/stop",
             post(|| async { (StatusCode::OK, "Ok.") }),
         )

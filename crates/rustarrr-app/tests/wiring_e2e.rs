@@ -968,6 +968,27 @@ async fn download_grab_routes_through_orchestrator_with_rd_dmca_reroute_and_live
             }),
         )
         .route(
+            "/api/v2/torrents/files",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!([{
+                        "index": 0,
+                        "name": "Dmca.Proof.2025.1080p.WEB-DL.H265-GRP.mkv",
+                        "size": 2_500_000_000u64
+                    }])),
+                )
+            }),
+        )
+        .route(
+            "/api/v2/torrents/filePrio",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
+            "/api/v2/torrents/start",
+            post(|| async { (StatusCode::OK, "Ok.") }),
+        )
+        .route(
             "/api/v2/torrents/stop",
             post(|| async { (StatusCode::OK, "Ok.") }),
         )

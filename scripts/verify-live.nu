@@ -506,6 +506,10 @@ def run-sandbox-phase [helper_bin: string, sandbox: string, live_torrent: bool, 
         and $report.shiftLeftNative.honestAnimeSourceHandling
         and $report.shiftLeftNative.outcomeClassifiedShadowDiffs
         and $report.shiftLeftNative.batchedEvaluationsPersisted
+        and $report.shiftLeftNative.uhdAndAudioSubtitleSplit
+        and $report.shiftLeftNative.schematicConfigAndSchema
+        and $report.shiftLeftNative.packImportAndProviderIdTags
+        and $report.shiftLeftNative.airedMonitorDeduped
         and ($report.mp4Probe.enExtractedCues > 0)
         and $report.mp4Probe.forcedFrSkipped
         and $report.embeddedTrackRules.enFullDialogueExtracted
