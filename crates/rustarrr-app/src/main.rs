@@ -94,18 +94,6 @@ async fn main() {
             }
         }
     }
-    if raw_args.first().map(String::as_str) == Some("--print-catalog") {
-        match rustarrr_app::render_catalog() {
-            Ok(catalog) => {
-                print!("{catalog}");
-                std::process::exit(0);
-            }
-            Err(problems) => {
-                eprintln!("rustarrr catalog failed validation: {problems:?}");
-                std::process::exit(5);
-            }
-        }
-    }
 
     let (config_path, cli_args) = extract_config_flag(raw_args).unwrap_or_else(|err| {
         eprintln!("{err}");

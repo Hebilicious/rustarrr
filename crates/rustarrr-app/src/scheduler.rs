@@ -121,222 +121,50 @@ impl Default for PeriodicLoopState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoImportState {
+pub enum RetryState {
     Idle,
-    Importing {
-        attempts: u32,
-    },
-    Imported,
-    Backoff {
-        attempts: u32,
-        retry_after: DateTime<Utc>,
-        last_error: String,
-    },
-    Exhausted {
-        attempts: u32,
-        last_error: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoImportEvent {
-    DownloadCompleted { now: DateTime<Utc> },
-    RetryDue { now: DateTime<Utc> },
-    ImportSucceeded,
-    ImportSkipped,
-    ImportFailed { now: DateTime<Utc>, reason: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoImportEffect {
-    StartImport,
-    RecordHealthIssue {
-        cause: String,
-        retry_after: Option<DateTime<Utc>>,
-    },
-    ClearHealthIssue,
-}
-
-#[derive(Clone, Debug)]
-pub struct AutoImportTracker {
-    states: BTreeMap<String, AutoImportState>,
-    max_attempts: u32,
-}
-
-impl Default for AutoImportTracker {
-    fn default() -> Self {
-        Self::new(MAX_AUTO_IMPORT_ATTEMPTS)
-    }
-}
-
-impl AutoImportTracker {
-    pub fn new(max_attempts: u32) -> Self {
-        Self {
-            states: BTreeMap::new(),
-            max_attempts: max_attempts.max(1),
-        }
-    }
-
-    pub fn state(&self, download_id: &str) -> AutoImportState {
-        self.states
-            .get(download_id)
-            .cloned()
-            .unwrap_or(AutoImportState::Idle)
-    }
-
-    pub fn transition(
-        &mut self,
-        download_id: &str,
-        event: AutoImportEvent,
-    ) -> Vec<AutoImportEffect> {
-        let current = self.state(download_id);
-        match (current, event) {
-            (AutoImportState::Idle, AutoImportEvent::DownloadCompleted { .. })
-            | (AutoImportState::Idle, AutoImportEvent::RetryDue { .. }) => {
-                self.states.insert(
-                    download_id.to_owned(),
-                    AutoImportState::Importing { attempts: 1 },
-                );
-                vec![AutoImportEffect::StartImport]
-            }
-            (AutoImportState::Importing { .. }, AutoImportEvent::DownloadCompleted { .. })
-            | (AutoImportState::Importing { .. }, AutoImportEvent::RetryDue { .. })
-            | (AutoImportState::Imported, _)
-            | (AutoImportState::Exhausted { .. }, _) => Vec::new(),
-            (
-                AutoImportState::Backoff {
-                    attempts,
-                    retry_after,
-                    ..
-                },
-                AutoImportEvent::DownloadCompleted { now } | AutoImportEvent::RetryDue { now },
-            ) => {
-                if now >= retry_after {
-                    self.states.insert(
-                        download_id.to_owned(),
-                        AutoImportState::Importing {
-                            attempts: attempts.saturating_add(1),
-                        },
-                    );
-                    vec![AutoImportEffect::StartImport]
-                } else {
-                    Vec::new()
-                }
-            }
-            (AutoImportState::Importing { .. }, AutoImportEvent::ImportSucceeded) => {
-                self.states
-                    .insert(download_id.to_owned(), AutoImportState::Imported);
-                vec![AutoImportEffect::ClearHealthIssue]
-            }
-            (AutoImportState::Importing { .. }, AutoImportEvent::ImportSkipped) => {
-                self.states.remove(download_id);
-                Vec::new()
-            }
-            (
-                AutoImportState::Importing { attempts },
-                AutoImportEvent::ImportFailed { now, reason },
-            ) => {
-                if attempts >= self.max_attempts {
-                    self.states.insert(
-                        download_id.to_owned(),
-                        AutoImportState::Exhausted {
-                            attempts,
-                            last_error: reason.clone(),
-                        },
-                    );
-                    vec![AutoImportEffect::RecordHealthIssue {
-                        cause: format!("Auto-import failed after {attempts} attempts: {reason}"),
-                        retry_after: None,
-                    }]
-                } else {
-                    let retry_after = now + exponential_backoff(attempts);
-                    self.states.insert(
-                        download_id.to_owned(),
-                        AutoImportState::Backoff {
-                            attempts,
-                            retry_after,
-                            last_error: reason.clone(),
-                        },
-                    );
-                    vec![AutoImportEffect::RecordHealthIssue {
-                        cause: format!("Auto-import attempt {attempts} failed: {reason}"),
-                        retry_after: Some(retry_after),
-                    }]
-                }
-            }
-            (AutoImportState::Idle | AutoImportState::Backoff { .. }, _) => Vec::new(),
-        }
-    }
-
-    pub fn due_retries(&self, now: DateTime<Utc>) -> Vec<String> {
-        self.states
-            .iter()
-            .filter_map(|(id, state)| match state {
-                AutoImportState::Backoff { retry_after, .. } if now >= *retry_after => {
-                    Some(id.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoSubtitleState {
-    Pending,
     Running {
         attempts: u32,
     },
-    Ready,
-    MissingRetry {
+    Done,
+    Backoff {
         attempts: u32,
         retry_after: DateTime<Utc>,
-        missing_languages: Vec<String>,
+        last_reason: String,
     },
     Exhausted {
         attempts: u32,
-        missing_languages: Vec<String>,
+        last_reason: String,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoSubtitleEvent {
-    MediaImported {
-        now: DateTime<Utc>,
-    },
-    RetryDue {
-        now: DateTime<Utc>,
-    },
-    CompletedReady,
-    CompletedMissing {
-        now: DateTime<Utc>,
-        missing_languages: Vec<String>,
-    },
+pub enum RetryEvent {
+    Triggered { now: DateTime<Utc> },
+    RetryDue { now: DateTime<Utc> },
+    Succeeded,
+    Skipped,
+    Failed { now: DateTime<Utc>, reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoSubtitleEffect {
-    RunSubtitles,
-    RecordMissingIssue {
-        missing_languages: Vec<String>,
+pub enum RetryEffect {
+    Start,
+    RecordIssue {
+        attempts: u32,
+        reason: String,
         retry_after: Option<DateTime<Utc>>,
     },
-    ClearMissingIssue,
+    ClearIssue,
 }
 
 #[derive(Clone, Debug)]
-pub struct AutoSubtitleTracker {
-    states: BTreeMap<String, AutoSubtitleState>,
+pub struct RetryTracker {
+    states: BTreeMap<String, RetryState>,
     max_attempts: u32,
 }
 
-impl Default for AutoSubtitleTracker {
-    fn default() -> Self {
-        Self::new(MAX_AUTO_SUBTITLE_ATTEMPTS)
-    }
-}
-
-impl AutoSubtitleTracker {
+impl RetryTracker {
     pub fn new(max_attempts: u32) -> Self {
         Self {
             states: BTreeMap::new(),
@@ -344,93 +172,84 @@ impl AutoSubtitleTracker {
         }
     }
 
-    pub fn state(&self, media_file_id: &str) -> AutoSubtitleState {
-        self.states
-            .get(media_file_id)
-            .cloned()
-            .unwrap_or(AutoSubtitleState::Pending)
+    pub fn state(&self, id: &str) -> RetryState {
+        self.states.get(id).cloned().unwrap_or(RetryState::Idle)
     }
 
-    pub fn transition(
-        &mut self,
-        media_file_id: &str,
-        event: AutoSubtitleEvent,
-    ) -> Vec<AutoSubtitleEffect> {
-        let current = self.state(media_file_id);
+    pub fn transition(&mut self, id: &str, event: RetryEvent) -> Vec<RetryEffect> {
+        let current = self.state(id);
         match (current, event) {
-            (AutoSubtitleState::Pending, AutoSubtitleEvent::MediaImported { .. })
-            | (AutoSubtitleState::Pending, AutoSubtitleEvent::RetryDue { .. }) => {
-                self.states.insert(
-                    media_file_id.to_owned(),
-                    AutoSubtitleState::Running { attempts: 1 },
-                );
-                vec![AutoSubtitleEffect::RunSubtitles]
+            (RetryState::Idle, RetryEvent::Triggered { .. } | RetryEvent::RetryDue { .. }) => {
+                self.states
+                    .insert(id.to_owned(), RetryState::Running { attempts: 1 });
+                vec![RetryEffect::Start]
             }
-            (AutoSubtitleState::Running { .. }, AutoSubtitleEvent::MediaImported { .. })
-            | (AutoSubtitleState::Running { .. }, AutoSubtitleEvent::RetryDue { .. })
-            | (AutoSubtitleState::Ready, _)
-            | (AutoSubtitleState::Exhausted { .. }, _) => Vec::new(),
             (
-                AutoSubtitleState::MissingRetry {
+                RetryState::Running { .. },
+                RetryEvent::Triggered { .. } | RetryEvent::RetryDue { .. },
+            )
+            | (RetryState::Done, _)
+            | (RetryState::Exhausted { .. }, _) => Vec::new(),
+            (
+                RetryState::Backoff {
                     attempts,
                     retry_after,
                     ..
                 },
-                AutoSubtitleEvent::MediaImported { now } | AutoSubtitleEvent::RetryDue { now },
+                RetryEvent::Triggered { now } | RetryEvent::RetryDue { now },
             ) => {
                 if now >= retry_after {
                     self.states.insert(
-                        media_file_id.to_owned(),
-                        AutoSubtitleState::Running {
+                        id.to_owned(),
+                        RetryState::Running {
                             attempts: attempts.saturating_add(1),
                         },
                     );
-                    vec![AutoSubtitleEffect::RunSubtitles]
+                    vec![RetryEffect::Start]
                 } else {
                     Vec::new()
                 }
             }
-            (AutoSubtitleState::Running { .. }, AutoSubtitleEvent::CompletedReady) => {
-                self.states
-                    .insert(media_file_id.to_owned(), AutoSubtitleState::Ready);
-                vec![AutoSubtitleEffect::ClearMissingIssue]
+            (RetryState::Running { .. }, RetryEvent::Succeeded) => {
+                self.states.insert(id.to_owned(), RetryState::Done);
+                vec![RetryEffect::ClearIssue]
             }
-            (
-                AutoSubtitleState::Running { attempts },
-                AutoSubtitleEvent::CompletedMissing {
-                    now,
-                    missing_languages,
-                },
-            ) => {
+            (RetryState::Running { .. }, RetryEvent::Skipped) => {
+                self.states.remove(id);
+                Vec::new()
+            }
+            (RetryState::Running { attempts }, RetryEvent::Failed { now, reason }) => {
                 if attempts >= self.max_attempts {
                     self.states.insert(
-                        media_file_id.to_owned(),
-                        AutoSubtitleState::Exhausted {
+                        id.to_owned(),
+                        RetryState::Exhausted {
                             attempts,
-                            missing_languages: missing_languages.clone(),
+                            last_reason: reason.clone(),
                         },
                     );
-                    vec![AutoSubtitleEffect::RecordMissingIssue {
-                        missing_languages,
+                    vec![RetryEffect::RecordIssue {
+                        attempts,
+                        reason,
                         retry_after: None,
                     }]
                 } else {
                     let retry_after = now + exponential_backoff(attempts);
                     self.states.insert(
-                        media_file_id.to_owned(),
-                        AutoSubtitleState::MissingRetry {
+                        id.to_owned(),
+                        RetryState::Backoff {
                             attempts,
                             retry_after,
-                            missing_languages: missing_languages.clone(),
+                            last_reason: reason.clone(),
                         },
                     );
-                    vec![AutoSubtitleEffect::RecordMissingIssue {
-                        missing_languages,
+                    vec![RetryEffect::RecordIssue {
+                        attempts,
+                        reason,
                         retry_after: Some(retry_after),
                     }]
                 }
             }
-            (AutoSubtitleState::Pending | AutoSubtitleState::MissingRetry { .. }, _) => Vec::new(),
+            (RetryState::Idle | RetryState::Backoff { .. }, _) => Vec::new(),
         }
     }
 
@@ -438,9 +257,7 @@ impl AutoSubtitleTracker {
         self.states
             .iter()
             .filter_map(|(id, state)| match state {
-                AutoSubtitleState::MissingRetry { retry_after, .. } if now >= *retry_after => {
-                    Some(id.clone())
-                }
+                RetryState::Backoff { retry_after, .. } if now >= *retry_after => Some(id.clone()),
                 _ => None,
             })
             .collect()
@@ -455,7 +272,7 @@ pub struct RssSyncOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AutoSubtitleOutcome {
+enum AutoSubtitleOutcome {
     Ready,
     Missing { missing_languages: Vec<String> },
 }
@@ -466,7 +283,7 @@ pub struct AiredCheckOutcome {
     pub grabbed_download_ids: Vec<String>,
 }
 
-pub async fn run_shadow_tick_once(ctx: &AppContext) -> Result<ShadowCycleResult, String> {
+async fn run_shadow_tick_once(ctx: &AppContext) -> Result<ShadowCycleResult, String> {
     let sources = ctx.import_sources().cloned();
     let cfg = ShadowCycleConfig {
         app: ShadowAppScope::All,
@@ -661,8 +478,7 @@ pub async fn run_rss_sync_once(ctx: &AppContext) -> Result<RssSyncOutcome, Strin
         if ctx.has_download_backend() {
             let title_key = format!("title:{}", title.id);
             for (target_key, (_, guid)) in best_by_target {
-                let Some(_reservation) = ctx.try_reserve_grab_target(target_key.clone()).await
-                else {
+                let Some(_reservation) = ctx.try_reserve_grab_target(target_key.clone()) else {
                     continue;
                 };
                 let current_busy = collect_busy_download_targets(ctx).await?;
@@ -902,7 +718,7 @@ async fn import_single_completed_file(
     Ok(true)
 }
 
-pub async fn auto_subtitles_for_media_file(
+async fn auto_subtitles_for_media_file(
     ctx: &AppContext,
     media_file_id: &str,
 ) -> Result<AutoSubtitleOutcome, String> {
@@ -1112,7 +928,7 @@ pub async fn run_aired_episode_check_once(
                 && !busy_targets.contains(&target_key)
                 && !busy_targets.contains(&title_key)
             {
-                ctx.try_reserve_grab_target(target_key.clone()).await
+                ctx.try_reserve_grab_target(target_key.clone())
             } else {
                 None
             };
@@ -1138,29 +954,22 @@ pub async fn run_aired_episode_check_once(
             };
             let search_started = matches!(search_result, Some(Ok((_, true))));
 
-            if !ctx
+            let payload = EpisodeAiredPayload {
+                title_id: title.id.clone(),
+                episode_id: ep.id.clone(),
+                season_number: ep.season_number,
+                episode_number: ep.episode_number,
+                search_started,
+            };
+            let payload_json = serde_json::to_value(&payload).map_err(|err| err.to_string())?;
+            if let Some(committed) = ctx
                 .store()
-                .has_event("episode.aired", &ep.id)
+                .append_event_if_absent("episode.aired", &ep.id, payload_json, None)
                 .await
                 .map_err(|err| err.to_string())?
             {
-                let payload = EpisodeAiredPayload {
-                    title_id: title.id.clone(),
-                    episode_id: ep.id.clone(),
-                    season_number: ep.season_number,
-                    episode_number: ep.episode_number,
-                    search_started,
-                };
-                let payload_json = serde_json::to_value(&payload).map_err(|err| err.to_string())?;
-                if let Some(committed) = ctx
-                    .store()
-                    .append_event_if_absent("episode.aired", &ep.id, payload_json, None)
-                    .await
-                    .map_err(|err| err.to_string())?
-                {
-                    ctx.store_bus().observe_committed_seq(committed.seq);
-                    outcome.newly_emitted_episodes.push(ep.id.clone());
-                }
+                ctx.store_bus().observe_committed_seq(committed.seq);
+                outcome.newly_emitted_episodes.push(ep.id.clone());
             }
 
             let Some(_reservation) = reservation else {
@@ -1253,8 +1062,8 @@ impl DaemonScheduler {
                     async move {
                         if ctx.shadow_mode() {
                             match run_shadow_tick_once(&ctx).await {
-                                Ok(_) => ctx.clear_runtime_issue("scheduler:shadow"),
-                                Err(err) => ctx.record_runtime_issue(HealthIssue {
+                                Ok(_) => ctx.clear_startup_issue("scheduler:shadow"),
+                                Err(err) => ctx.record_startup_issue(HealthIssue {
                                     component: "scheduler:shadow".to_owned(),
                                     severity: HealthSeverity::Warning,
                                     cause: format!("Periodic shadow cycle failed: {err}"),
@@ -1263,8 +1072,8 @@ impl DaemonScheduler {
                             }
                         } else {
                             match run_rss_sync_once(&ctx).await {
-                                Ok(_) => ctx.clear_runtime_issue("scheduler:rss"),
-                                Err(err) => ctx.record_runtime_issue(HealthIssue {
+                                Ok(_) => ctx.clear_startup_issue("scheduler:rss"),
+                                Err(err) => ctx.record_startup_issue(HealthIssue {
                                     component: "scheduler:rss".to_owned(),
                                     severity: HealthSeverity::Warning,
                                     cause: format!("Periodic RSS sync failed: {err}"),
@@ -1286,8 +1095,8 @@ impl DaemonScheduler {
                     let ctx = Arc::clone(&ctx);
                     async move {
                         match run_aired_episode_check_once(&ctx, Utc::now().date_naive()).await {
-                            Ok(_) => ctx.clear_runtime_issue("scheduler:aired_monitor"),
-                            Err(err) => ctx.record_runtime_issue(HealthIssue {
+                            Ok(_) => ctx.clear_startup_issue("scheduler:aired_monitor"),
+                            Err(err) => ctx.record_startup_issue(HealthIssue {
                                 component: "scheduler:aired_monitor".to_owned(),
                                 severity: HealthSeverity::Warning,
                                 cause: format!("Aired-episode monitor failed: {err}"),
@@ -1369,25 +1178,25 @@ where
 
 async fn drive_auto_import_event(
     ctx: &Arc<AppContext>,
-    tracker: &Arc<AsyncMutex<AutoImportTracker>>,
+    tracker: &Arc<AsyncMutex<RetryTracker>>,
     download_id: String,
-    event: AutoImportEvent,
+    event: RetryEvent,
 ) {
     let effects = {
         let mut guard = tracker.lock().await;
         guard.transition(&download_id, event)
     };
-    if !effects.contains(&AutoImportEffect::StartImport) {
+    if !effects.contains(&RetryEffect::Start) {
         return;
     }
 
     let result = auto_import_download(ctx, &download_id).await;
     let completion_event = match result {
         Ok(AutoImportRunOutcome::Imported | AutoImportRunOutcome::AlreadyImported) => {
-            AutoImportEvent::ImportSucceeded
+            RetryEvent::Succeeded
         }
-        Ok(AutoImportRunOutcome::Skipped) => AutoImportEvent::ImportSkipped,
-        Err(reason) => AutoImportEvent::ImportFailed {
+        Ok(AutoImportRunOutcome::Skipped) => RetryEvent::Skipped,
+        Err(reason) => RetryEvent::Failed {
             now: Utc::now(),
             reason,
         },
@@ -1399,9 +1208,18 @@ async fn drive_auto_import_event(
     let component = format!("auto_import:{download_id}");
     for effect in post_effects {
         match effect {
-            AutoImportEffect::ClearHealthIssue => ctx.clear_runtime_issue(&component),
-            AutoImportEffect::RecordHealthIssue { cause, retry_after } => {
-                ctx.record_runtime_issue(HealthIssue {
+            RetryEffect::ClearIssue => ctx.clear_startup_issue(&component),
+            RetryEffect::RecordIssue {
+                attempts,
+                reason,
+                retry_after,
+            } => {
+                let cause = if retry_after.is_some() {
+                    format!("Auto-import attempt {attempts} failed: {reason}")
+                } else {
+                    format!("Auto-import failed after {attempts} attempts: {reason}")
+                };
+                ctx.record_startup_issue(HealthIssue {
                     component: component.clone(),
                     severity: HealthSeverity::Warning,
                     cause,
@@ -1409,7 +1227,7 @@ async fn drive_auto_import_event(
                         .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
                 });
             }
-            AutoImportEffect::StartImport => {}
+            RetryEffect::Start => {}
         }
     }
 }
@@ -1421,7 +1239,7 @@ fn spawn_download_and_auto_import_loop(
     retry_interval: Duration,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let tracker = Arc::new(AsyncMutex::new(AutoImportTracker::default()));
+        let tracker = Arc::new(AsyncMutex::new(RetryTracker::new(MAX_AUTO_IMPORT_ATTEMPTS)));
         let mut events = ctx.bus().subscribe(None, None);
         let mut poll_ticker = tokio::time::interval(poll_interval.max(Duration::from_millis(10)));
         poll_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1459,7 +1277,7 @@ fn spawn_download_and_auto_import_loop(
                                 &ctx_c,
                                 &tracker_c,
                                 dl_id,
-                                AutoImportEvent::DownloadCompleted { now: Utc::now() },
+                                RetryEvent::Triggered { now: Utc::now() },
                             )
                             .await;
                         }));
@@ -1480,7 +1298,7 @@ fn spawn_download_and_auto_import_loop(
                                         &ctx_c,
                                         &tracker_c,
                                         dl_id,
-                                        AutoImportEvent::DownloadCompleted { now: Utc::now() },
+                                        RetryEvent::Triggered { now: Utc::now() },
                                     )
                                     .await;
                                 }));
@@ -1499,7 +1317,7 @@ fn spawn_download_and_auto_import_loop(
                                     &ctx_c,
                                     &tracker_c,
                                     dl_id,
-                                    AutoImportEvent::RetryDue { now: Utc::now() },
+                                    RetryEvent::RetryDue { now: Utc::now() },
                                 )
                                 .await;
                             }));
@@ -1513,29 +1331,27 @@ fn spawn_download_and_auto_import_loop(
 
 async fn drive_auto_subtitle_event(
     ctx: &Arc<AppContext>,
-    tracker: &Arc<AsyncMutex<AutoSubtitleTracker>>,
+    tracker: &Arc<AsyncMutex<RetryTracker>>,
     media_file_id: String,
-    event: AutoSubtitleEvent,
+    event: RetryEvent,
 ) {
     let effects = {
         let mut guard = tracker.lock().await;
         guard.transition(&media_file_id, event)
     };
-    if !effects.contains(&AutoSubtitleEffect::RunSubtitles) {
+    if !effects.contains(&RetryEffect::Start) {
         return;
     }
 
     let completion = match auto_subtitles_for_media_file(ctx, &media_file_id).await {
-        Ok(AutoSubtitleOutcome::Ready) => AutoSubtitleEvent::CompletedReady,
-        Ok(AutoSubtitleOutcome::Missing { missing_languages }) => {
-            AutoSubtitleEvent::CompletedMissing {
-                now: Utc::now(),
-                missing_languages,
-            }
-        }
-        Err(_) => AutoSubtitleEvent::CompletedMissing {
+        Ok(AutoSubtitleOutcome::Ready) => RetryEvent::Succeeded,
+        Ok(AutoSubtitleOutcome::Missing { missing_languages }) => RetryEvent::Failed {
             now: Utc::now(),
-            missing_languages: vec!["unknown".to_owned()],
+            reason: missing_languages.join(", "),
+        },
+        Err(_) => RetryEvent::Failed {
+            now: Utc::now(),
+            reason: "unknown".to_owned(),
         },
     };
     let post_effects = {
@@ -1545,30 +1361,30 @@ async fn drive_auto_subtitle_event(
     let component = format!("subtitle.missing:{media_file_id}");
     for effect in post_effects {
         match effect {
-            AutoSubtitleEffect::ClearMissingIssue => ctx.clear_runtime_issue(&component),
-            AutoSubtitleEffect::RecordMissingIssue {
-                missing_languages,
+            RetryEffect::ClearIssue => ctx.clear_startup_issue(&component),
+            RetryEffect::RecordIssue {
+                reason,
                 retry_after,
+                ..
             } => {
-                ctx.record_runtime_issue(HealthIssue {
+                ctx.record_startup_issue(HealthIssue {
                     component: component.clone(),
                     severity: HealthSeverity::Warning,
                     cause: format!(
-                        "Missing required verified subtitles ({}) for media file '{media_file_id}'",
-                        missing_languages.join(", ")
+                        "Missing required verified subtitles ({reason}) for media file '{media_file_id}'"
                     ),
                     retry_after: retry_after
                         .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
                 });
             }
-            AutoSubtitleEffect::RunSubtitles => {}
+            RetryEffect::Start => {}
         }
     }
 }
 
 async fn reconcile_pending_subtitles(
     ctx: &Arc<AppContext>,
-    tracker: &Arc<AsyncMutex<AutoSubtitleTracker>>,
+    tracker: &Arc<AsyncMutex<RetryTracker>>,
     sub_tasks: &mut Vec<JoinHandle<()>>,
 ) {
     if !ctx.daemon_config().auto_subtitles || ctx.shadow_mode() {
@@ -1599,7 +1415,7 @@ async fn reconcile_pending_subtitles(
                 &ctx_c,
                 &tracker_c,
                 mf_id,
-                AutoSubtitleEvent::MediaImported { now: Utc::now() },
+                RetryEvent::Triggered { now: Utc::now() },
             )
             .await;
         }));
@@ -1612,7 +1428,9 @@ fn spawn_auto_subtitles_loop(
     retry_interval: Duration,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let tracker = Arc::new(AsyncMutex::new(AutoSubtitleTracker::default()));
+        let tracker = Arc::new(AsyncMutex::new(RetryTracker::new(
+            MAX_AUTO_SUBTITLE_ATTEMPTS,
+        )));
         let mut events = ctx.bus().subscribe(None, None);
         let mut retry_ticker = tokio::time::interval(retry_interval.max(Duration::from_millis(50)));
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1651,7 +1469,7 @@ fn spawn_auto_subtitles_loop(
                                 &ctx_c,
                                 &tracker_c,
                                 mf_id,
-                                AutoSubtitleEvent::MediaImported { now: Utc::now() },
+                                RetryEvent::Triggered { now: Utc::now() },
                             )
                             .await;
                         }));
@@ -1668,7 +1486,7 @@ fn spawn_auto_subtitles_loop(
                                     &ctx_c,
                                     &tracker_c,
                                     mf_id,
-                                    AutoSubtitleEvent::RetryDue { now: Utc::now() },
+                                    RetryEvent::RetryDue { now: Utc::now() },
                                 )
                                 .await;
                             }));

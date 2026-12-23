@@ -1318,22 +1318,6 @@ impl Store {
             .into_record()
     }
 
-    pub async fn has_event(&self, event_type: &str, entity_id: &str) -> StoreResult<bool> {
-        let mut response = self
-            .db
-            .query(
-                "SELECT VALUE seq FROM event_log \
-                 WHERE event_type = $event_type AND entity_id = $entity_id \
-                 LIMIT 1",
-            )
-            .bind(("event_type", event_type.to_owned()))
-            .bind(("entity_id", entity_id.to_owned()))
-            .await?
-            .check()?;
-        let seqs: Vec<i64> = response.take(0)?;
-        Ok(!seqs.is_empty())
-    }
-
     pub async fn append_event_if_absent(
         &self,
         event_type: &str,

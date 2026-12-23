@@ -12,9 +12,8 @@ use proptest::prelude::*;
 use rustarrr_app::config::{DaemonSectionConfig, RedactedUrl, RustarrrConfig, SecretValue};
 use rustarrr_app::importer::{AppEndpointConfig, ImportConfig};
 use rustarrr_app::scheduler::{
-    AutoImportEffect, AutoImportEvent, AutoImportState, AutoImportTracker, AutoSubtitleEffect,
-    AutoSubtitleEvent, AutoSubtitleState, AutoSubtitleTracker, DaemonScheduler, PeriodicLoopEffect,
-    PeriodicLoopEvent, PeriodicLoopState, SchedulerIntervals, auto_import_download,
+    DaemonScheduler, PeriodicLoopEffect, PeriodicLoopEvent, PeriodicLoopState, RetryEffect,
+    RetryEvent, RetryState, RetryTracker, SchedulerIntervals, auto_import_download,
     run_aired_episode_check_once, run_rss_sync_once,
 };
 use rustarrr_app::schema::{LibraryAddInput, LibraryImportInput, MediaKind, ShadowDiffInput};
@@ -111,69 +110,33 @@ downloads:
 
 #[test]
 fn strict_config_validation_rejects_malformed_urls_sockets_and_zero_intervals() {
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[database]
-url = "http://127.0.0.1:8000"
-"#,
+    let invalid_cases = [
+        (
             "bad-db.toml",
-        )
-        .is_err()
-    );
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[jellyfin]
-url = "ftp://jellyfin.invalid"
-"#,
+            "[database]\nurl = \"http://127.0.0.1:8000\"\n",
+        ),
+        (
             "bad-jf.toml",
-        )
-        .is_err()
-    );
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[downloads]
-bittorrent_listen_addr = "not-a-socket-addr"
-"#,
+            "[jellyfin]\nurl = \"ftp://jellyfin.invalid\"\n",
+        ),
+        (
             "bad-bt.toml",
-        )
-        .is_err()
-    );
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[daemon]
-rss_interval_secs = 0
-"#,
-            "bad-rss.toml",
-        )
-        .is_err()
-    );
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[daemon]
-shadow_interval_secs = 0
-"#,
-            "bad-shadow.toml",
-        )
-        .is_err()
-    );
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[daemon]
-aired_check_interval_secs = 0
-"#,
+            "[downloads]\nbittorrent_listen_addr = \"not-a-socket-addr\"\n",
+        ),
+        ("bad-rss.toml", "[daemon]\nrss_interval_secs = 0\n"),
+        ("bad-shadow.toml", "[daemon]\nshadow_interval_secs = 0\n"),
+        (
             "bad-aired.toml",
-        )
-        .is_err()
-    );
-    assert!(
-        RustarrrConfig::load_from_str(
-            r#"[downloads]
-poll_interval_secs = 0
-"#,
-            "bad-poll.toml",
-        )
-        .is_err()
-    );
+            "[daemon]\naired_check_interval_secs = 0\n",
+        ),
+        ("bad-poll.toml", "[downloads]\npoll_interval_secs = 0\n"),
+    ];
+    for (filename, content) in invalid_cases {
+        assert!(
+            RustarrrConfig::load_from_str(content, filename).is_err(),
+            "expected validation error for {filename}"
+        );
+    }
 }
 
 #[test]
@@ -348,130 +311,71 @@ proptest! {
     }
 
     #[test]
-    fn auto_import_and_subtitle_trackers_enforce_single_flight_backoff_and_terminality(
-        steps in prop::collection::vec(0u8..6, 1..64)
+    fn retry_tracker_enforces_single_flight_backoff_and_terminality(
+        steps in prop::collection::vec(0u8..5, 1..64)
     ) {
-        let mut import_tracker = AutoImportTracker::new(3);
-        let mut sub_tracker = AutoSubtitleTracker::new(3);
+        let mut tracker = RetryTracker::new(3);
         let mut now = Utc::now();
 
         for step in steps {
             now += chrono::Duration::seconds(if step % 2 == 0 { 5 } else { 120 });
-            let prev_imp = import_tracker.state("dl-1");
-            let imp_event = match step % 5 {
-                0 => AutoImportEvent::DownloadCompleted { now },
-                1 => AutoImportEvent::RetryDue { now },
-                2 => AutoImportEvent::ImportSucceeded,
-                3 => AutoImportEvent::ImportSkipped,
-                _ => AutoImportEvent::ImportFailed { now, reason: "io".to_owned() },
+            let prev = tracker.state("item-1");
+            let event = match step {
+                0 => RetryEvent::Triggered { now },
+                1 => RetryEvent::RetryDue { now },
+                2 => RetryEvent::Succeeded,
+                3 => RetryEvent::Skipped,
+                _ => RetryEvent::Failed { now, reason: "io".to_owned() },
             };
-            let imp_effects = import_tracker.transition("dl-1", imp_event.clone());
-            match &prev_imp {
-                AutoImportState::Importing { attempts } => {
-                    prop_assert!(!imp_effects.contains(&AutoImportEffect::StartImport));
-                    if matches!(imp_event, AutoImportEvent::ImportFailed { .. }) {
+            let effects = tracker.transition("item-1", event.clone());
+            match &prev {
+                RetryState::Running { attempts } => {
+                    prop_assert!(!effects.contains(&RetryEffect::Start));
+                    if matches!(event, RetryEvent::Failed { .. }) {
                         if *attempts >= 3 {
                             let is_exhausted = matches!(
-                                import_tracker.state("dl-1"),
-                                AutoImportState::Exhausted { attempts: 3, .. }
+                                tracker.state("item-1"),
+                                RetryState::Exhausted { attempts: 3, .. }
                             );
                             prop_assert!(is_exhausted);
                         } else {
                             let is_backoff = matches!(
-                                import_tracker.state("dl-1"),
-                                AutoImportState::Backoff { attempts: a, retry_after, .. }
+                                tracker.state("item-1"),
+                                RetryState::Backoff { attempts: a, retry_after, .. }
                                     if a == *attempts && retry_after > now
                             );
                             prop_assert!(is_backoff);
                         }
                     }
                 }
-                AutoImportState::Backoff {
+                RetryState::Backoff {
                     attempts,
                     retry_after,
                     ..
                 } => {
                     if matches!(
-                        imp_event,
-                        AutoImportEvent::DownloadCompleted { .. } | AutoImportEvent::RetryDue { .. }
+                        event,
+                        RetryEvent::Triggered { .. } | RetryEvent::RetryDue { .. }
                     ) {
                         if now < *retry_after {
-                            prop_assert!(imp_effects.is_empty());
-                            prop_assert_eq!(import_tracker.state("dl-1"), prev_imp);
+                            prop_assert!(effects.is_empty());
+                            prop_assert_eq!(tracker.state("item-1"), prev);
                         } else {
-                            prop_assert_eq!(imp_effects, vec![AutoImportEffect::StartImport]);
+                            prop_assert_eq!(effects, vec![RetryEffect::Start]);
                             prop_assert_eq!(
-                                import_tracker.state("dl-1"),
-                                AutoImportState::Importing {
+                                tracker.state("item-1"),
+                                RetryState::Running {
                                     attempts: attempts + 1
                                 }
                             );
                         }
                     }
                 }
-                AutoImportState::Imported | AutoImportState::Exhausted { .. } => {
-                    prop_assert!(!imp_effects.contains(&AutoImportEffect::StartImport));
-                    prop_assert_eq!(import_tracker.state("dl-1"), prev_imp);
+                RetryState::Done | RetryState::Exhausted { .. } => {
+                    prop_assert!(!effects.contains(&RetryEffect::Start));
+                    prop_assert_eq!(tracker.state("item-1"), prev);
                 }
-                AutoImportState::Idle => {}
-            }
-
-            let prev_sub = sub_tracker.state("mf-1");
-            let sub_event = match step % 4 {
-                0 => AutoSubtitleEvent::MediaImported { now },
-                1 => AutoSubtitleEvent::RetryDue { now },
-                2 => AutoSubtitleEvent::CompletedReady,
-                _ => AutoSubtitleEvent::CompletedMissing { now, missing_languages: vec!["th".to_owned()] },
-            };
-            let sub_effects = sub_tracker.transition("mf-1", sub_event.clone());
-            match &prev_sub {
-                AutoSubtitleState::Running { attempts } => {
-                    prop_assert!(!sub_effects.contains(&AutoSubtitleEffect::RunSubtitles));
-                    if matches!(sub_event, AutoSubtitleEvent::CompletedMissing { .. }) {
-                        if *attempts >= 3 {
-                            let is_exhausted = matches!(
-                                sub_tracker.state("mf-1"),
-                                AutoSubtitleState::Exhausted { attempts: 3, .. }
-                            );
-                            prop_assert!(is_exhausted);
-                        } else {
-                            let is_retry = matches!(
-                                sub_tracker.state("mf-1"),
-                                AutoSubtitleState::MissingRetry { attempts: a, retry_after, .. }
-                                    if a == *attempts && retry_after > now
-                            );
-                            prop_assert!(is_retry);
-                        }
-                    }
-                }
-                AutoSubtitleState::MissingRetry {
-                    attempts,
-                    retry_after,
-                    ..
-                } => {
-                    if matches!(
-                        sub_event,
-                        AutoSubtitleEvent::MediaImported { .. } | AutoSubtitleEvent::RetryDue { .. }
-                    ) {
-                        if now < *retry_after {
-                            prop_assert!(sub_effects.is_empty());
-                            prop_assert_eq!(sub_tracker.state("mf-1"), prev_sub);
-                        } else {
-                            prop_assert_eq!(sub_effects, vec![AutoSubtitleEffect::RunSubtitles]);
-                            prop_assert_eq!(
-                                sub_tracker.state("mf-1"),
-                                AutoSubtitleState::Running {
-                                    attempts: attempts + 1
-                                }
-                            );
-                        }
-                    }
-                }
-                AutoSubtitleState::Ready | AutoSubtitleState::Exhausted { .. } => {
-                    prop_assert!(!sub_effects.contains(&AutoSubtitleEffect::RunSubtitles));
-                    prop_assert_eq!(sub_tracker.state("mf-1"), prev_sub);
-                }
-                AutoSubtitleState::Pending => {}
+                RetryState::Idle => {}
             }
         }
     }
@@ -1214,6 +1118,76 @@ async fn autonomous_daemon_auto_imports_single_and_pack_and_drives_auto_subtitle
     ctx.shutdown().await;
 }
 
+async fn seed_aired_series_ctx(
+    lib_root: &std::path::Path,
+    dl_root: &std::path::Path,
+    tvdb_id: u64,
+    name: &str,
+    episodes: &[(&str, u32, NaiveDate)],
+) -> (Arc<Store>, AppContext, support::MockDownloadBackend) {
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let base_ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx")
+        .with_import_roots(ImportRoots::new(
+            vec![lib_root.to_path_buf()],
+            vec![dl_root.to_path_buf()],
+        ));
+    base_ctx.seed_native_defaults().await.expect("seed native");
+    let (ctx, dl_backend) = attach_mock_downloads(base_ctx, dl_root.to_path_buf(), false).await;
+    let title_id = format!("tvdb:{tvdb_id}");
+    let season_id = format!("{title_id}-s01");
+    store
+        .upsert_title(&Title {
+            id: title_id.clone(),
+            kind: DomainMediaKind::Series,
+            name: name.to_owned(),
+            sort_name: name.to_ascii_lowercase(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                tvdb: Some(tvdb_id),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: Some("native-media".to_owned()),
+            root_path: Some(lib_root.to_string_lossy().into_owned()),
+            aired_episode_count: Some(episodes.len() as u32),
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed series");
+    store
+        .upsert_season(&Season {
+            id: season_id.clone(),
+            title_id: title_id.clone(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("seed season");
+    for &(ep_id, ep_num, air_date) in episodes {
+        store
+            .upsert_episode(
+                &season_id,
+                &Episode {
+                    id: ep_id.to_owned(),
+                    title_id: title_id.clone(),
+                    season_number: 1,
+                    episode_number: ep_num,
+                    absolute_number: None,
+                    name: Some(format!("Ep {ep_num}")),
+                    air_date: Some(air_date),
+                    monitored: true,
+                    canon_status: CanonStatus::Canon,
+                },
+            )
+            .await
+            .expect("seed episode");
+    }
+    (store, ctx, dl_backend)
+}
+
 #[tokio::test]
 async fn aired_episode_monitor_emits_deduped_event_and_triggers_search_grab() {
     let tmp = TempDir::new().expect("tempdir");
@@ -1222,80 +1196,25 @@ async fn aired_episode_monitor_emits_deduped_event_and_triggers_search_grab() {
     std::fs::create_dir_all(&dl_root).expect("mkdir dl");
     std::fs::create_dir_all(&lib_root).expect("mkdir lib");
 
-    let store = Arc::new(Store::connect_memory().await.expect("store"));
-    let base_ctx = AppContext::from_store(Arc::clone(&store), false)
-        .await
-        .expect("ctx")
-        .with_import_roots(ImportRoots::new(
-            vec![lib_root.clone()],
-            vec![dl_root.clone()],
-        ));
-    base_ctx.seed_native_defaults().await.expect("seed native");
-
-    let (ctx, _dl_backend) = attach_mock_downloads(base_ctx, dl_root, false).await;
-    store
-        .upsert_title(&Title {
-            id: "tvdb:70001".to_owned(),
-            kind: DomainMediaKind::Series,
-            name: "Aired Monitor Show".to_owned(),
-            sort_name: "aired monitor show".to_owned(),
-            year: Some(2026),
-            aliases: Vec::new(),
-            external_ids: ExternalIds {
-                tvdb: Some(70001),
-                ..ExternalIds::default()
-            },
-            monitored: true,
-            profile_id: Some("native-media".to_owned()),
-            root_path: Some(lib_root.to_string_lossy().into_owned()),
-            aired_episode_count: Some(2),
-            added_at: Utc::now(),
-        })
-        .await
-        .expect("seed series");
-    store
-        .upsert_season(&Season {
-            id: "tvdb:70001-s01".to_owned(),
-            title_id: "tvdb:70001".to_owned(),
-            season_number: 1,
-            monitored: true,
-        })
-        .await
-        .expect("seed season");
-    store
-        .upsert_episode(
-            "tvdb:70001-s01",
-            &Episode {
-                id: "ep-aired-missing".to_owned(),
-                title_id: "tvdb:70001".to_owned(),
-                season_number: 1,
-                episode_number: 1,
-                absolute_number: None,
-                name: Some("Pilot".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2026, 12, 20),
-                monitored: true,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("seed ep1");
-    store
-        .upsert_episode(
-            "tvdb:70001-s01",
-            &Episode {
-                id: "ep-future".to_owned(),
-                title_id: "tvdb:70001".to_owned(),
-                season_number: 1,
-                episode_number: 2,
-                absolute_number: None,
-                name: Some("Future".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2026, 12, 30),
-                monitored: true,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("seed ep2");
+    let (store, ctx, _dl_backend) = seed_aired_series_ctx(
+        &lib_root,
+        &dl_root,
+        70001,
+        "Aired Monitor Show",
+        &[
+            (
+                "ep-aired-missing",
+                1,
+                NaiveDate::from_ymd_opt(2026, 12, 20).expect("d1"),
+            ),
+            (
+                "ep-future",
+                2,
+                NaiveDate::from_ymd_opt(2026, 12, 30).expect("d2"),
+            ),
+        ],
+    )
+    .await;
 
     ctx.register_indexer(Arc::new(MockIndexer {
         id: "idx-aired".to_owned(),
@@ -1451,66 +1370,15 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
     scheduler.shutdown().await;
     restarted_ctx.shutdown().await;
 
-    let shadow_store = Arc::new(Store::connect_memory().await.expect("shadow store"));
-    let shadow_base = AppContext::from_store(Arc::clone(&shadow_store), false)
-        .await
-        .expect("shadow ctx")
-        .with_import_roots(ImportRoots::new(
-            vec![lib_root.clone()],
-            vec![dl_root.clone()],
-        ));
-    shadow_base
-        .seed_native_defaults()
-        .await
-        .expect("seed native");
-    let (active_aired_ctx, _dl_shadow) =
-        attach_mock_downloads(shadow_base, dl_root.clone(), false).await;
-    shadow_store
-        .upsert_title(&Title {
-            id: "tvdb:82000".to_owned(),
-            kind: DomainMediaKind::Series,
-            name: "Shadow Recovery Show".to_owned(),
-            sort_name: "shadow recovery show".to_owned(),
-            year: Some(2026),
-            aliases: Vec::new(),
-            external_ids: ExternalIds {
-                tvdb: Some(82000),
-                ..ExternalIds::default()
-            },
-            monitored: true,
-            profile_id: Some("native-media".to_owned()),
-            root_path: Some(lib_root.to_string_lossy().into_owned()),
-            aired_episode_count: Some(1),
-            added_at: Utc::now(),
-        })
-        .await
-        .expect("seed shadow show");
-    shadow_store
-        .upsert_season(&Season {
-            id: "tvdb:82000-s01".to_owned(),
-            title_id: "tvdb:82000".to_owned(),
-            season_number: 1,
-            monitored: true,
-        })
-        .await
-        .expect("seed shadow season");
-    shadow_store
-        .upsert_episode(
-            "tvdb:82000-s01",
-            &Episode {
-                id: "ep-shadow-1".to_owned(),
-                title_id: "tvdb:82000".to_owned(),
-                season_number: 1,
-                episode_number: 1,
-                absolute_number: None,
-                name: Some("Pilot".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
-                monitored: true,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("seed shadow ep");
+    let aired_date = NaiveDate::from_ymd_opt(2026, 12, 1).expect("air date");
+    let (shadow_store, active_aired_ctx, _dl_shadow) = seed_aired_series_ctx(
+        &lib_root,
+        &dl_root,
+        82000,
+        "Shadow Recovery Show",
+        &[("ep-shadow-1", 1, aired_date)],
+    )
+    .await;
     active_aired_ctx
         .register_indexer(Arc::new(MockIndexer {
             id: "idx-shadow-recovery".to_owned(),
@@ -1641,62 +1509,14 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         }
     }
 
-    let race_store = Arc::new(Store::connect_memory().await.expect("race store"));
-    let base = AppContext::from_store(Arc::clone(&race_store), false)
-        .await
-        .expect("race ctx")
-        .with_import_roots(ImportRoots::new(
-            vec![lib_root.clone()],
-            vec![dl_root.clone()],
-        ));
-    base.seed_native_defaults().await.expect("seed native");
-    let (race_ctx, _dl) = attach_mock_downloads(base, dl_root.clone(), false).await;
-    race_store
-        .upsert_title(&Title {
-            id: "tvdb:82001".to_owned(),
-            kind: DomainMediaKind::Series,
-            name: "Concurrent Guard Show".to_owned(),
-            sort_name: "concurrent guard show".to_owned(),
-            year: Some(2026),
-            aliases: Vec::new(),
-            external_ids: ExternalIds {
-                tvdb: Some(82001),
-                ..ExternalIds::default()
-            },
-            monitored: true,
-            profile_id: Some("native-media".to_owned()),
-            root_path: Some(lib_root.to_string_lossy().into_owned()),
-            aired_episode_count: Some(1),
-            added_at: Utc::now(),
-        })
-        .await
-        .expect("seed show");
-    race_store
-        .upsert_season(&Season {
-            id: "tvdb:82001-s01".to_owned(),
-            title_id: "tvdb:82001".to_owned(),
-            season_number: 1,
-            monitored: true,
-        })
-        .await
-        .expect("seed season");
-    race_store
-        .upsert_episode(
-            "tvdb:82001-s01",
-            &Episode {
-                id: "ep-race-1".to_owned(),
-                title_id: "tvdb:82001".to_owned(),
-                season_number: 1,
-                episode_number: 1,
-                absolute_number: None,
-                name: Some("Ep 1".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
-                monitored: true,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("seed ep");
+    let (race_store, race_ctx, _dl) = seed_aired_series_ctx(
+        &lib_root,
+        &dl_root,
+        82001,
+        "Concurrent Guard Show",
+        &[("ep-race-1", 1, aired_date)],
+    )
+    .await;
     let search_entered = Arc::new(tokio::sync::Notify::new());
     let release_search = Arc::new(tokio::sync::Notify::new());
     let hold_search = Arc::new(AtomicBool::new(true));
@@ -1794,59 +1614,14 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
 
     race_ctx.shutdown().await;
 
-    let backoff_store = Arc::new(Store::connect_memory().await.expect("backoff store"));
-    let backoff_base = AppContext::from_store(Arc::clone(&backoff_store), false)
-        .await
-        .expect("backoff ctx")
-        .with_import_roots(ImportRoots::new(vec![lib_root], vec![dl_root.clone()]));
-    backoff_base.seed_native_defaults().await.expect("seed");
-    let (backoff_ctx, _dl_bo) = attach_mock_downloads(backoff_base, dl_root, false).await;
-    backoff_store
-        .upsert_title(&Title {
-            id: "tvdb:82002".to_owned(),
-            kind: DomainMediaKind::Series,
-            name: "Backed Off Show".to_owned(),
-            sort_name: "backed off show".to_owned(),
-            year: Some(2026),
-            aliases: Vec::new(),
-            external_ids: ExternalIds {
-                tvdb: Some(82002),
-                ..ExternalIds::default()
-            },
-            monitored: true,
-            profile_id: Some("native-media".to_owned()),
-            root_path: None,
-            aired_episode_count: Some(1),
-            added_at: Utc::now(),
-        })
-        .await
-        .expect("seed backoff show");
-    backoff_store
-        .upsert_season(&Season {
-            id: "tvdb:82002-s01".to_owned(),
-            title_id: "tvdb:82002".to_owned(),
-            season_number: 1,
-            monitored: true,
-        })
-        .await
-        .expect("seed backoff season");
-    backoff_store
-        .upsert_episode(
-            "tvdb:82002-s01",
-            &Episode {
-                id: "ep-backoff-1".to_owned(),
-                title_id: "tvdb:82002".to_owned(),
-                season_number: 1,
-                episode_number: 1,
-                absolute_number: None,
-                name: Some("Ep 1".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2026, 12, 1),
-                monitored: true,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("seed backoff ep");
+    let (backoff_store, backoff_ctx, _dl_bo) = seed_aired_series_ctx(
+        &lib_root,
+        &dl_root,
+        82002,
+        "Backed Off Show",
+        &[("ep-backoff-1", 1, aired_date)],
+    )
+    .await;
     backoff_ctx
         .register_indexer(Arc::new(MockIndexer {
             id: "idx-backed-off".to_owned(),

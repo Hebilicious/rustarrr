@@ -284,7 +284,7 @@ pub struct AppContext {
     metadata_router: Option<Arc<MetadataRouter>>,
     indexers: Arc<AsyncRwLock<IndexerRuntime>>,
     backoff_persist_lock: Arc<AsyncMutex<()>>,
-    target_grab_locks: Arc<AsyncMutex<BTreeSet<String>>>,
+    target_grab_locks: Arc<std::sync::Mutex<BTreeSet<String>>>,
     download_orchestrator: Option<Arc<DownloadOrchestrator>>,
     download_clients: Arc<HashMap<DomainProtocol, Arc<dyn DownloadClient>>>,
     download_poll_interval: Duration,
@@ -319,7 +319,7 @@ impl AppContext {
                 None,
             ))),
             backoff_persist_lock: Arc::new(AsyncMutex::new(())),
-            target_grab_locks: Arc::new(AsyncMutex::new(BTreeSet::new())),
+            target_grab_locks: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
             download_orchestrator: None,
             download_clients: Arc::new(HashMap::new()),
             download_poll_interval: Duration::from_secs(5),
@@ -487,14 +487,14 @@ impl AppContext {
         self.download_poll_interval
     }
 
-    fn record_startup_issue(&self, issue: HealthIssue) {
+    pub(crate) fn record_startup_issue(&self, issue: HealthIssue) {
         self.startup_issues
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(issue.component.clone(), issue);
     }
 
-    fn clear_startup_issue(&self, component: &str) {
+    pub(crate) fn clear_startup_issue(&self, component: &str) {
         self.startup_issues
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -527,10 +527,6 @@ impl AppContext {
         let mut next = self.clone();
         next.jellyfin_provider_id_tags = enabled;
         next
-    }
-
-    pub fn jellyfin_provider_id_tags(&self) -> bool {
-        self.jellyfin_provider_id_tags
     }
 
     pub fn with_daemon_config(&self, daemon_config: DaemonSectionConfig) -> Self {
@@ -571,16 +567,11 @@ impl AppContext {
         self.download_orchestrator.is_some() && !self.download_clients.is_empty()
     }
 
-    pub(crate) fn record_runtime_issue(&self, issue: HealthIssue) {
-        self.record_startup_issue(issue);
-    }
-
-    pub(crate) fn clear_runtime_issue(&self, component: &str) {
-        self.clear_startup_issue(component);
-    }
-
-    pub(crate) async fn try_reserve_grab_target(&self, key: String) -> Option<TargetGrabGuard> {
-        let mut guard = self.target_grab_locks.lock().await;
+    pub(crate) fn try_reserve_grab_target(&self, key: String) -> Option<TargetGrabGuard> {
+        let mut guard = self
+            .target_grab_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !guard.insert(key.clone()) {
             return None;
         }
@@ -1797,14 +1788,6 @@ impl AppContext {
                 source_dir.display(),
                 title.name,
                 details.join("; ")
-            )));
-        }
-
-        if planned.is_empty() {
-            return Err(MediaImportError::InvalidInput(format!(
-                "No media files in pack directory '{}' matched any episode for '{}'.",
-                source_dir.display(),
-                title.name
             )));
         }
 
@@ -3920,21 +3903,16 @@ fn is_redacted_legacy_indexer(record: &IndexerRecord) -> bool {
 }
 
 pub(crate) struct TargetGrabGuard {
-    locks: Arc<AsyncMutex<BTreeSet<String>>>,
+    locks: Arc<std::sync::Mutex<BTreeSet<String>>>,
     key: String,
 }
 
 impl Drop for TargetGrabGuard {
     fn drop(&mut self) {
-        let locks = Arc::clone(&self.locks);
-        let key = std::mem::take(&mut self.key);
-        if let Ok(mut guard) = locks.try_lock() {
-            guard.remove(&key);
-        } else {
-            tokio::spawn(async move {
-                locks.lock().await.remove(&key);
-            });
-        }
+        self.locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.key);
     }
 }
 

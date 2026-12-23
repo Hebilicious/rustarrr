@@ -98,12 +98,6 @@ impl SecretValue {
     }
 }
 
-impl From<String> for SecretValue {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
 impl FromStr for SecretValue {
     type Err = std::convert::Infallible;
 
@@ -124,26 +118,6 @@ impl Schematic for SecretValue {
     }
 }
 
-pub fn redact_url_for_debug(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let Ok(mut parsed) = Url::parse(trimmed) else {
-        return "[REDACTED_URL]".to_owned();
-    };
-    let has_creds = !parsed.username().is_empty() || parsed.password().is_some();
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    if has_creds {
-        format!("[REDACTED_CREDENTIALS]@{}", parsed.as_str())
-    } else {
-        parsed.to_string()
-    }
-}
-
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RedactedUrl(String);
@@ -155,16 +129,6 @@ impl RedactedUrl {
 
     pub fn as_str(&self) -> &str {
         self.0.trim()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.trim().is_empty()
-    }
-}
-
-impl From<String> for RedactedUrl {
-    fn from(value: String) -> Self {
-        Self(value)
     }
 }
 
@@ -178,7 +142,23 @@ impl FromStr for RedactedUrl {
 
 impl fmt::Debug for RedactedUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&redact_url_for_debug(&self.0))
+        let trimmed = self.0.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let Ok(mut parsed) = Url::parse(trimmed) else {
+            return f.write_str("[REDACTED_URL]");
+        };
+        let has_creds = !parsed.username().is_empty() || parsed.password().is_some();
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        if has_creds {
+            write!(f, "[REDACTED_CREDENTIALS]@{}", parsed.as_str())
+        } else {
+            f.write_str(parsed.as_str())
+        }
     }
 }
 
@@ -186,38 +166,6 @@ impl Schematic for RedactedUrl {
     fn build_schema(schema: SchemaBuilder) -> Schema {
         String::build_schema(schema)
     }
-}
-
-fn parse_opt_string(var: String) -> ParseEnvResult<String> {
-    let trimmed = var.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
-fn parse_opt_secret(var: String) -> ParseEnvResult<SecretValue> {
-    let trimmed = var.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(SecretValue::new(trimmed)))
-}
-
-fn parse_opt_url(var: String) -> ParseEnvResult<RedactedUrl> {
-    let trimmed = var.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(RedactedUrl::new(trimmed)))
-}
-
-fn parse_opt_path(var: String) -> ParseEnvResult<PathBuf> {
-    let trimmed = var.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(PathBuf::from(trimmed)))
 }
 
 fn parse_colon_paths(var: String) -> ParseEnvResult<Vec<PathBuf>> {
@@ -258,17 +206,6 @@ fn parse_shadow_mode_env(var: String) -> ParseEnvResult<bool> {
 
 fn parse_strict_bool(var: String) -> ParseEnvResult<bool> {
     parse_strict_bool_value(&var).map_err(HandlerError::new)
-}
-
-fn parse_opt_u64(var: String) -> ParseEnvResult<u64> {
-    let trimmed = var.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    trimmed
-        .parse::<u64>()
-        .map(Some)
-        .map_err(|err| HandlerError::new(format!("invalid unsigned integer '{trimmed}': {err}")))
 }
 
 fn validate_ws_url<D, C>(value: &RedactedUrl, _: &D, _: &C, _: bool) -> ValidateResult {
@@ -316,33 +253,33 @@ pub struct DatabaseConfig {
     /// Remote SurrealDB WebSocket URL (`ws://` or `wss://`).
     #[setting(
         env = "RUSTARRR_DB_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_ws_url
     )]
     pub url: Option<RedactedUrl>,
 
     /// Embedded SurrealKV directory path.
-    #[setting(env = "RUSTARRR_DB_PATH", parse_env = parse_opt_path)]
+    #[setting(env = "RUSTARRR_DB_PATH", parse_env = schematic::env::ignore_empty)]
     pub path: Option<PathBuf>,
 
     /// SurrealDB namespace for remote connections.
-    #[setting(env = "RUSTARRR_DB_NAMESPACE", parse_env = parse_opt_string)]
+    #[setting(env = "RUSTARRR_DB_NAMESPACE", parse_env = schematic::env::ignore_empty)]
     pub namespace: Option<String>,
 
     /// SurrealDB database name for remote connections.
-    #[setting(env = "RUSTARRR_DB_NAME", parse_env = parse_opt_string)]
+    #[setting(env = "RUSTARRR_DB_NAME", parse_env = schematic::env::ignore_empty)]
     pub name: Option<String>,
 
     /// Bearer token for remote SurrealDB authentication.
-    #[setting(env = "RUSTARRR_DB_TOKEN", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_DB_TOKEN", parse_env = schematic::env::ignore_empty)]
     pub token: Option<SecretValue>,
 
     /// Root username for remote SurrealDB authentication.
-    #[setting(env = "RUSTARRR_DB_USER", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_DB_USER", parse_env = schematic::env::ignore_empty)]
     pub user: Option<SecretValue>,
 
     /// Root password for remote SurrealDB authentication.
-    #[setting(env = "RUSTARRR_DB_PASS", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_DB_PASS", parse_env = schematic::env::ignore_empty)]
     pub pass: Option<SecretValue>,
 }
 
@@ -372,33 +309,33 @@ pub struct JellyfinSectionConfig {
     /// Jellyfin base URL (`http://` or `https://`).
     #[setting(
         env = "RUSTARRR_JELLYFIN_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub url: Option<RedactedUrl>,
 
     /// Jellyfin API key.
-    #[setting(env = "RUSTARRR_JELLYFIN_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_JELLYFIN_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub api_key: Option<SecretValue>,
 }
 
 /// Read-only Radarr endpoint for migration and shadow-mode comparison.
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct RadarrLegacyConfig {
-    #[setting(env = "RADARR_URL", parse_env = parse_opt_url, validate = validate_http_url)]
+    #[setting(env = "RADARR_URL", parse_env = schematic::env::ignore_empty, validate = validate_http_url)]
     pub url: Option<RedactedUrl>,
 
-    #[setting(env = "RADARR_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RADARR_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub api_key: Option<SecretValue>,
 }
 
 /// Read-only Sonarr endpoint for migration and shadow-mode comparison.
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct SonarrLegacyConfig {
-    #[setting(env = "SONARR_URL", parse_env = parse_opt_url, validate = validate_http_url)]
+    #[setting(env = "SONARR_URL", parse_env = schematic::env::ignore_empty, validate = validate_http_url)]
     pub url: Option<RedactedUrl>,
 
-    #[setting(env = "SONARR_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "SONARR_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub api_key: Option<SecretValue>,
 }
 
@@ -407,22 +344,22 @@ pub struct SonarrLegacyConfig {
 pub struct ProwlarrLegacyConfig {
     #[setting(
         env = "PROWLARR_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub url: Option<RedactedUrl>,
 
-    #[setting(env = "PROWLARR_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "PROWLARR_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub api_key: Option<SecretValue>,
 }
 
 /// Read-only Bazarr endpoint for migration.
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct BazarrLegacyConfig {
-    #[setting(env = "BAZARR_URL", parse_env = parse_opt_url, validate = validate_http_url)]
+    #[setting(env = "BAZARR_URL", parse_env = schematic::env::ignore_empty, validate = validate_http_url)]
     pub url: Option<RedactedUrl>,
 
-    #[setting(env = "BAZARR_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "BAZARR_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub api_key: Option<SecretValue>,
 }
 
@@ -456,27 +393,27 @@ pub struct MetadataSectionConfig {
     /// Custom AniList GraphQL endpoint URL.
     #[setting(
         env = "RUSTARRR_ANILIST_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub anilist_url: Option<RedactedUrl>,
 
     /// Optional AniList bearer access token.
-    #[setting(env = "RUSTARRR_ANILIST_TOKEN", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_ANILIST_TOKEN", parse_env = schematic::env::ignore_empty)]
     pub anilist_token: Option<SecretValue>,
 
     /// Optional TMDB API key.
-    #[setting(env = "RUSTARRR_TMDB_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_TMDB_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub tmdb_api_key: Option<SecretValue>,
 
     /// Optional TVDB API key.
-    #[setting(env = "RUSTARRR_TVDB_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_TVDB_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub tvdb_api_key: Option<SecretValue>,
 
     /// Optional custom Radarr metadata proxy base URL.
     #[setting(
         env = "RUSTARRR_RADARR_PROXY_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub radarr_proxy_url: Option<RedactedUrl>,
@@ -484,7 +421,7 @@ pub struct MetadataSectionConfig {
     /// Optional custom SkyHook metadata proxy base URL.
     #[setting(
         env = "RUSTARRR_SKYHOOK_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub skyhook_url: Option<RedactedUrl>,
@@ -494,7 +431,7 @@ pub struct MetadataSectionConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct IndexersSectionConfig {
     /// Local cache directory for fetched Cardigann v12 YAML definitions.
-    #[setting(env = "RUSTARRR_CARDIGANN_CACHE_DIR", parse_env = parse_opt_path)]
+    #[setting(env = "RUSTARRR_CARDIGANN_CACHE_DIR", parse_env = schematic::env::ignore_empty)]
     pub cardigann_cache_dir: Option<PathBuf>,
 }
 
@@ -502,7 +439,7 @@ pub struct IndexersSectionConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct DownloadsSectionConfig {
     /// Real-Debrid API bearer token.
-    #[setting(env = "RUSTARRR_REAL_DEBRID_TOKEN", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_REAL_DEBRID_TOKEN", parse_env = schematic::env::ignore_empty)]
     pub real_debrid_token: Option<SecretValue>,
 
     /// Enable the built-in `librqbit` BitTorrent client.
@@ -516,7 +453,7 @@ pub struct DownloadsSectionConfig {
     /// Optional socket address (`ip:port`) for built-in BitTorrent listener.
     #[setting(
         env = "RUSTARRR_BITTORRENT_LISTEN_ADDR",
-        parse_env = parse_opt_string,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_socket_addr
     )]
     pub bittorrent_listen_addr: Option<String>,
@@ -524,24 +461,24 @@ pub struct DownloadsSectionConfig {
     /// Optional external qBittorrent Web API base URL.
     #[setting(
         env = "RUSTARRR_QBIT_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub qbittorrent_url: Option<RedactedUrl>,
 
     /// Optional external qBittorrent username.
-    #[setting(env = "RUSTARRR_QBIT_USER", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_QBIT_USER", parse_env = schematic::env::ignore_empty)]
     pub qbittorrent_user: Option<SecretValue>,
 
     /// Optional external qBittorrent password.
-    #[setting(env = "RUSTARRR_QBIT_PASS", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_QBIT_PASS", parse_env = schematic::env::ignore_empty)]
     pub qbittorrent_pass: Option<SecretValue>,
 
     /// Download status polling interval in seconds.
     #[setting(
         default = 5,
         env = "RUSTARRR_DOWNLOAD_POLL_INTERVAL_SECS",
-        parse_env = parse_opt_u64,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_min_one_sec
     )]
     pub poll_interval_secs: u64,
@@ -551,29 +488,29 @@ pub struct DownloadsSectionConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct SubtitlesSectionConfig {
     /// Disk cache directory for extracted embedded reference subtitles.
-    #[setting(env = "RUSTARRR_SUBTITLE_CACHE_DIR", parse_env = parse_opt_path)]
+    #[setting(env = "RUSTARRR_SUBTITLE_CACHE_DIR", parse_env = schematic::env::ignore_empty)]
     pub cache_dir: Option<PathBuf>,
 
     /// OpenSubtitles REST API key.
-    #[setting(env = "RUSTARRR_OPENSUBTITLES_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_OPENSUBTITLES_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub opensubtitles_api_key: Option<SecretValue>,
 
     /// OpenSubtitles REST API base URL.
     #[setting(
         env = "RUSTARRR_OPENSUBTITLES_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub opensubtitles_url: Option<RedactedUrl>,
 
     /// SubDL API key.
-    #[setting(env = "RUSTARRR_SUBDL_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_SUBDL_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub subdl_api_key: Option<SecretValue>,
 
     /// SubDL API base URL.
     #[setting(
         env = "RUSTARRR_SUBDL_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub subdl_url: Option<RedactedUrl>,
@@ -581,17 +518,17 @@ pub struct SubtitlesSectionConfig {
     /// OpenAI-compatible LLM translation endpoint URL.
     #[setting(
         env = "RUSTARRR_LLM_TRANSLATE_URL",
-        parse_env = parse_opt_url,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_http_url
     )]
     pub llm_translate_url: Option<RedactedUrl>,
 
     /// API key for the LLM translation endpoint.
-    #[setting(env = "RUSTARRR_LLM_TRANSLATE_API_KEY", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_LLM_TRANSLATE_API_KEY", parse_env = schematic::env::ignore_empty)]
     pub llm_translate_api_key: Option<SecretValue>,
 
     /// Model name for LLM subtitle translation (defaults to `gpt-4o-mini`).
-    #[setting(env = "RUSTARRR_LLM_TRANSLATE_MODEL", parse_env = parse_opt_string)]
+    #[setting(env = "RUSTARRR_LLM_TRANSLATE_MODEL", parse_env = schematic::env::ignore_empty)]
     pub llm_translate_model: Option<String>,
 }
 
@@ -610,7 +547,7 @@ pub struct DaemonSectionConfig {
     #[setting(
         default = 900,
         env = "RUSTARRR_RSS_INTERVAL_SECS",
-        parse_env = parse_opt_u64,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_min_one_sec
     )]
     pub rss_interval_secs: u64,
@@ -619,7 +556,7 @@ pub struct DaemonSectionConfig {
     #[setting(
         default = 900,
         env = "RUSTARRR_SHADOW_INTERVAL_SECS",
-        parse_env = parse_opt_u64,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_min_one_sec
     )]
     pub shadow_interval_secs: u64,
@@ -628,7 +565,7 @@ pub struct DaemonSectionConfig {
     #[setting(
         default = 1800,
         env = "RUSTARRR_AIRED_CHECK_INTERVAL_SECS",
-        parse_env = parse_opt_u64,
+        parse_env = schematic::env::ignore_empty,
         validate = validate_min_one_sec
     )]
     pub aired_check_interval_secs: u64,
@@ -662,7 +599,7 @@ pub struct RustarrrConfig {
     pub shadow_mode: bool,
 
     /// Optional bearer token granted local-operator scopes on HTTP, MCP, and Cap'n Proto surfaces.
-    #[setting(env = "RUSTARRR_API_TOKEN", parse_env = parse_opt_secret)]
+    #[setting(env = "RUSTARRR_API_TOKEN", parse_env = schematic::env::ignore_empty)]
     pub api_token: Option<SecretValue>,
 
     #[setting(nested)]
