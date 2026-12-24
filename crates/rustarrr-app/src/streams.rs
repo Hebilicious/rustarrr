@@ -381,19 +381,18 @@ impl StreamResolver {
         }
 
         let debrid_outcome = if let Some(rd) = real_debrid {
-            enrich_with_real_debrid(rd, &mut candidates, kind, season, episode).await
+            enrich_with_real_debrid(
+                rd,
+                &mut candidates,
+                kind,
+                season,
+                episode,
+                health_sink.as_ref(),
+            )
+            .await
         } else {
             CheckOutcome::Skipped
         };
-        if let Some(sink) = &health_sink
-            && debrid_outcome != CheckOutcome::Skipped
-        {
-            let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard
-                .entry("streams:debrid".to_owned())
-                .or_insert(CheckOutcome::Skipped)
-                .merge(debrid_outcome.clone());
-        }
 
         let streams = finalize_streams(candidates);
         StreamQueryReport {
@@ -460,12 +459,29 @@ async fn fetch_addon_streams(
     Ok(out)
 }
 
+fn record_health_sink(
+    sink: Option<&Arc<StdMutex<BTreeMap<String, CheckOutcome>>>>,
+    component: &str,
+    outcome: &CheckOutcome,
+) {
+    if let Some(sink) = sink
+        && *outcome != CheckOutcome::Skipped
+    {
+        let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entry(component.to_owned())
+            .or_insert(CheckOutcome::Skipped)
+            .merge(outcome.clone());
+    }
+}
+
 async fn enrich_with_real_debrid(
     rd: &RealDebridClient,
     candidates: &mut [CandidateStream],
     kind: DomainMediaKind,
     season: Option<u32>,
     episode: Option<u32>,
+    health_sink: Option<&Arc<StdMutex<BTreeMap<String, CheckOutcome>>>>,
 ) -> CheckOutcome {
     let hashes: Vec<String> = candidates
         .iter()
@@ -511,12 +527,20 @@ async fn enrich_with_real_debrid(
             }
         }
         Ok(RdInstantAvailabilityResult::EndpointDisabled) => {}
-        Err(cause) => return CheckOutcome::Degraded(cause.to_string()),
+        Err(cause) => {
+            let outcome = CheckOutcome::Degraded(cause.to_string());
+            record_health_sink(health_sink, "streams:debrid", &outcome);
+            return outcome;
+        }
     }
 
     let torrents = match rd.list_torrents().await {
         Ok(list) => list,
-        Err(cause) => return CheckOutcome::Degraded(cause.to_string()),
+        Err(cause) => {
+            let outcome = CheckOutcome::Degraded(cause.to_string());
+            record_health_sink(health_sink, "streams:debrid", &outcome);
+            return outcome;
+        }
     };
 
     let downloaded: HashMap<String, RdTorrentInfo> = torrents
@@ -551,7 +575,9 @@ async fn enrich_with_real_debrid(
                 match rd.torrent_info(&summary.id).await {
                     Ok(info) => info,
                     Err(cause) => {
-                        outcome.merge(CheckOutcome::Degraded(cause.to_string()));
+                        let degraded = CheckOutcome::Degraded(cause.to_string());
+                        record_health_sink(health_sink, "streams:debrid", &degraded);
+                        outcome.merge(degraded);
                         continue;
                     }
                 }
@@ -583,11 +609,14 @@ async fn enrich_with_real_debrid(
             }
             Ok(_) => {}
             Err(cause) => {
-                outcome.merge(CheckOutcome::Degraded(cause.to_string()));
+                let degraded = CheckOutcome::Degraded(cause.to_string());
+                record_health_sink(health_sink, "streams:debrid", &degraded);
+                outcome.merge(degraded);
             }
         }
     }
 
+    record_health_sink(health_sink, "streams:debrid", &outcome);
     outcome
 }
 

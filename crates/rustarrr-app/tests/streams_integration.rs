@@ -1416,65 +1416,75 @@ async fn malformed_addon_response_redacts_secrets_in_errors_and_health_and_recov
 #[tokio::test]
 async fn title_find_probe_timeout_preserves_stalled_addon_health_and_recovers() {
     let stall = Arc::new(AtomicBool::new(true));
-    let stall_c = Arc::clone(&stall);
+    let stall_1 = Arc::clone(&stall);
+    let stall_2 = Arc::clone(&stall);
     let stall_gate = Arc::new(Notify::new());
-    let stall_gate_c = Arc::clone(&stall_gate);
+    let gate_1 = Arc::clone(&stall_gate);
+    let gate_2 = Arc::clone(&stall_gate);
 
-    let stalled_addon = Router::new().route(
-        "/stream/movie/{id}",
-        get(move |AxumPath(_id): AxumPath<String>| {
-            let stall = Arc::clone(&stall_c);
-            let gate = Arc::clone(&stall_gate_c);
-            async move {
-                if stall.load(Ordering::SeqCst) {
-                    gate.notified().await;
+    let make_stalled = |stall_flag: Arc<AtomicBool>, gate: Arc<Notify>, url: &'static str| {
+        Router::new().route(
+            "/stream/movie/{id}",
+            get(move |AxumPath(_id): AxumPath<String>| {
+                let stall_flag = Arc::clone(&stall_flag);
+                let gate = Arc::clone(&gate);
+                async move {
+                    if stall_flag.load(Ordering::SeqCst) {
+                        gate.notified().await;
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "[RD+] Recovered",
+                                "title": "Stall.Target.2025.1080p.WEB-DL.mkv",
+                                "url": url
+                            }]
+                        })),
+                    )
                 }
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "streams": [{
-                            "name": "[RD+] Recovered",
-                            "title": "Stall.Target.2025.1080p.WEB-DL.mkv",
-                            "url": "https://cdn.example.invalid/recovered.mkv"
-                        }]
-                    })),
-                )
-            }
-        }),
-    );
+            }),
+        )
+    };
 
-    let (base, handle) = spawn_router(stalled_addon).await;
+    let (base_1, handle_1) = spawn_router(make_stalled(
+        stall_1,
+        gate_1,
+        "https://cdn.example.invalid/recovered-1.mkv",
+    ))
+    .await;
+    let (base_2, handle_2) = spawn_router(make_stalled(
+        stall_2,
+        gate_2,
+        "https://cdn.example.invalid/recovered-2.mkv",
+    ))
+    .await;
+
     let store = Arc::new(Store::connect_memory().await.expect("store"));
-    let now = Utc::now();
-    for (id, name, imdb) in [
-        ("stall-1", "Stall Alpha", "tt7000001"),
-        ("stall-2", "Stall Beta", "tt7000002"),
-    ] {
-        store
-            .upsert_title(&Title {
-                id: id.to_owned(),
-                kind: DomainMediaKind::Movie,
-                name: name.to_owned(),
-                sort_name: name.to_ascii_lowercase(),
-                year: Some(2025),
-                aliases: Vec::new(),
-                external_ids: ExternalIds {
-                    imdb: Some(imdb.to_owned()),
-                    ..ExternalIds::default()
-                },
-                monitored: true,
-                profile_id: None,
-                root_path: None,
-                aired_episode_count: None,
-                added_at: now,
-            })
-            .await
-            .expect("seed stall title");
-    }
+    store
+        .upsert_title(&Title {
+            id: "stall-1".to_owned(),
+            kind: DomainMediaKind::Movie,
+            name: "Stall Alpha".to_owned(),
+            sort_name: "stall alpha".to_owned(),
+            year: Some(2025),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                imdb: Some("tt7000001".to_owned()),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed stall title");
 
     let resolver = Arc::new(
         StreamResolver::from_config(&StreamsSectionConfig {
-            addon_urls: vec![RedactedUrl::new(&base)],
+            addon_urls: vec![RedactedUrl::new(&base_1), RedactedUrl::new(&base_2)],
             cache_ttl_secs: 600,
             request_timeout_secs: 1,
             max_concurrency: 1,
@@ -1498,22 +1508,22 @@ async fn title_find_probe_timeout_preserves_stalled_addon_health_and_recovers() 
     )
     .await
     .expect("title.find must bound stalled probes")
-    .expect("title.find must succeed despite stalled addon");
-    assert_eq!(res.items.len(), 2);
-    assert!(res.items.iter().all(|i| !i.streamable));
+    .expect("title.find must succeed despite stalled addons");
+    assert_eq!(res.items.len(), 1);
+    assert!(!res.items[0].streamable);
 
     let health = ctx.health_get().await.expect("health.get after stall");
     assert!(
         health
             .issues
             .iter()
-            .any(|i| i.component.starts_with("streams:addon:")),
-        "stalled addon timeout must be preserved in health.get: {:?}",
+            .any(|i| i.component.starts_with("streams:addon:1:")),
+        "first stalled addon timeout inside unfinished single probe must be preserved in health.get: {:?}",
         health.issues
     );
     assert!(
         health.issues.iter().any(|i| i.component == "streams:probe"),
-        "queued probe exceeding title.find budget must record streams:probe degraded: {:?}",
+        "unfinished probe exceeding title.find budget must record streams:probe degraded: {:?}",
         health.issues
     );
 
@@ -1532,7 +1542,7 @@ async fn title_find_probe_timeout_preserves_stalled_addon_health_and_recovers() 
     .await
     .expect("recovered title.find hang guard")
     .expect("recovered title.find");
-    assert!(recovered.items.iter().all(|i| i.streamable));
+    assert!(recovered.items[0].streamable);
 
     let recovered_health = ctx.health_get().await.expect("recovered health.get");
     assert!(
@@ -1544,7 +1554,8 @@ async fn title_find_probe_timeout_preserves_stalled_addon_health_and_recovers() 
         recovered_health.issues
     );
 
-    handle.abort();
+    handle_1.abort();
+    handle_2.abort();
 }
 
 #[tokio::test]
