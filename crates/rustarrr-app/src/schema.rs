@@ -667,7 +667,7 @@ pub struct StreamFindInput {
     pub episode: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedStream {
     pub stream_id: String,
@@ -677,6 +677,21 @@ pub struct CachedStream {
     pub size_bytes: u64,
     pub cached: bool,
     pub provider: String,
+}
+
+impl fmt::Debug for CachedStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted = crate::config::RedactedUrl::new(&self.url).redacted();
+        f.debug_struct("CachedStream")
+            .field("stream_id", &self.stream_id)
+            .field("url", &redacted)
+            .field("quality", &self.quality)
+            .field("audio", &self.audio)
+            .field("size_bytes", &self.size_bytes)
+            .field("cached", &self.cached)
+            .field("provider", &self.provider)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

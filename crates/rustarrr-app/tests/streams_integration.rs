@@ -8,13 +8,13 @@ use axum::extract::Path as AxumPath;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, Utc};
 use proptest::prelude::*;
 use rustarrr_app::AppContext;
 use rustarrr_app::config::{RedactedUrl, RustarrrConfig, StreamsSectionConfig};
-use rustarrr_app::schema::{StreamFindFailure, StreamFindInput, TitleFindInput};
+use rustarrr_app::schema::{CachedStream, StreamFindFailure, StreamFindInput, TitleFindInput};
 use rustarrr_app::streams::{
-    StreamAddon, StreamResolver, normalize_imdb_id, parse_human_size_bytes, stream_cache_key,
+    StreamAddon, StreamResolver, normalize_imdb_id, parse_human_size_bytes,
 };
 use rustarrr_domain::{
     DownloadClient, DownloadProtocol, Episode, ExtensionError, ExternalIds,
@@ -23,8 +23,8 @@ use rustarrr_domain::{
 };
 use rustarrr_download::{DownloadOrchestrator, RealDebridClient, RealDebridConfig};
 use rustarrr_meta::{MetadataRouter, MetadataRouterConfig, SurrealMetadataCache};
-use rustarrr_store::Store;
-use serde_json::json;
+use rustarrr_store::{MetadataCacheEntry, Store};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -40,7 +40,8 @@ async fn spawn_router(router: Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 struct StubMetadataSource {
-    matches: Vec<MetadataMatch>,
+    search_matches: Vec<MetadataMatch>,
+    detail_titles: Vec<TitleMetadata>,
 }
 
 impl MetadataSource for StubMetadataSource {
@@ -62,7 +63,7 @@ impl MetadataSource for StubMetadataSource {
         let needle = query.text.to_ascii_lowercase();
         let kind = query.kind;
         let out: Vec<MetadataMatch> = self
-            .matches
+            .search_matches
             .iter()
             .filter(|m| {
                 m.name.to_ascii_lowercase().contains(&needle) && kind.is_none_or(|k| k == m.kind)
@@ -83,7 +84,7 @@ impl MetadataSource for StubMetadataSource {
         Self: 'async_trait,
     {
         let matched = self
-            .matches
+            .detail_titles
             .iter()
             .find(|m| {
                 m.kind == kind
@@ -94,15 +95,7 @@ impl MetadataSource for StubMetadataSource {
             .cloned();
         Box::pin(async move {
             match matched {
-                Some(m) => Ok(TitleMetadata {
-                    name: m.name,
-                    kind: m.kind,
-                    year: m.year,
-                    aliases: Vec::new(),
-                    external_ids: m.external_ids,
-                    aired_episode_count: None,
-                    episodes: Vec::new(),
-                }),
+                Some(m) => Ok(m),
                 None => Err(ExtensionError::NotFound {
                     message: "title not found".to_owned(),
                 }),
@@ -113,7 +106,7 @@ impl MetadataSource for StubMetadataSource {
 
 proptest! {
     #[test]
-    fn stream_addon_redaction_never_leaks_embedded_path_or_query_tokens(
+    fn stream_addon_and_cached_stream_redaction_never_leaks_tokens(
         path_token in "[A-Za-z0-9]{10,24}",
         query_token in "[A-Za-z0-9]{10,24}",
         imdb_digits in "[0-9]{7,8}",
@@ -150,11 +143,24 @@ proptest! {
         let scrubbed = a.scrub(&format!("err accessing {raw_manifest}"));
         prop_assert!(!scrubbed.contains(&path_token));
         prop_assert!(!scrubbed.contains(&query_token));
+
+        let cached_stream = CachedStream {
+            stream_id: "stream-1".to_owned(),
+            url: format!("https://play.example.invalid/{path_token}/video.mkv?token={query_token}"),
+            quality: "1080p WEB-DL".to_owned(),
+            audio: "EAC3 5.1".to_owned(),
+            size_bytes: 1_000,
+            cached: true,
+            provider: a.provider_label().to_owned(),
+        };
+        let stream_debug = format!("{cached_stream:?}");
+        prop_assert!(!stream_debug.contains(&path_token));
+        prop_assert!(!stream_debug.contains(&query_token));
     }
 }
 
 #[test]
-fn stream_helpers_parse_sizes_imdb_ids_and_episode_cache_keys() {
+fn stream_helpers_normalize_imdb_ids_and_human_sizes() {
     assert_eq!(normalize_imdb_id("tt0133093"), Some("tt0133093".to_owned()));
     assert_eq!(
         normalize_imdb_id("imdb:TT0133093"),
@@ -162,19 +168,6 @@ fn stream_helpers_parse_sizes_imdb_ids_and_episode_cache_keys() {
     );
     assert_eq!(normalize_imdb_id("tmdb:603"), None);
     assert_eq!(normalize_imdb_id("tt12/../../etc"), None);
-
-    assert_eq!(
-        stream_cache_key("imdb:tt0944947", None, None),
-        "imdb:tt0944947"
-    );
-    assert_eq!(
-        stream_cache_key("imdb:tt0944947", Some(1), Some(2)),
-        "imdb:tt0944947:s1:e2"
-    );
-    assert_ne!(
-        stream_cache_key("imdb:tt0944947", Some(1), Some(2)),
-        stream_cache_key("imdb:tt0944947", Some(1), Some(3))
-    );
 
     assert_eq!(
         parse_human_size_bytes("Movie.2024.2160p\n👤 55 💾 24.3 GB ⚙️ YTS"),
@@ -186,19 +179,21 @@ fn stream_helpers_parse_sizes_imdb_ids_and_episode_cache_keys() {
 }
 
 #[tokio::test]
-async fn stream_find_fans_out_across_addons_parses_metadata_and_caches_per_episode() {
-    let movie_hits = Arc::new(AtomicUsize::new(0));
-    let series_hits = Arc::new(AtomicUsize::new(0));
-    let movie_hits_c = Arc::clone(&movie_hits);
-    let series_hits_c = Arc::clone(&series_hits);
+async fn stream_find_fans_out_caches_isolates_episodes_and_refreshes_expired_or_partial_results() {
+    let fail_a = Arc::new(AtomicBool::new(false));
+    let fail_b = Arc::new(AtomicBool::new(false));
+    let fail_a_m = Arc::clone(&fail_a);
+    let fail_b_m = Arc::clone(&fail_b);
 
     let addon_a = Router::new()
         .route(
             "/providers=yts,eztv|realdebrid=SECRET_ALPHA_TOKEN/stream/movie/{id}",
             get(move |AxumPath(id): AxumPath<String>| {
-                let hits = Arc::clone(&movie_hits_c);
+                let fail = Arc::clone(&fail_a_m);
                 async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "err": "down" })));
+                    }
                     if id == "tt0133093.json" {
                         (
                             StatusCode::OK,
@@ -224,55 +219,68 @@ async fn stream_find_fans_out_across_addons_parses_metadata_and_caches_per_episo
         )
         .route(
             "/providers=yts,eztv|realdebrid=SECRET_ALPHA_TOKEN/stream/series/{id}",
-            get(move |AxumPath(id): AxumPath<String>| {
-                let hits = Arc::clone(&series_hits_c);
-                async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    match id.as_str() {
-                        "tt0944947:1:2.json" => (
-                            StatusCode::OK,
-                            Json(json!({
-                                "streams": [{
-                                    "name": "[RD+] AddonA",
-                                    "title": "Show.S01E02.1080p.BluRay.DTS-HD.MA.5.1.x264-GRP.mkv\n💾 3.2 GB",
-                                    "url": "https://cdn-a.example.invalid/streams/s01e02.mkv"
-                                }]
-                            })),
-                        ),
-                        "tt0944947:1:3.json" => (
-                            StatusCode::OK,
-                            Json(json!({
-                                "streams": [{
-                                    "name": "[RD+] AddonA",
-                                    "title": "Show.S01E03.720p.HDTV.AAC.2.0-GRP.mkv\n💾 1.1 GB",
-                                    "url": "https://cdn-a.example.invalid/streams/s01e03.mkv"
-                                }]
-                            })),
-                        ),
-                        _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
-                    }
+            get(move |AxumPath(id): AxumPath<String>| async move {
+                match id.as_str() {
+                    "tt0944947:1:2.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "[RD+] AddonA",
+                                "title": "Show.S01E02.1080p.BluRay.DTS-HD.MA.5.1.x264-GRP.mkv\n💾 3.2 GB",
+                                "url": "https://cdn-a.example.invalid/streams/s01e02.mkv"
+                            }]
+                        })),
+                    ),
+                    "tt0944947:1:3.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "[RD+] AddonA",
+                                "title": "Show.S01E03.720p.HDTV.AAC.2.0-GRP.mkv\n💾 1.1 GB",
+                                "url": "https://cdn-a.example.invalid/streams/s01e03.mkv"
+                            }]
+                        })),
+                    ),
+                    _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
                 }
             }),
         );
 
     let addon_b = Router::new().route(
         "/cfg-SECRET_BETA_TOKEN/stream/movie/{id}",
-        get(|AxumPath(id): AxumPath<String>| async move {
-            if id == "tt0133093.json" {
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "streams": [
-                            {
-                                "name": "[RD+] Comet",
-                                "description": "The.Matrix.1999.1080p.BluRay.EAC3.5.1-GRP.mkv\n📦 6.5 GB",
-                                "url": "https://cdn-b.example.invalid/streams/matrix-1080p.mkv"
-                            }
-                        ]
-                    })),
-                )
-            } else {
-                (StatusCode::OK, Json(json!({ "streams": [] })))
+        get(move |AxumPath(id): AxumPath<String>| {
+            let fail = Arc::clone(&fail_b_m);
+            async move {
+                if fail.load(Ordering::SeqCst) {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "err": "down" })));
+                }
+                match id.as_str() {
+                    "tt0133093.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [
+                                {
+                                    "name": "[RD+] Comet",
+                                    "description": "The.Matrix.1999.1080p.BluRay.EAC3.5.1-GRP.mkv\n📦 6.5 GB",
+                                    "url": "https://cdn-b.example.invalid/streams/matrix-1080p.mkv"
+                                }
+                            ]
+                        })),
+                    ),
+                    "tt0234215.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [
+                                {
+                                    "name": "[RD+] Comet",
+                                    "description": "Reloaded.2003.1080p.WEB-DL.AAC.2.0.mkv\n📦 5.0 GB",
+                                    "url": "https://cdn-b.example.invalid/streams/reloaded.mkv"
+                                }
+                            ]
+                        })),
+                    ),
+                    _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
+                }
             }
         }),
     );
@@ -355,8 +363,9 @@ async fn stream_find_fans_out_across_addons_parses_metadata_and_caches_per_episo
         assert!(!stream.provider.contains("SECRET_ALPHA_TOKEN"));
         assert!(!stream.provider.contains("SECRET_BETA_TOKEN"));
     }
-    assert_eq!(movie_hits.load(Ordering::SeqCst), 1);
 
+    fail_a.store(true, Ordering::SeqCst);
+    fail_b.store(true, Ordering::SeqCst);
     let cached_direct = ctx
         .stream_find(StreamFindInput {
             title_id: "imdb:tt0133093".to_owned(),
@@ -364,12 +373,55 @@ async fn stream_find_fans_out_across_addons_parses_metadata_and_caches_per_episo
             episode: None,
         })
         .await
-        .expect("direct imdb cache hit");
+        .expect("direct imdb must succeed from cache while addons are down");
     assert_eq!(cached_direct.streams, out.streams);
+
+    store
+        .put_metadata_cache(&MetadataCacheEntry {
+            namespace: "streams".to_owned(),
+            cache_key: "imdb:tt0133093".to_owned(),
+            payload: serde_json::to_string(&Vec::<CachedStream>::new()).expect("empty vec"),
+            cached_at: now - ChronoDuration::hours(2),
+            expires_at: now - ChronoDuration::hours(1),
+        })
+        .await
+        .expect("seed expired cache");
+    fail_a.store(false, Ordering::SeqCst);
+    fail_b.store(false, Ordering::SeqCst);
+    let refreshed = ctx
+        .stream_find(StreamFindInput {
+            title_id: "imdb:tt0133093".to_owned(),
+            season: None,
+            episode: None,
+        })
+        .await
+        .expect("expired cache entry must refresh from addons");
+    assert_eq!(refreshed.streams.len(), 2);
+
+    fail_b.store(true, Ordering::SeqCst);
+    let partial = ctx
+        .stream_find(StreamFindInput {
+            title_id: "tt0234215".to_owned(),
+            season: None,
+            episode: None,
+        })
+        .await
+        .expect("partial addon failure returns healthy addon result");
+    assert!(partial.streams.is_empty());
+
+    fail_b.store(false, Ordering::SeqCst);
+    let recovered = ctx
+        .stream_find(StreamFindInput {
+            title_id: "tt0234215".to_owned(),
+            season: None,
+            episode: None,
+        })
+        .await
+        .expect("partial failure must not poison negative cache");
+    assert_eq!(recovered.streams.len(), 1);
     assert_eq!(
-        movie_hits.load(Ordering::SeqCst),
-        1,
-        "SurrealDB metadata_cache must serve repeat query without hitting addon"
+        recovered.streams[0].url,
+        "https://cdn-b.example.invalid/streams/reloaded.mkv"
     );
 
     let ep2 = ctx
@@ -404,84 +456,110 @@ async fn stream_find_fans_out_across_addons_parses_metadata_and_caches_per_episo
     );
     assert_eq!(ep3.streams[0].quality, "720p HDTV");
     assert_eq!(ep3.streams[0].audio, "AAC 2.0");
-    assert_eq!(series_hits.load(Ordering::SeqCst), 2);
-
-    let ep2_again = ctx
-        .stream_find(StreamFindInput {
-            title_id: "tt0944947".to_owned(),
-            season: Some(1),
-            episode: Some(2),
-        })
-        .await
-        .expect("s01e02 cached");
-    assert_eq!(ep2_again.streams, ep2.streams);
-    assert_eq!(series_hits.load(Ordering::SeqCst), 2);
 
     handle_a.abort();
     handle_b.abort();
 }
 
 #[tokio::test]
-async fn stream_find_checks_real_debrid_instant_availability_and_disabled_endpoint_fallback() {
-    let hash_cached = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let hash_uncached = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+async fn stream_find_resolves_real_debrid_episode_links_and_rejects_unplayable_magnets() {
+    let hash_instant_only = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_pack = "cccccccccccccccccccccccccccccccccccccccc";
+    let fail_unrestrict = Arc::new(AtomicBool::new(false));
+    let fail_unrestrict_c = Arc::clone(&fail_unrestrict);
 
-    let addon_router = Router::new().route(
-        "/stream/movie/{id}",
-        get(move |AxumPath(id): AxumPath<String>| async move {
-            if id == "tt1160419.json" {
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "streams": [
-                            {
+    let addon_router = Router::new()
+        .route(
+            "/stream/movie/{id}",
+            get(move |AxumPath(id): AxumPath<String>| async move {
+                match id.as_str() {
+                    "tt1160419.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
                                 "name": "P2P Addon",
                                 "title": "Dune.2021.2160p.Remux.TrueHD.7.1.Atmos-GRP.mkv",
-                                "infoHash": hash_cached
-                            },
-                            {
-                                "name": "P2P Addon",
-                                "title": "Dune.2021.1080p.WEB-DL.AAC.2.0-GRP.mkv",
-                                "infoHash": hash_uncached
-                            }
-                        ]
-                    })),
-                )
-            } else {
-                (StatusCode::OK, Json(json!({ "streams": [] })))
-            }
-        }),
-    );
+                                "infoHash": hash_instant_only
+                            }]
+                        })),
+                    ),
+                    "tt1160420.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "[RD+] Direct",
+                                "title": "Direct.Movie.2024.1080p.WEB-DL.mkv",
+                                "url": "https://cdn.example.invalid/direct.mkv"
+                            }]
+                        })),
+                    ),
+                    _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
+                }
+            }),
+        )
+        .route(
+            "/stream/series/{id}",
+            get(move |AxumPath(id): AxumPath<String>| async move {
+                match id.as_str() {
+                    "tt3000001:1:2.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "Pack Addon",
+                                "title": "Show.S01.1080p.WEB-DL.EAC3.5.1-GRP",
+                                "infoHash": hash_pack
+                            }]
+                        })),
+                    ),
+                    "tt3000001:1:3.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "Pack Addon",
+                                "title": "Show.S01.1080p.WEB-DL.EAC3.5.1-GRP",
+                                "infoHash": hash_pack
+                            }]
+                        })),
+                    ),
+                    "tt3000002:1:2.json" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "streams": [{
+                                "name": "FileIdx Addon",
+                                "title": "Show.S01.1080p.WEB-DL",
+                                "infoHash": hash_pack,
+                                "fileIdx": 2
+                            }]
+                        })),
+                    ),
+                    _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
+                }
+            }),
+        );
 
-    let disable_instant = Arc::new(AtomicBool::new(false));
-    let disable_c = Arc::clone(&disable_instant);
     let rd_router = Router::new()
         .route(
             "/torrents/instantAvailability/{*hashes}",
-            get(move |AxumPath(_hashes): AxumPath<String>| {
-                let disabled = Arc::clone(&disable_c);
-                async move {
-                    if disabled.load(Ordering::SeqCst) {
-                        return (
-                            StatusCode::FORBIDDEN,
-                            Json(json!({ "error": "disabled_endpoint", "error_code": 37 })),
-                        );
-                    }
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            hash_cached: {
-                                "rd": [{
-                                    "1": {
-                                        "filename": "Dune.2021.2160p.Remux.TrueHD.7.1.Atmos-GRP.mkv",
-                                        "filesize": 62_000_000_000u64
-                                    }
-                                }]
-                            },
-                            hash_uncached: []
-                        })),
-                    )
+            get(move |AxumPath(hashes): AxumPath<String>| async move {
+                if hashes.contains(hash_pack) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "disabled_endpoint", "error_code": 37 })),
+                    );
                 }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        hash_instant_only: {
+                            "rd": [{
+                                "1": {
+                                    "filename": "Dune.2021.2160p.Remux.TrueHD.7.1.Atmos-GRP.mkv",
+                                    "filesize": 62_000_000_000u64
+                                }
+                            }]
+                        }
+                    })),
+                )
             }),
         )
         .route(
@@ -490,30 +568,72 @@ async fn stream_find_checks_real_debrid_instant_availability_and_disabled_endpoi
                 (
                     StatusCode::OK,
                     Json(json!([{
-                        "id": "rd-t1",
-                        "filename": "Dune.2021.2160p.Remux.TrueHD.7.1.Atmos-GRP.mkv",
-                        "hash": hash_cached,
-                        "bytes": 62_000_000_000u64,
+                        "id": "rd-pack-1",
+                        "filename": "Show.S01.1080p.WEB-DL",
+                        "hash": hash_pack,
+                        "bytes": 8_000_000_000u64,
                         "status": "downloaded",
                         "progress": 100.0,
                         "files": [],
-                        "links": ["https://real-debrid.invalid/d/LINK1"]
+                        "links": [
+                            "https://real-debrid.invalid/d/EP1",
+                            "https://real-debrid.invalid/d/EP2"
+                        ]
                     }])),
                 )
             }),
         )
         .route(
-            "/unrestrict/link",
-            post(|| async {
+            "/torrents/info/rd-pack-1",
+            get(move || async move {
                 (
                     StatusCode::OK,
                     Json(json!({
-                        "id": "u1",
-                        "filename": "Dune.2021.2160p.Remux.TrueHD.7.1.Atmos-GRP.mkv",
-                        "filesize": 62_000_000_000u64,
-                        "download": "https://cdn.real-debrid.invalid/direct/dune.mkv"
+                        "id": "rd-pack-1",
+                        "filename": "Show.S01.1080p.WEB-DL",
+                        "hash": hash_pack,
+                        "bytes": 8_000_000_000u64,
+                        "status": "downloaded",
+                        "progress": 100.0,
+                        "files": [
+                            { "id": 1, "path": "/Show.S01E01.1080p.WEB-DL.mkv", "bytes": 4_000_000_000u64, "selected": 1 },
+                            { "id": 2, "path": "/readme.nfo", "bytes": 512u64, "selected": 0 },
+                            { "id": 3, "path": "/Show.S01E02.1080p.WEB-DL.mkv", "bytes": 4_000_000_000u64, "selected": 1 }
+                        ],
+                        "links": [
+                            "https://real-debrid.invalid/d/EP1",
+                            "https://real-debrid.invalid/d/EP2"
+                        ]
                     })),
                 )
+            }),
+        )
+        .route(
+            "/unrestrict/link",
+            post(move |body: String| {
+                let fail = Arc::clone(&fail_unrestrict_c);
+                async move {
+                    if fail.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({ "error": "rd down", "error_code": 19 })),
+                        );
+                    }
+                    let direct = if body.contains("EP2") {
+                        "https://cdn.real-debrid.invalid/direct/s01e02.mkv"
+                    } else {
+                        "https://cdn.real-debrid.invalid/direct/s01e01.mkv"
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "u1",
+                            "filename": "episode.mkv",
+                            "filesize": 4_000_000_000u64,
+                            "download": direct
+                        })),
+                    )
+                }
             }),
         );
 
@@ -552,125 +672,195 @@ async fn stream_find_checks_real_debrid_instant_availability_and_disabled_endpoi
         .with_download_backend(orch, clients)
         .with_stream_resolver(resolver);
 
-    let via_instant = ctx
+    let instant_only = ctx
         .stream_find(StreamFindInput {
             title_id: "tt1160419".to_owned(),
             season: None,
             episode: None,
         })
         .await
-        .expect("instant availability stream.find");
-    assert_eq!(via_instant.streams.len(), 2);
-    assert!(via_instant.streams[0].cached);
-    assert_eq!(via_instant.streams[0].provider, "real_debrid");
-    assert_eq!(via_instant.streams[0].size_bytes, 62_000_000_000);
-    assert!(via_instant.streams[0].quality.contains("2160p"));
-    assert_eq!(via_instant.streams[0].audio, "TrueHD 7.1 Atmos");
-    assert!(!via_instant.streams[1].cached);
+        .expect("instantAvailability without downloaded link");
+    assert_eq!(instant_only.streams.len(), 1);
+    assert!(
+        !instant_only.streams[0].cached,
+        "magnet URI without playable HTTP link must not report cached=true"
+    );
+    assert_eq!(instant_only.streams[0].size_bytes, 62_000_000_000);
+
+    let ep2 = ctx
+        .stream_find(StreamFindInput {
+            title_id: "tt3000001".to_owned(),
+            season: Some(1),
+            episode: Some(2),
+        })
+        .await
+        .expect("season pack episode 2");
+    assert_eq!(ep2.streams.len(), 1);
+    assert!(ep2.streams[0].cached);
+    assert_eq!(
+        ep2.streams[0].url,
+        "https://cdn.real-debrid.invalid/direct/s01e02.mkv"
+    );
+    assert_eq!(ep2.streams[0].provider, "real_debrid");
+
+    let ep3_missing = ctx
+        .stream_find(StreamFindInput {
+            title_id: "tt3000001".to_owned(),
+            season: Some(1),
+            episode: Some(3),
+        })
+        .await
+        .expect("missing episode in pack must not select episode 1");
+    assert_eq!(ep3_missing.streams.len(), 1);
+    assert!(!ep3_missing.streams[0].cached);
+
+    let by_file_idx = ctx
+        .stream_find(StreamFindInput {
+            title_id: "tt3000002".to_owned(),
+            season: Some(1),
+            episode: Some(2),
+        })
+        .await
+        .expect("fileIdx selection");
+    assert!(by_file_idx.streams[0].cached);
+    assert_eq!(
+        by_file_idx.streams[0].url,
+        "https://cdn.real-debrid.invalid/direct/s01e02.mkv"
+    );
 
     store
-        .delete_metadata_cache("streams", "imdb:tt1160419")
+        .delete_metadata_cache("streams", "imdb:tt3000002:s1:e2")
         .await
         .expect("clear cache");
-    disable_instant.store(true, Ordering::SeqCst);
-
-    let via_fallback = ctx
+    fail_unrestrict.store(true, Ordering::SeqCst);
+    let err = ctx
         .stream_find(StreamFindInput {
-            title_id: "tt1160419".to_owned(),
+            title_id: "tt3000002".to_owned(),
+            season: Some(1),
+            episode: Some(2),
+        })
+        .await
+        .expect_err("failed RD unrestrict with no playable stream must fail DebridUnavailable");
+    assert!(matches!(err, StreamFindFailure::DebridUnavailable { .. }));
+
+    let _ = ctx
+        .stream_find(StreamFindInput {
+            title_id: "tt1160420".to_owned(),
             season: None,
             episode: None,
         })
         .await
-        .expect("fallback list_torrents stream.find");
-    assert_eq!(via_fallback.streams.len(), 2);
-    assert!(via_fallback.streams[0].cached);
-    assert_eq!(
-        via_fallback.streams[0].url,
-        "https://cdn.real-debrid.invalid/direct/dune.mkv"
+        .expect("direct URL stream skips RD");
+    let health = ctx.health_get().await.expect("health.get");
+    assert!(
+        health
+            .issues
+            .iter()
+            .any(|i| i.component == "streams:debrid"),
+        "skipped RD check must not clear an existing degraded streams:debrid health issue"
     );
-    assert_eq!(via_fallback.streams[0].provider, "real_debrid");
-    assert!(!via_fallback.streams[1].cached);
 
     addon_handle.abort();
     rd_handle.abort();
 }
 
 #[tokio::test]
-async fn title_find_joins_library_status_and_streamable_without_failing_on_addon_errors() {
-    let addon_hits = Arc::new(AtomicUsize::new(0));
-    let addon_hits_c = Arc::clone(&addon_hits);
-    let fail_addon = Arc::new(AtomicBool::new(false));
-    let fail_c = Arc::clone(&fail_addon);
+async fn title_find_joins_library_status_resolves_missing_imdb_and_bounds_concurrency() {
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
+    let fail_addons = Arc::new(AtomicBool::new(false));
 
-    let addon_router = Router::new()
-        .route(
-            "/tok-STREAM_ERR_SECRET/stream/movie/{id}",
-            get(move |AxumPath(id): AxumPath<String>| {
-                let hits = Arc::clone(&addon_hits_c);
-                let fail = Arc::clone(&fail_c);
-                async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    if fail.load(Ordering::SeqCst) {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "err": "down" })));
+    let make_addon = |in_flight: Arc<AtomicUsize>,
+                      peak: Arc<AtomicUsize>,
+                      fail: Arc<AtomicBool>| {
+        Router::new()
+            .route(
+                "/stream/movie/{id}",
+                get(move |AxumPath(id): AxumPath<String>| {
+                    let in_flight = Arc::clone(&in_flight);
+                    let peak = Arc::clone(&peak);
+                    let fail = Arc::clone(&fail);
+                    async move {
+                        let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(cur, Ordering::SeqCst);
+                        tokio::task::yield_now().await;
+                        let resp = if fail.load(Ordering::SeqCst) {
+                            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "err": "down" })))
+                        } else {
+                            match id.as_str() {
+                                "tt2000001.json" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "streams": [{
+                                            "name": "[RD+] Mock",
+                                            "title": "Horizon.One.2024.1080p.WEB-DL.EAC3.5.1.mkv\n💾 4.2 GB",
+                                            "url": "https://cdn.example.invalid/horizon-1.mkv"
+                                        }]
+                                    })),
+                                ),
+                                "tt2000002.json" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "streams": [{
+                                            "name": "[RD download] Mock",
+                                            "title": "Horizon.Two.2024.1080p.WEB-DL.mkv",
+                                            "url": "https://cdn.example.invalid/horizon-2-uncached.mkv",
+                                            "behaviorHints": { "cached": false }
+                                        }]
+                                    })),
+                                ),
+                                "tt2000003.json" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "streams": [{
+                                            "name": "[RD+] Mock",
+                                            "title": "Horizon.Three.2025.2160p.WEB-DL.EAC3.5.1.mkv\n💾 12 GB",
+                                            "url": "https://cdn.example.invalid/horizon-3.mkv"
+                                        }]
+                                    })),
+                                ),
+                                _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
+                            }
+                        };
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        resp
                     }
-                    match id.as_str() {
-                        "tt2000001.json" => (
+                }),
+            )
+            .route(
+                "/stream/series/{id}",
+                get(|AxumPath(id): AxumPath<String>| async move {
+                    if id == "tt2000004:1:1.json" {
+                        (
                             StatusCode::OK,
                             Json(json!({
                                 "streams": [{
                                     "name": "[RD+] Mock",
-                                    "title": "Horizon.One.2024.1080p.WEB-DL.EAC3.5.1.mkv\n💾 4.2 GB",
-                                    "url": "https://cdn.example.invalid/horizon-1.mkv"
+                                    "title": "Horizon.Series.S01E01.1080p.WEB-DL.mkv\n💾 1.5 GB",
+                                    "url": "https://cdn.example.invalid/horizon-s01e01.mkv"
                                 }]
                             })),
-                        ),
-                        "tt2000002.json" => (
-                            StatusCode::OK,
-                            Json(json!({
-                                "streams": [{
-                                    "name": "[RD download] Mock",
-                                    "title": "Horizon.Two.2024.1080p.WEB-DL.mkv",
-                                    "url": "https://cdn.example.invalid/horizon-2-uncached.mkv",
-                                    "behaviorHints": { "cached": false }
-                                }]
-                            })),
-                        ),
-                        "tt2000003.json" => (
-                            StatusCode::OK,
-                            Json(json!({
-                                "streams": [{
-                                    "name": "[RD+] Mock",
-                                    "title": "Horizon.Three.2025.2160p.WEB-DL.EAC3.5.1.mkv\n💾 12 GB",
-                                    "url": "https://cdn.example.invalid/horizon-3.mkv"
-                                }]
-                            })),
-                        ),
-                        _ => (StatusCode::OK, Json(json!({ "streams": [] }))),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(json!({ "streams": [] })))
                     }
-                }
-            }),
-        )
-        .route(
-            "/tok-STREAM_ERR_SECRET/stream/series/{id}",
-            get(|AxumPath(id): AxumPath<String>| async move {
-                if id == "tt2000004:1:1.json" {
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "streams": [{
-                                "name": "[RD+] Mock",
-                                "title": "Horizon.Series.S01E01.1080p.WEB-DL.mkv\n💾 1.5 GB",
-                                "url": "https://cdn.example.invalid/horizon-s01e01.mkv"
-                            }]
-                        })),
-                    )
-                } else {
-                    (StatusCode::OK, Json(json!({ "streams": [] })))
-                }
-            }),
-        );
+                }),
+            )
+    };
 
-    let (addon_base, addon_handle) = spawn_router(addon_router).await;
+    let (base_1, handle_1) = spawn_router(make_addon(
+        Arc::clone(&in_flight),
+        Arc::clone(&peak_in_flight),
+        Arc::clone(&fail_addons),
+    ))
+    .await;
+    let (base_2, handle_2) = spawn_router(make_addon(
+        Arc::clone(&in_flight),
+        Arc::clone(&peak_in_flight),
+        Arc::clone(&fail_addons),
+    ))
+    .await;
+
     let store = Arc::new(Store::connect_memory().await.expect("store"));
     let now = Utc::now();
 
@@ -767,16 +957,29 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
         .expect("seed episode");
 
     let meta_source: Arc<dyn MetadataSource> = Arc::new(StubMetadataSource {
-        matches: vec![MetadataMatch {
+        search_matches: vec![MetadataMatch {
             name: "Horizon Three".to_owned(),
             kind: DomainMediaKind::Movie,
             year: Some(2025),
             external_ids: ExternalIds {
                 tmdb: Some(2003),
-                imdb: Some("tt2000003".to_owned()),
+                imdb: None,
                 ..ExternalIds::default()
             },
             overview: None,
+        }],
+        detail_titles: vec![TitleMetadata {
+            name: "Horizon Three".to_owned(),
+            kind: DomainMediaKind::Movie,
+            year: Some(2025),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                tmdb: Some(2003),
+                imdb: Some("tt2000003".to_owned()),
+                ..ExternalIds::default()
+            },
+            aired_episode_count: None,
+            episodes: Vec::new(),
         }],
     });
     let meta_router = Arc::new(MetadataRouter::new(
@@ -786,12 +989,10 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
 
     let resolver = Arc::new(
         StreamResolver::from_config(&StreamsSectionConfig {
-            addon_urls: vec![RedactedUrl::new(format!(
-                "{addon_base}/tok-STREAM_ERR_SECRET/manifest.json"
-            ))],
+            addon_urls: vec![RedactedUrl::new(&base_1), RedactedUrl::new(&base_2)],
             cache_ttl_secs: 600,
             request_timeout_secs: 5,
-            max_concurrency: 4,
+            max_concurrency: 2,
         })
         .expect("resolver"),
     );
@@ -812,44 +1013,41 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
         .await
         .expect("title.find");
     assert_eq!(found.items.len(), 4);
+    assert!(
+        peak_in_flight.load(Ordering::SeqCst) <= 2,
+        "shared semaphore must bound concurrent requests across titles and addons to max_concurrency=2"
+    );
 
     let one = found
         .items
         .iter()
         .find(|i| i.title_id == "lib-monitored")
         .expect("Horizon One");
-    assert!(one.in_library);
-    assert!(one.monitored);
-    assert!(one.streamable);
+    assert!(one.in_library && one.monitored && one.streamable);
 
     let two = found
         .items
         .iter()
         .find(|i| i.title_id == "lib-unmonitored")
         .expect("Horizon Two");
-    assert!(two.in_library);
-    assert!(!two.monitored);
-    assert!(!two.streamable);
+    assert!(two.in_library && !two.monitored && !two.streamable);
 
     let three = found
         .items
         .iter()
         .find(|i| i.title_id == "tmdb:2003")
         .expect("Horizon Three");
-    assert!(!three.in_library);
-    assert!(!three.monitored);
-    assert!(three.streamable);
+    assert!(!three.in_library && !three.monitored && three.streamable);
+    assert_eq!(three.external_ids.imdb.as_deref(), Some("tt2000003"));
 
     let series = found
         .items
         .iter()
         .find(|i| i.title_id == "lib-series")
         .expect("Horizon Series");
-    assert!(series.in_library);
-    assert!(series.monitored);
-    assert!(series.streamable);
+    assert!(series.in_library && series.monitored && series.streamable);
 
-    let hits_before = addon_hits.load(Ordering::SeqCst);
+    fail_addons.store(true, Ordering::SeqCst);
     let ext_streams = ctx
         .stream_find(StreamFindInput {
             title_id: "tmdb:2003".to_owned(),
@@ -857,19 +1055,57 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
             episode: None,
         })
         .await
-        .expect("stream.find external tmdb id from cache");
+        .expect("follow-up stream.find on TMDB match with initially missing IMDb must hit cache");
     assert_eq!(ext_streams.streams.len(), 1);
     assert_eq!(
         ext_streams.streams[0].url,
         "https://cdn.example.invalid/horizon-3.mkv"
     );
-    assert_eq!(
-        addon_hits.load(Ordering::SeqCst),
-        hits_before,
-        "follow-up stream.find on external match must hit SurrealDB cache"
+
+    handle_1.abort();
+    handle_2.abort();
+}
+
+#[tokio::test]
+async fn malformed_addon_response_redacts_secrets_in_errors_and_health_and_recovers() {
+    let return_malformed = Arc::new(AtomicBool::new(true));
+    let malformed_c = Arc::clone(&return_malformed);
+
+    let addon_router = Router::new().route(
+        "/tok-SECRET_MALFORMED_TOKEN/stream/movie/{id}",
+        get(move |AxumPath(_id): AxumPath<String>| {
+            let malformed = Arc::clone(&malformed_c);
+            async move {
+                if malformed.load(Ordering::SeqCst) {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({ "streams": "SECRET_MALFORMED_TOKEN" })),
+                    );
+                }
+                (StatusCode::OK, Json(json!({ "streams": [] })))
+            }
+        }),
     );
 
-    fail_addon.store(true, Ordering::SeqCst);
+    let (base, handle) = spawn_router(addon_router).await;
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let resolver = Arc::new(
+        StreamResolver::from_config(&StreamsSectionConfig {
+            addon_urls: vec![RedactedUrl::new(format!(
+                "{base}/tok-SECRET_MALFORMED_TOKEN/manifest.json?apikey=SECRET_QUERY_TOKEN"
+            ))],
+            cache_ttl_secs: 600,
+            request_timeout_secs: 5,
+            max_concurrency: 2,
+        })
+        .expect("resolver"),
+    );
+
+    let ctx = AppContext::from_store(store, false)
+        .await
+        .expect("ctx")
+        .with_stream_resolver(resolver);
+
     let err = ctx
         .stream_find(StreamFindInput {
             title_id: "tt9999999".to_owned(),
@@ -877,24 +1113,26 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
             episode: None,
         })
         .await
-        .expect_err("all failing addons must return DebridUnavailable");
+        .expect_err("malformed addon JSON must return DebridUnavailable");
     match err {
         StreamFindFailure::DebridUnavailable { message } => {
-            assert!(!message.contains("STREAM_ERR_SECRET"));
-            assert!(message.contains("500"));
+            assert!(!message.contains("SECRET_MALFORMED_TOKEN"));
+            assert!(!message.contains("SECRET_QUERY_TOKEN"));
+            assert!(message.contains("invalid JSON"));
         }
         other => panic!("expected DebridUnavailable, got {other:?}"),
     }
 
     let health = ctx.health_get().await.expect("health.get");
     assert!(!health.healthy);
-    let stream_issue = health
+    let issue = health
         .issues
         .iter()
         .find(|i| i.component.starts_with("streams:addon:"))
-        .expect("degraded addon health issue");
-    assert!(!stream_issue.component.contains("STREAM_ERR_SECRET"));
-    assert!(!stream_issue.cause.contains("STREAM_ERR_SECRET"));
+        .expect("degraded stream addon health issue");
+    assert!(!issue.component.contains("SECRET_MALFORMED_TOKEN"));
+    assert!(!issue.cause.contains("SECRET_MALFORMED_TOKEN"));
+    assert!(!issue.cause.contains("SECRET_QUERY_TOKEN"));
 
     let missing = ctx
         .stream_find(StreamFindInput {
@@ -906,7 +1144,7 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
         .expect_err("unknown id must return TitleNotFound");
     assert!(matches!(missing, StreamFindFailure::TitleNotFound { .. }));
 
-    fail_addon.store(false, Ordering::SeqCst);
+    return_malformed.store(false, Ordering::SeqCst);
     let _ = ctx
         .stream_find(StreamFindInput {
             title_id: "tt9999999".to_owned(),
@@ -920,15 +1158,14 @@ async fn title_find_joins_library_status_and_streamable_without_failing_on_addon
         !recovered_health
             .issues
             .iter()
-            .any(|i| i.component.starts_with("streams:addon:")),
-        "addon recovery must clear degraded stream health issue"
+            .any(|i| i.component.starts_with("streams:addon:"))
     );
 
-    addon_handle.abort();
+    handle.abort();
 }
 
-#[test]
-fn streams_config_loads_from_toml_and_env_preserving_torrentio_path_commas() {
+#[tokio::test]
+async fn streams_config_loads_from_toml_and_env_end_to_end_via_cli() {
     let toml_cfg = RustarrrConfig::load_from_str(
         r#"
 [streams]
@@ -952,25 +1189,79 @@ max_concurrency = 6
         "https://torrentio.example.invalid/providers=yts,eztv|realdebrid=TOK_ONE/manifest.json"
     );
 
+    let addon_1 = Router::new().route(
+        "/providers=yts,eztv|realdebrid=ENV_TOK_SECRET/stream/movie/tt0133093.json",
+        get(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "streams": [{
+                        "name": "[RD+] EnvAddon1",
+                        "title": "Matrix.1999.2160p.WEB-DL.EAC3.5.1.mkv\n💾 12 GB",
+                        "url": "https://cdn-env-1.example.invalid/matrix-4k.mkv"
+                    }]
+                })),
+            )
+        }),
+    );
+    let addon_2 = Router::new().route(
+        "/stream/movie/tt0133093.json",
+        get(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "streams": [{
+                        "name": "[RD+] EnvAddon2",
+                        "title": "Matrix.1999.1080p.BluRay.AAC.2.0.mkv\n💾 4 GB",
+                        "url": "https://cdn-env-2.example.invalid/matrix-1080p.mkv"
+                    }]
+                })),
+            )
+        }),
+    );
+
+    let (base_1, handle_1) = spawn_router(addon_1).await;
+    let (base_2, handle_2) = spawn_router(addon_2).await;
+    let env_urls = format!(
+        "{base_1}/providers=yts,eztv|realdebrid=ENV_TOK_SECRET/manifest.json,{base_2}/manifest.json"
+    );
+
     let bin = env!("CARGO_BIN_EXE_rustarrr");
-    let output = std::process::Command::new(bin)
-        .args(["health"])
-        .env(
-            "RUSTARRR_STREAM_ADDON_URLS",
-            "https://torrentio.example.invalid/providers=yts,eztv|realdebrid=ENV_TOK/manifest.json,https://comet.example.invalid/manifest.json",
-        )
+    let output = tokio::process::Command::new(bin)
+        .args(["call", "stream.find", r#"{"titleId":"tt0133093"}"#])
+        .env("RUSTARRR_STREAM_ADDON_URLS", env_urls)
         .env("RUSTARRR_STREAM_CACHE_TTL_SECS", "120")
-        .env("RUSTARRR_STREAM_TIMEOUT_SECS", "4")
+        .env("RUSTARRR_STREAM_TIMEOUT_SECS", "5")
         .env("RUSTARRR_STREAM_MAX_CONCURRENCY", "2")
         .output()
-        .expect("run rustarrr health with stream env");
-    assert!(
-        output.status.success(),
-        "CLI must accept comma-delimited RUSTARRR_STREAM_ADDON_URLS with path commas, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .await
+        .expect("run rustarrr stream.find with env addons");
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!stdout.contains("ENV_TOK"));
-    assert!(!stderr.contains("ENV_TOK"));
+    assert!(
+        output.status.success(),
+        "CLI stream.find failed: stdout={stdout} stderr={stderr}"
+    );
+    assert!(!stdout.contains("ENV_TOK_SECRET"));
+    assert!(!stderr.contains("ENV_TOK_SECRET"));
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("parse CLI stream.find JSON");
+    let streams = parsed["streams"].as_array().expect("streams array");
+    assert_eq!(
+        streams.len(),
+        2,
+        "both comma-separated env addons (including Torrentio path commas) must be queried"
+    );
+    assert_eq!(
+        streams[0]["url"],
+        "https://cdn-env-1.example.invalid/matrix-4k.mkv"
+    );
+    assert_eq!(
+        streams[1]["url"],
+        "https://cdn-env-2.example.invalid/matrix-1080p.mkv"
+    );
+
+    handle_1.abort();
+    handle_2.abort();
 }

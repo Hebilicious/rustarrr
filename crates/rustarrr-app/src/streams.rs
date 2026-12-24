@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 use reqwest::Client;
 use rustarrr_domain::{MediaKind as DomainMediaKind, ParsedRelease, QualitySource, Resolution};
-use rustarrr_download::{RdInstantAvailabilityResult, RealDebridClient};
+use rustarrr_download::{RdInstantAvailabilityResult, RdTorrentInfo, RealDebridClient};
 use rustarrr_parse::parse_release;
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 use url::Url;
 
 use crate::config::{RedactedUrl, StreamsSectionConfig};
@@ -119,12 +121,36 @@ impl StreamAddon {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Skipped,
+    Healthy,
+    Degraded(String),
+}
+
+impl CheckOutcome {
+    pub fn is_degraded(&self) -> bool {
+        matches!(self, Self::Degraded(_))
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        match (&*self, other) {
+            (Self::Degraded(_), _) => {}
+            (_, Self::Degraded(reason)) => *self = Self::Degraded(reason),
+            (Self::Skipped, Self::Healthy) => *self = Self::Healthy,
+            (_, Self::Skipped) | (Self::Healthy, Self::Healthy) => {}
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct StreamResolver {
     addons: Vec<StreamAddon>,
     http: Client,
     cache_ttl: Duration,
+    request_timeout: Duration,
     max_concurrency: usize,
+    request_semaphore: Arc<Semaphore>,
 }
 
 impl fmt::Debug for StreamResolver {
@@ -132,6 +158,7 @@ impl fmt::Debug for StreamResolver {
         f.debug_struct("StreamResolver")
             .field("addons", &self.addons)
             .field("cache_ttl", &self.cache_ttl)
+            .field("request_timeout", &self.request_timeout)
             .field("max_concurrency", &self.max_concurrency)
             .finish()
     }
@@ -140,7 +167,7 @@ impl fmt::Debug for StreamResolver {
 #[derive(Debug, Clone)]
 pub struct AddonOutcome {
     pub component: String,
-    pub error: Option<String>,
+    pub outcome: CheckOutcome,
 }
 
 #[derive(Debug, Clone)]
@@ -149,17 +176,23 @@ pub struct StreamQueryReport {
     pub addon_outcomes: Vec<AddonOutcome>,
     pub succeeded_addons: usize,
     pub failed_addons: usize,
-    pub debrid_error: Option<String>,
+    pub debrid_outcome: CheckOutcome,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl StreamQueryReport {
+    pub fn is_complete(&self) -> bool {
+        self.failed_addons == 0 && !self.debrid_outcome.is_degraded()
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StremioStreamResponse {
     #[serde(default)]
     streams: Vec<StremioStream>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StremioStream {
     #[serde(default)]
@@ -178,7 +211,7 @@ struct StremioStream {
     behavior_hints: Option<StremioBehaviorHints>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StremioBehaviorHints {
     #[serde(default)]
@@ -189,7 +222,7 @@ struct StremioBehaviorHints {
     cached: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CacheHint {
     ExplicitCached,
     ExplicitUncached,
@@ -197,7 +230,7 @@ enum CacheHint {
     Unknown,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CandidateStream {
     url: Option<String>,
     info_hash: Option<String>,
@@ -206,7 +239,6 @@ struct CandidateStream {
     resolution: Resolution,
     audio: String,
     size_bytes: u64,
-    cache_hint: CacheHint,
     cached: bool,
     provider: String,
     addon_label: String,
@@ -218,9 +250,11 @@ impl StreamResolver {
         for url in &config.addon_urls {
             addons.push(StreamAddon::parse(url)?);
         }
+        let request_timeout = Duration::from_secs(config.request_timeout_secs.max(1));
+        let max_concurrency = usize::try_from(config.max_concurrency.clamp(1, 32)).unwrap_or(4);
         let http = Client::builder()
             .user_agent(DEFAULT_USER_AGENT)
-            .timeout(Duration::from_secs(config.request_timeout_secs.max(1)))
+            .timeout(request_timeout)
             .redirect(reqwest::redirect::Policy::limited(5))
             .build()
             .map_err(|err| format!("failed building stream HTTP client: {}", err.without_url()))?;
@@ -228,7 +262,9 @@ impl StreamResolver {
             addons,
             http,
             cache_ttl: Duration::from_secs(config.cache_ttl_secs.max(1)),
-            max_concurrency: usize::try_from(config.max_concurrency.clamp(1, 32)).unwrap_or(4),
+            request_timeout,
+            max_concurrency,
+            request_semaphore: Arc::new(Semaphore::new(max_concurrency)),
         })
     }
 
@@ -238,6 +274,10 @@ impl StreamResolver {
 
     pub fn cache_ttl(&self) -> Duration {
         self.cache_ttl
+    }
+
+    pub fn request_timeout(&self) -> Duration {
+        self.request_timeout
     }
 
     pub fn max_concurrency(&self) -> usize {
@@ -258,13 +298,14 @@ impl StreamResolver {
                 addon_outcomes: Vec::new(),
                 succeeded_addons: 0,
                 failed_addons: 0,
-                debrid_error: None,
+                debrid_outcome: CheckOutcome::Skipped,
             };
         }
 
         let fetches = stream::iter(self.addons.clone().into_iter().enumerate())
             .map(|(idx, addon)| {
                 let http = self.http.clone();
+                let sem = Arc::clone(&self.request_semaphore);
                 let imdb = imdb_id.to_owned();
                 async move {
                     let component = format!("streams:addon:{}:{}", idx + 1, addon.provider_label());
@@ -274,24 +315,35 @@ impl StreamResolver {
                             return (
                                 AddonOutcome {
                                     component,
-                                    error: Some(err),
+                                    outcome: CheckOutcome::Degraded(err),
                                 },
                                 Vec::new(),
                             );
                         }
                     };
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return (
+                            AddonOutcome {
+                                component,
+                                outcome: CheckOutcome::Degraded(
+                                    "stream request limiter closed".to_owned(),
+                                ),
+                            },
+                            Vec::new(),
+                        );
+                    };
                     match fetch_addon_streams(&http, &addon, url, kind).await {
                         Ok(candidates) => (
                             AddonOutcome {
                                 component,
-                                error: None,
+                                outcome: CheckOutcome::Healthy,
                             },
                             candidates,
                         ),
                         Err(err) => (
                             AddonOutcome {
                                 component,
-                                error: Some(err),
+                                outcome: CheckOutcome::Degraded(err),
                             },
                             Vec::new(),
                         ),
@@ -308,7 +360,7 @@ impl StreamResolver {
         let mut failed_addons = 0usize;
 
         for (outcome, items) in fetches {
-            if outcome.error.is_some() {
+            if outcome.outcome.is_degraded() {
                 failed_addons += 1;
             } else {
                 succeeded_addons += 1;
@@ -317,10 +369,10 @@ impl StreamResolver {
             candidates.extend(items);
         }
 
-        let debrid_error = if let Some(rd) = real_debrid {
-            enrich_with_real_debrid(rd, &mut candidates, kind).await
+        let debrid_outcome = if let Some(rd) = real_debrid {
+            enrich_with_real_debrid(rd, &mut candidates, kind, season, episode).await
         } else {
-            None
+            CheckOutcome::Skipped
         };
 
         let streams = finalize_streams(candidates);
@@ -329,7 +381,7 @@ impl StreamResolver {
             addon_outcomes,
             succeeded_addons,
             failed_addons,
-            debrid_error,
+            debrid_outcome,
         }
     }
 }
@@ -372,8 +424,10 @@ async fn fetch_addon_streams(
 
     let payload: StremioStreamResponse = serde_json::from_str(&body).map_err(|err| {
         format!(
-            "stream addon {} returned invalid JSON: {err}",
-            addon.redacted_url()
+            "stream addon {} returned invalid JSON at line {} column {}",
+            addon.redacted_url(),
+            err.line(),
+            err.column()
         )
     })?;
 
@@ -390,14 +444,16 @@ async fn enrich_with_real_debrid(
     rd: &RealDebridClient,
     candidates: &mut [CandidateStream],
     kind: DomainMediaKind,
-) -> Option<String> {
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> CheckOutcome {
     let hashes: Vec<String> = candidates
         .iter()
         .filter(|c| c.url.is_none())
         .filter_map(|c| c.info_hash.clone())
         .collect();
     if hashes.is_empty() {
-        return None;
+        return CheckOutcome::Skipped;
     }
 
     match rd.instant_availability(&hashes).await {
@@ -409,73 +465,190 @@ async fn enrich_with_real_debrid(
                 let Some(hash) = cand.info_hash.as_deref() else {
                     continue;
                 };
-                if let Some(info) = avail.get(hash) {
-                    cand.cached = info.cached;
-                    if info.cached {
-                        cand.provider = "real_debrid".to_owned();
-                        if cand.size_bytes == 0 && info.total_bytes > 0 {
-                            cand.size_bytes = info.total_bytes;
-                        }
-                        if cand.quality == "unknown"
-                            && let Some(filename) = info.primary_filename.as_deref()
-                        {
-                            let parsed = parse_stream_release(filename, kind);
-                            let q = format_quality(&parsed);
-                            if q != "unknown" {
-                                cand.quality = q;
-                                cand.resolution = parsed.quality.resolution;
-                            }
-                            if cand.audio == "unknown" {
-                                let a = format_audio(&parsed);
-                                if a != "unknown" {
-                                    cand.audio = a;
-                                }
-                            }
-                        }
+                if let Some(info) = avail.get(hash)
+                    && info.cached
+                {
+                    if cand.size_bytes == 0 && info.total_bytes > 0 {
+                        cand.size_bytes = info.total_bytes;
                     }
-                } else {
-                    cand.cached = false;
-                }
-            }
-            None
-        }
-        Ok(RdInstantAvailabilityResult::EndpointDisabled) => {
-            let torrents = match rd.list_torrents().await {
-                Ok(list) => list,
-                Err(cause) => return Some(cause.to_string()),
-            };
-            let downloaded: HashMap<String, _> = torrents
-                .into_iter()
-                .filter(|t| t.status.eq_ignore_ascii_case("downloaded"))
-                .filter_map(|t| normalize_infohash(&t.hash).map(|h| (h, t)))
-                .collect();
-            for cand in candidates.iter_mut() {
-                if cand.url.is_some() {
-                    continue;
-                }
-                let Some(hash) = cand.info_hash.as_deref() else {
-                    continue;
-                };
-                if let Some(torrent) = downloaded.get(hash) {
-                    cand.cached = true;
-                    cand.provider = "real_debrid".to_owned();
-                    if cand.size_bytes == 0 && torrent.bytes > 0 {
-                        cand.size_bytes = torrent.bytes;
-                    }
-                    if let Some(link) = torrent.links.first()
-                        && let Ok(unrestricted) = rd.unrestrict_link(link).await
-                        && is_valid_playback_url(&unrestricted.download)
+                    if cand.quality == "unknown"
+                        && let Some(filename) = info.primary_filename.as_deref()
                     {
-                        cand.url = Some(unrestricted.download);
+                        let parsed = parse_stream_release(filename, kind);
+                        let q = format_quality(&parsed);
+                        if q != "unknown" {
+                            cand.quality = q;
+                            cand.resolution = parsed.quality.resolution;
+                        }
+                        if cand.audio == "unknown" {
+                            let a = format_audio(&parsed);
+                            if a != "unknown" {
+                                cand.audio = a;
+                            }
+                        }
                     }
-                } else if cand.cache_hint == CacheHint::Unknown {
-                    cand.cached = false;
                 }
             }
-            None
         }
-        Err(cause) => Some(cause.to_string()),
+        Ok(RdInstantAvailabilityResult::EndpointDisabled) => {}
+        Err(cause) => return CheckOutcome::Degraded(cause.to_string()),
     }
+
+    let torrents = match rd.list_torrents().await {
+        Ok(list) => list,
+        Err(cause) => return CheckOutcome::Degraded(cause.to_string()),
+    };
+
+    let downloaded: HashMap<String, RdTorrentInfo> = torrents
+        .into_iter()
+        .filter(|t| t.status.eq_ignore_ascii_case("downloaded"))
+        .filter_map(|t| normalize_infohash(&t.hash).map(|h| (h, t)))
+        .collect();
+
+    let mut info_cache: HashMap<String, RdTorrentInfo> = HashMap::new();
+    let mut outcome = CheckOutcome::Healthy;
+
+    for cand in candidates.iter_mut() {
+        if cand.url.is_some() {
+            continue;
+        }
+        cand.cached = false;
+        let Some(hash) = cand.info_hash.as_deref() else {
+            continue;
+        };
+        let Some(summary) = downloaded.get(hash) else {
+            continue;
+        };
+
+        let detailed = if let Some(cached_info) = info_cache.get(&summary.id) {
+            cached_info.clone()
+        } else {
+            let fetched = if summary.files.is_empty() && summary.links.len() > 1 {
+                match rd.torrent_info(&summary.id).await {
+                    Ok(info) => info,
+                    Err(cause) => {
+                        outcome.merge(CheckOutcome::Degraded(cause.to_string()));
+                        continue;
+                    }
+                }
+            } else if summary.files.is_empty()
+                && (cand.file_idx.is_some()
+                    || matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime))
+            {
+                match rd.torrent_info(&summary.id).await {
+                    Ok(info) => info,
+                    Err(_) => summary.clone(),
+                }
+            } else {
+                summary.clone()
+            };
+            info_cache.insert(summary.id.clone(), fetched.clone());
+            fetched
+        };
+
+        let Some(link) = select_rd_torrent_link(&detailed, cand.file_idx, kind, season, episode)
+        else {
+            continue;
+        };
+
+        match rd.unrestrict_link(link).await {
+            Ok(unrestricted) if is_http_playback_url(&unrestricted.download) => {
+                cand.url = Some(unrestricted.download);
+                cand.cached = true;
+                cand.provider = "real_debrid".to_owned();
+                if cand.size_bytes == 0 {
+                    if unrestricted.filesize > 0 {
+                        cand.size_bytes = unrestricted.filesize;
+                    } else if detailed.bytes > 0 {
+                        cand.size_bytes = detailed.bytes;
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(cause) => {
+                outcome.merge(CheckOutcome::Degraded(cause.to_string()));
+            }
+        }
+    }
+
+    outcome
+}
+
+fn select_rd_torrent_link(
+    info: &RdTorrentInfo,
+    file_idx: Option<u32>,
+    kind: DomainMediaKind,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Option<&str> {
+    if info.links.is_empty() {
+        return None;
+    }
+
+    let selected_files: Vec<(usize, &rustarrr_download::RdTorrentFile)> = info
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.selected == 1)
+        .collect();
+
+    if let Some(target_idx) = file_idx {
+        if !selected_files.is_empty() && selected_files.len() == info.links.len() {
+            let pos = selected_files.iter().position(|(orig_idx, file)| {
+                *orig_idx == target_idx as usize || file.id == u64::from(target_idx) + 1
+            })?;
+            return info.links.get(pos).map(String::as_str);
+        }
+        if selected_files.is_empty() && target_idx == 0 && info.links.len() == 1 {
+            return info.links.first().map(String::as_str);
+        }
+        return None;
+    }
+
+    if matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime)
+        && let (Some(target_s), Some(target_e)) = (season, episode)
+    {
+        if !selected_files.is_empty() && selected_files.len() == info.links.len() {
+            if let Some(pos) = selected_files.iter().position(|(_, file)| {
+                let parsed = parse_release(&file.path, kind);
+                parsed.season == Some(target_s) && parsed.episodes.contains(&target_e)
+            }) {
+                return info.links.get(pos).map(String::as_str);
+            }
+            if selected_files.len() == 1 {
+                let parsed = parse_release(&selected_files[0].1.path, kind);
+                if parsed.season.is_none() && parsed.episodes.is_empty() {
+                    return info.links.first().map(String::as_str);
+                }
+            }
+            return None;
+        }
+        if info.links.len() == 1 && selected_files.is_empty() {
+            let parsed = parse_release(&info.filename, kind);
+            let matches_or_unnumbered = (parsed.season == Some(target_s)
+                && parsed.episodes.contains(&target_e))
+                || (parsed.season.is_none() && parsed.episodes.is_empty());
+            if matches_or_unnumbered {
+                return info.links.first().map(String::as_str);
+            }
+        }
+        return None;
+    }
+
+    if !selected_files.is_empty() && selected_files.len() == info.links.len() {
+        let best_pos = selected_files
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (_, file))| file.bytes)
+            .map(|(pos, _)| pos)?;
+        return info.links.get(best_pos).map(String::as_str);
+    }
+
+    if info.links.len() == 1 {
+        return info.links.first().map(String::as_str);
+    }
+
+    None
 }
 
 fn parse_stremio_stream(
@@ -543,10 +716,11 @@ fn parse_stremio_stream(
         raw.title.as_deref(),
         raw.description.as_deref(),
     );
-    let cached = matches!(
-        cache_hint,
-        CacheHint::ExplicitCached | CacheHint::DirectPlayUrl
-    );
+    let cached = url.as_deref().is_some_and(is_http_playback_url)
+        && matches!(
+            cache_hint,
+            CacheHint::ExplicitCached | CacheHint::DirectPlayUrl
+        );
 
     Some(CandidateStream {
         url,
@@ -556,7 +730,6 @@ fn parse_stremio_stream(
         resolution: parsed.quality.resolution,
         audio: format_audio(&parsed),
         size_bytes,
-        cache_hint,
         cached,
         provider: addon_label.to_owned(),
         addon_label: addon_label.to_owned(),
@@ -598,6 +771,7 @@ fn finalize_streams(candidates: Vec<CandidateStream>) -> Vec<CachedStream> {
                     .as_deref()
                     .map(|hash| format!("magnet:?xt=urn:btih:{hash}"))
             })?;
+            let playable_cached = cand.cached && is_http_playback_url(&playback_url);
             let id_seed = format!(
                 "{}|{}|{}",
                 cand.addon_label,
@@ -613,7 +787,7 @@ fn finalize_streams(candidates: Vec<CandidateStream>) -> Vec<CachedStream> {
                     quality: cand.quality,
                     audio: cand.audio,
                     size_bytes: cand.size_bytes,
-                    cached: cand.cached,
+                    cached: playable_cached,
                     provider: cand.provider,
                 },
             ))
@@ -653,6 +827,13 @@ pub fn stream_cache_key(base_id: &str, season: Option<u32>, episode: Option<u32>
         (None, Some(e)) => format!("{base_id}:e{e}"),
         (None, None) => base_id.to_owned(),
     }
+}
+
+pub fn is_http_playback_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
 }
 
 pub fn parse_human_size_bytes(text: &str) -> Option<u64> {
@@ -770,13 +951,7 @@ fn normalize_infohash(raw: &str) -> Option<String> {
 
 fn is_valid_playback_url(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.starts_with("magnet:?") {
-        return true;
-    }
-    let Ok(parsed) = Url::parse(trimmed) else {
-        return false;
-    };
-    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    trimmed.starts_with("magnet:?") || is_http_playback_url(trimmed)
 }
 
 fn first_non_empty_line(text: &str) -> Option<&str> {
@@ -909,7 +1084,7 @@ fn detect_cache_hint(
         return CacheHint::ExplicitCached;
     }
 
-    if url.is_some_and(|u| u.starts_with("http://") || u.starts_with("https://")) {
+    if url.is_some_and(is_http_playback_url) {
         CacheHint::DirectPlayUrl
     } else {
         CacheHint::Unknown
