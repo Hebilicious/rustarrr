@@ -519,7 +519,11 @@ impl RealDebridClient {
             .send_api(Method::GET, &format!("torrents/info/{id}"), None, None)
             .await?;
         serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-            detail: format!("failed to parse torrents/info response: {e}"),
+            detail: format!(
+                "failed to parse torrents/info response: invalid JSON at line {} column {}",
+                e.line(),
+                e.column()
+            ),
         })
     }
 
@@ -562,14 +566,22 @@ impl RealDebridClient {
             )
             .await?;
         serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-            detail: format!("failed to parse unrestrict/link response: {e}"),
+            detail: format!(
+                "failed to parse unrestrict/link response: invalid JSON at line {} column {}",
+                e.line(),
+                e.column()
+            ),
         })
     }
 
     pub async fn list_torrents(&self) -> Result<Vec<RdTorrentInfo>, DownloadFailureCause> {
         let body = self.send_api(Method::GET, "torrents", None, None).await?;
         serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-            detail: format!("failed to parse torrents list response: {e}"),
+            detail: format!(
+                "failed to parse torrents list response: invalid JSON at line {} column {}",
+                e.line(),
+                e.column()
+            ),
         })
     }
 
@@ -637,7 +649,11 @@ impl RealDebridClient {
 
             let root: Value =
                 serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-                    detail: format!("failed to parse instantAvailability response: {e}"),
+                    detail: format!(
+                        "failed to parse instantAvailability response: invalid JSON at line {} column {}",
+                        e.line(),
+                        e.column()
+                    ),
                 })?;
             if let Some(map) = root.as_object() {
                 for (hash_key, entry) in map {

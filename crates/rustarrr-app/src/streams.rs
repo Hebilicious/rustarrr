@@ -523,21 +523,17 @@ async fn enrich_with_real_debrid(
         let detailed = if let Some(cached_info) = info_cache.get(&summary.id) {
             cached_info.clone()
         } else {
-            let fetched = if summary.files.is_empty() && summary.links.len() > 1 {
+            let needs_file_details = summary.files.is_empty()
+                && (summary.links.len() > 1
+                    || cand.file_idx.is_some()
+                    || matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime));
+            let fetched = if needs_file_details {
                 match rd.torrent_info(&summary.id).await {
                     Ok(info) => info,
                     Err(cause) => {
                         outcome.merge(CheckOutcome::Degraded(cause.to_string()));
                         continue;
                     }
-                }
-            } else if summary.files.is_empty()
-                && (cand.file_idx.is_some()
-                    || matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime))
-            {
-                match rd.torrent_info(&summary.id).await {
-                    Ok(info) => info,
-                    Err(_) => summary.clone(),
                 }
             } else {
                 summary.clone()
@@ -546,22 +542,23 @@ async fn enrich_with_real_debrid(
             fetched
         };
 
-        let Some(link) = select_rd_torrent_link(&detailed, cand.file_idx, kind, season, episode)
+        let Some(selected) =
+            select_rd_torrent_link(&detailed, cand.file_idx, kind, season, episode)
         else {
             continue;
         };
 
-        match rd.unrestrict_link(link).await {
+        match rd.unrestrict_link(selected.link).await {
             Ok(unrestricted) if is_http_playback_url(&unrestricted.download) => {
                 cand.url = Some(unrestricted.download);
                 cand.cached = true;
                 cand.provider = "real_debrid".to_owned();
-                if cand.size_bytes == 0 {
-                    if unrestricted.filesize > 0 {
-                        cand.size_bytes = unrestricted.filesize;
-                    } else if detailed.bytes > 0 {
-                        cand.size_bytes = detailed.bytes;
-                    }
+                if unrestricted.filesize > 0 {
+                    cand.size_bytes = unrestricted.filesize;
+                } else if let Some(file_bytes) = selected.file_bytes.filter(|&b| b > 0) {
+                    cand.size_bytes = file_bytes;
+                } else if cand.size_bytes == 0 && detailed.links.len() == 1 && detailed.bytes > 0 {
+                    cand.size_bytes = detailed.bytes;
                 }
             }
             Ok(_) => {}
@@ -574,13 +571,18 @@ async fn enrich_with_real_debrid(
     outcome
 }
 
+struct SelectedRdLink<'a> {
+    link: &'a str,
+    file_bytes: Option<u64>,
+}
+
 fn select_rd_torrent_link(
     info: &RdTorrentInfo,
     file_idx: Option<u32>,
     kind: DomainMediaKind,
     season: Option<u32>,
     episode: Option<u32>,
-) -> Option<&str> {
+) -> Option<SelectedRdLink<'_>> {
     if info.links.is_empty() {
         return None;
     }
@@ -591,61 +593,53 @@ fn select_rd_torrent_link(
         .enumerate()
         .filter(|(_, f)| f.selected == 1)
         .collect();
+    let files_aligned = !selected_files.is_empty() && selected_files.len() == info.links.len();
 
     if let Some(target_idx) = file_idx {
-        if !selected_files.is_empty() && selected_files.len() == info.links.len() {
-            let pos = selected_files.iter().position(|(orig_idx, file)| {
-                *orig_idx == target_idx as usize || file.id == u64::from(target_idx) + 1
-            })?;
-            return info.links.get(pos).map(String::as_str);
-        }
-        if selected_files.is_empty() && target_idx == 0 && info.links.len() == 1 {
-            return info.links.first().map(String::as_str);
-        }
-        return None;
-    }
-
-    if matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime)
-        && let (Some(target_s), Some(target_e)) = (season, episode)
-    {
-        if !selected_files.is_empty() && selected_files.len() == info.links.len() {
-            if let Some(pos) = selected_files.iter().position(|(_, file)| {
-                let parsed = parse_release(&file.path, kind);
-                parsed.season == Some(target_s) && parsed.episodes.contains(&target_e)
-            }) {
-                return info.links.get(pos).map(String::as_str);
-            }
-            if selected_files.len() == 1 {
-                let parsed = parse_release(&selected_files[0].1.path, kind);
-                if parsed.season.is_none() && parsed.episodes.is_empty() {
-                    return info.links.first().map(String::as_str);
-                }
-            }
+        if !files_aligned {
             return None;
         }
-        if info.links.len() == 1 && selected_files.is_empty() {
-            let parsed = parse_release(&info.filename, kind);
-            let matches_or_unnumbered = (parsed.season == Some(target_s)
-                && parsed.episodes.contains(&target_e))
-                || (parsed.season.is_none() && parsed.episodes.is_empty());
-            if matches_or_unnumbered {
-                return info.links.first().map(String::as_str);
-            }
-        }
-        return None;
+        let pos = selected_files.iter().position(|(orig_idx, file)| {
+            *orig_idx == target_idx as usize || file.id == u64::from(target_idx) + 1
+        })?;
+        return info.links.get(pos).map(|link| SelectedRdLink {
+            link: link.as_str(),
+            file_bytes: Some(selected_files[pos].1.bytes),
+        });
     }
 
-    if !selected_files.is_empty() && selected_files.len() == info.links.len() {
+    if matches!(kind, DomainMediaKind::Series | DomainMediaKind::Anime) {
+        let (target_s, target_e) = (season?, episode?);
+        if !files_aligned {
+            return None;
+        }
+        let pos = selected_files.iter().position(|(_, file)| {
+            let parsed = parse_release(&file.path, kind);
+            parsed.season == Some(target_s) && parsed.episodes.contains(&target_e)
+        })?;
+        return info.links.get(pos).map(|link| SelectedRdLink {
+            link: link.as_str(),
+            file_bytes: Some(selected_files[pos].1.bytes),
+        });
+    }
+
+    if files_aligned {
         let best_pos = selected_files
             .iter()
             .enumerate()
             .max_by_key(|(_, (_, file))| file.bytes)
             .map(|(pos, _)| pos)?;
-        return info.links.get(best_pos).map(String::as_str);
+        return info.links.get(best_pos).map(|link| SelectedRdLink {
+            link: link.as_str(),
+            file_bytes: Some(selected_files[best_pos].1.bytes),
+        });
     }
 
     if info.links.len() == 1 {
-        return info.links.first().map(String::as_str);
+        return info.links.first().map(|link| SelectedRdLink {
+            link: link.as_str(),
+            file_bytes: (info.bytes > 0).then_some(info.bytes),
+        });
     }
 
     None

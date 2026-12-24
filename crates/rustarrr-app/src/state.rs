@@ -1399,7 +1399,9 @@ impl AppContext {
         {
             let rd = self.real_debrid_client().cloned();
             let ttl = resolver.cache_ttl();
-            let deadline = tokio::time::Instant::now() + resolver.request_timeout();
+            let deadline = tokio::time::Instant::now()
+                + resolver.request_timeout()
+                + Duration::from_millis(250);
             let mut in_flight = FuturesUnordered::new();
 
             for probe in uncached_probes {
@@ -1478,6 +1480,7 @@ impl AppContext {
             }
 
             let mut aggregated_health: BTreeMap<String, CheckOutcome> = BTreeMap::new();
+            let mut timed_out_probes = 0usize;
             while !in_flight.is_empty() {
                 match tokio::time::timeout_at(deadline, in_flight.next()).await {
                     Ok(Some((item_idx, resolved_imdb, streamable, maybe_report))) => {
@@ -1502,8 +1505,22 @@ impl AppContext {
                             }
                         }
                     }
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(_) => {
+                        timed_out_probes = in_flight.len();
+                        break;
+                    }
                 }
+            }
+            if timed_out_probes > 0 {
+                aggregated_health.insert(
+                    "streams:probe".to_owned(),
+                    CheckOutcome::Degraded(format!(
+                        "{timed_out_probes} stream availability probe(s) exceeded title.find timeout budget"
+                    )),
+                );
+            } else {
+                aggregated_health.insert("streams:probe".to_owned(), CheckOutcome::Healthy);
             }
             self.apply_stream_health_outcomes(aggregated_health);
         }
