@@ -2654,3 +2654,233 @@ custom_rejections contains "existing_already_has_thai_sub" if {
 
     ctx.shutdown().await;
 }
+
+#[tokio::test]
+async fn sync_indexers_from_store_hydrates_concurrently_without_holding_lock() {
+    use tokio::sync::{Barrier, Notify};
+
+    let arrived = Arc::new(Barrier::new(3));
+    let release = Arc::new(Notify::new());
+    let def_fetches: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let arrived_srv = Arc::clone(&arrived);
+    let release_srv = Arc::clone(&release);
+    let fetches_srv = Arc::clone(&def_fetches);
+    let router = Router::new()
+        .route(
+            "/defs/{file}",
+            get(move |AxumPath(file): AxumPath<String>| {
+                let arrived = Arc::clone(&arrived_srv);
+                let release = Arc::clone(&release_srv);
+                let fetches = Arc::clone(&fetches_srv);
+                async move {
+                    fetches.lock().await.push(file.clone());
+                    if file == "missing_def.yml" {
+                        return (StatusCode::NOT_FOUND, "not found".to_owned());
+                    }
+                    let id = file.trim_end_matches(".yml");
+                    let released = release.notified();
+                    arrived.wait().await;
+                    released.await;
+                    let yaml = format!(
+                        r#"
+id: {id}
+name: Tracker {id}
+links:
+  - http://{addr}/site/{id}/
+caps:
+  categorymappings:
+    - {{id: 1, cat: Movies}}
+  modes:
+    search: [q]
+search:
+  paths:
+    - path: search
+  rows:
+    selector: tr.row
+  fields:
+    title:
+      selector: td.title
+    category:
+      text: 1
+    magnet:
+      selector: a.mag
+      attribute: href
+    size:
+      selector: td.size
+    seeders:
+      selector: td.seed
+"#
+                    );
+                    (StatusCode::OK, yaml)
+                }
+            }),
+        )
+        .route(
+            "/site/{id}/search",
+            get(|AxumPath(id): AxumPath<String>| async move {
+                format!(
+                    r#"<table><tr class="row">
+                        <td class="title">Concurrent.Film.2026.1080p-{id}</td>
+                        <td><a class="mag" href="magnet:?xt=urn:btih:1111111111111111111111111111111111111111">m</a></td>
+                        <td class="size">1.2 GB</td>
+                        <td class="seed">42</td>
+                    </tr></table>"#
+                )
+            }),
+        );
+
+    let server_cancel = CancellationToken::new();
+    let srv_cancel = server_cancel.clone();
+    let srv_task = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move { srv_cancel.cancelled().await })
+            .await
+            .expect("serve");
+    });
+
+    let tmp = TempDir::new().expect("tempdir");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx");
+    let loader = rustarrr_indexers::DefinitionLoader::with_base_urls(
+        vec![format!("http://{addr}/defs")],
+        Some(tmp.path().join("cardigann-cache")),
+        Duration::from_secs(5),
+    )
+    .expect("loader");
+    ctx.set_definition_loader(loader).await;
+
+    let backoff_until = Utc::now() + chrono::Duration::minutes(10);
+    store
+        .upsert_indexer(&IndexerRecord {
+            id: "idx-slow-a".to_owned(),
+            name: "Slow A".to_owned(),
+            definition: "slow_a".to_owned(),
+            enabled: true,
+            priority: 10,
+            settings: json!({}),
+            backoff_until: Some(backoff_until),
+            last_error: Some("rate limited".to_owned()),
+        })
+        .await
+        .expect("upsert slow_a");
+    store
+        .upsert_indexer(&IndexerRecord {
+            id: "idx-slow-b".to_owned(),
+            name: "Slow B".to_owned(),
+            definition: "slow_b".to_owned(),
+            enabled: true,
+            priority: 10,
+            settings: json!({}),
+            backoff_until: None,
+            last_error: None,
+        })
+        .await
+        .expect("upsert slow_b");
+    store
+        .upsert_indexer(&IndexerRecord {
+            id: "idx-missing".to_owned(),
+            name: "Missing Def".to_owned(),
+            definition: "missing_def".to_owned(),
+            enabled: true,
+            priority: 25,
+            settings: json!({}),
+            backoff_until: None,
+            last_error: None,
+        })
+        .await
+        .expect("upsert missing");
+
+    let sync_ctx = ctx.clone();
+    let sync_handle = tokio::spawn(async move {
+        sync_ctx.sync_indexers_from_store().await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.wait())
+        .await
+        .expect("both Cardigann definitions must be fetched concurrently");
+
+    let health_mid_sync = tokio::time::timeout(Duration::from_secs(2), ctx.health_get())
+        .await
+        .expect("health_get must not block while sync_indexers_from_store awaits I/O")
+        .expect("health_get ok");
+    assert!(
+        health_mid_sync
+            .issues
+            .iter()
+            .any(|i| i.component == "indexer:idx-slow-a" && i.cause.contains("rate limited")),
+        "mid-sync health_get must reflect store backoff without waiting for write lock: {:?}",
+        health_mid_sync.issues
+    );
+
+    release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(5), sync_handle)
+        .await
+        .expect("sync finishes promptly")
+        .expect("sync task ok");
+
+    let health = ctx.health_get().await.expect("health after sync");
+    assert!(
+        health
+            .issues
+            .iter()
+            .any(|i| i.component == "indexer:idx-missing"),
+        "missing definition must record startup warning: {:?}",
+        health.issues
+    );
+    assert!(
+        health
+            .issues
+            .iter()
+            .any(|i| i.component == "indexer:idx-slow-a" && i.cause.contains("rate limited")),
+        "persisted backoff must be seeded for concurrently hydrated indexer: {:?}",
+        health.issues
+    );
+
+    let search = ctx
+        .indexer_search(IndexerSearchInput {
+            query: "Concurrent".to_owned(),
+            indexer_ids: Some(vec!["idx-slow-b".to_owned()]),
+            categories: None,
+            limit: Some(10),
+        })
+        .await
+        .expect("search slow_b");
+    assert_eq!(search.items.len(), 1);
+    assert_eq!(search.items[0].title, "Concurrent.Film.2026.1080p-slow_b");
+
+    let backed_off_search = ctx
+        .indexer_search(IndexerSearchInput {
+            query: "Concurrent".to_owned(),
+            indexer_ids: Some(vec!["idx-slow-a".to_owned()]),
+            categories: None,
+            limit: Some(10),
+        })
+        .await;
+    assert!(
+        matches!(
+            backed_off_search,
+            Err(rustarrr_app::schema::IndexerSearchFailure::IndexerUnavailable { ref message })
+                if message.contains("rate limited")
+        ),
+        "seeded backoff on slow_a must fail search with persisted error: {backed_off_search:?}"
+    );
+
+    def_fetches.lock().await.clear();
+    ctx.sync_indexers_from_store().await;
+    let resync_fetches = def_fetches.lock().await.clone();
+    assert_eq!(
+        resync_fetches,
+        vec!["missing_def.yml".to_owned()],
+        "resync must only retry unhydrated definitions and never re-fetch slow_a or slow_b"
+    );
+
+    server_cancel.cancel();
+    let _ = srv_task.await;
+    ctx.shutdown().await;
+}

@@ -57,6 +57,129 @@ const SCHEMA_0005_IMPORT_JOURNAL: &str = include_str!("../schema/0005_import_jou
 const SCHEMA_0006_SHADOW_IMPROVEMENT_REASON: &str =
     include_str!("../schema/0006_shadow_improvement_reason.surql");
 
+const SCHEMA_MIGRATION_TABLE_DDL: &str = "\
+DEFINE TABLE IF NOT EXISTS schema_migration SCHEMAFULL;\n\
+DEFINE FIELD IF NOT EXISTS version ON TABLE schema_migration TYPE int;\n\
+DEFINE FIELD IF NOT EXISTS applied_at ON TABLE schema_migration TYPE datetime;\n\
+";
+
+const SCHEMA_MIGRATIONS: &[(u32, &str)] = &[
+    (1, SCHEMA_0001_INIT),
+    (2, SCHEMA_0002_METADATA_CACHE),
+    (3, SCHEMA_0003_DOWNLOAD_CHECKPOINTS),
+    (4, SCHEMA_0004_IMPORTER_AND_SHADOW),
+    (5, SCHEMA_0005_IMPORT_JOURNAL),
+    (6, SCHEMA_0006_SHADOW_IMPROVEMENT_REASON),
+];
+
+pub const LATEST_SCHEMA_VERSION: u32 = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.len() - 1].0;
+
+async fn read_schema_version(db: &Surreal<Any>) -> StoreResult<Option<i64>> {
+    match db
+        .query("SELECT VALUE version FROM ONLY schema_migration:current")
+        .await?
+        .check()
+    {
+        Ok(mut response) => Ok(response.take(0)?),
+        Err(err) => {
+            let mut info_resp = db.query("INFO FOR DB").await?.check()?;
+            let info: Option<JsonValue> = info_resp.take(0)?;
+            let table_exists = info
+                .and_then(|v| {
+                    v.get("tables")
+                        .and_then(JsonValue::as_object)
+                        .map(|tables| tables.contains_key("schema_migration"))
+                })
+                .unwrap_or(false);
+            if !table_exists {
+                return Ok(None);
+            }
+            Err(err.into())
+        }
+    }
+}
+
+async fn apply_schema_migrations(db: &Surreal<Any>) -> StoreResult<()> {
+    let current = match read_schema_version(db).await? {
+        None => 0u32,
+        Some(v) if v < 0 || v > i64::from(LATEST_SCHEMA_VERSION) => {
+            return Err(StoreError::InvalidInput(format!(
+                "unsupported database schema version {v} (expected 0..={LATEST_SCHEMA_VERSION})"
+            )));
+        }
+        Some(v) => u32::try_from(v).expect("validated non-negative schema version"),
+    };
+
+    if current == LATEST_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    db.query(SCHEMA_MIGRATION_TABLE_DDL).await?.check()?;
+    for &(version, sql) in SCHEMA_MIGRATIONS {
+        if version <= current {
+            continue;
+        }
+        db.query(sql).await?.check()?;
+        db.query(
+            "UPSERT schema_migration:current SET \
+                version = IF version != NONE AND version > $version { version } ELSE { $version }, \
+                applied_at = time::now()",
+        )
+        .bind(("version", i64::from(version)))
+        .await?
+        .check()?;
+    }
+
+    Ok(())
+}
+
+async fn initialize_store_connection(db: &Surreal<Any>, config: &StoreConfig) -> StoreResult<()> {
+    if let Some(credentials) = &config.credentials {
+        match credentials {
+            StoreCredentials::Root { username, password } => {
+                db.signin(auth::Root {
+                    username: username.clone(),
+                    password: password.clone(),
+                })
+                .await?;
+            }
+            StoreCredentials::Namespace {
+                namespace,
+                username,
+                password,
+            } => {
+                db.signin(auth::Namespace {
+                    namespace: namespace.clone(),
+                    username: username.clone(),
+                    password: password.clone(),
+                })
+                .await?;
+            }
+            StoreCredentials::Database {
+                namespace,
+                database,
+                username,
+                password,
+            } => {
+                db.signin(auth::Database {
+                    namespace: namespace.clone(),
+                    database: database.clone(),
+                    username: username.clone(),
+                    password: password.clone(),
+                })
+                .await?;
+            }
+            StoreCredentials::Token(token) => {
+                db.authenticate(token.as_str()).await?;
+            }
+        }
+    }
+    db.use_ns(&config.namespace)
+        .use_db(&config.database)
+        .await?;
+    apply_schema_migrations(db).await
+}
+
 fn metadata_cache_record_id(namespace: &str, cache_key: &str) -> String {
     format!("{}:{}:{}", namespace.len(), namespace, cache_key)
 }
@@ -159,61 +282,29 @@ impl Store {
             ));
         }
         let db = any::connect(config.endpoint.to_connect_uri()).await?;
-        if let Some(credentials) = &config.credentials {
-            match credentials {
-                StoreCredentials::Root { username, password } => {
-                    db.signin(auth::Root {
-                        username: username.clone(),
-                        password: password.clone(),
-                    })
-                    .await?;
-                }
-                StoreCredentials::Namespace {
-                    namespace,
-                    username,
-                    password,
-                } => {
-                    db.signin(auth::Namespace {
-                        namespace: namespace.clone(),
-                        username: username.clone(),
-                        password: password.clone(),
-                    })
-                    .await?;
-                }
-                StoreCredentials::Database {
-                    namespace,
-                    database,
-                    username,
-                    password,
-                } => {
-                    db.signin(auth::Database {
-                        namespace: namespace.clone(),
-                        database: database.clone(),
-                        username: username.clone(),
-                        password: password.clone(),
-                    })
-                    .await?;
-                }
-                StoreCredentials::Token(token) => {
-                    db.authenticate(token.as_str()).await?;
-                }
-            }
+        if let Err(err) = initialize_store_connection(&db, config).await {
+            let _ = db.shutdown().await;
+            return Err(err);
         }
-        db.use_ns(&config.namespace)
-            .use_db(&config.database)
-            .await?;
-        db.query(SCHEMA_0001_INIT).await?.check()?;
-        db.query(SCHEMA_0002_METADATA_CACHE).await?.check()?;
-        db.query(SCHEMA_0003_DOWNLOAD_CHECKPOINTS).await?.check()?;
-        db.query(SCHEMA_0004_IMPORTER_AND_SHADOW).await?.check()?;
-        db.query(SCHEMA_0005_IMPORT_JOURNAL).await?.check()?;
-        db.query(SCHEMA_0006_SHADOW_IMPROVEMENT_REASON)
-            .await?
-            .check()?;
         Ok(Self {
             db,
             write_lock: Arc::new(Mutex::new(())),
         })
+    }
+
+    pub async fn schema_version(&self) -> StoreResult<u32> {
+        match read_schema_version(&self.db).await? {
+            Some(v) if (0..=i64::from(LATEST_SCHEMA_VERSION)).contains(&v) => {
+                Ok(u32::try_from(v).expect("validated non-negative schema version"))
+            }
+            Some(v) => Err(StoreError::InvalidInput(format!(
+                "unsupported database schema version {v} (expected 0..={LATEST_SCHEMA_VERSION})"
+            ))),
+            None => Err(StoreError::NotFound {
+                table: "schema_migration",
+                id: "current".to_owned(),
+            }),
+        }
     }
 
     pub async fn connect_memory() -> StoreResult<Self> {

@@ -124,84 +124,97 @@ impl IndexerRuntime {
         &self,
         record: &IndexerRecord,
     ) -> Result<Arc<dyn Indexer>, String> {
-        let def = record.definition.trim().to_ascii_lowercase();
-        let base_url = record
-            .settings
-            .get("base_url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let api_key = record
-            .settings
-            .get("api_key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let solver_url = record
-            .settings
-            .get("solver_url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        instantiate_indexer_from_record(
+            record,
+            self.default_timeout,
+            self.definition_loader.clone(),
+        )
+        .await
+    }
+}
 
-        match def.as_str() {
-            "torznab" => {
-                let Some(url) = base_url else {
-                    return Err("torznab indexer requires base_url".to_owned());
-                };
-                let mut cfg = TorznabConfig::new(record.id.clone(), url);
-                cfg.api_key = api_key.map(str::to_owned);
-                cfg.timeout = self.default_timeout;
-                cfg.solver_url = solver_url.map(str::to_owned);
-                let indexer = TorznabIndexer::new(cfg).map_err(|err| err.to_string())?;
-                Ok(Arc::new(indexer))
+pub async fn instantiate_indexer_from_record(
+    record: &IndexerRecord,
+    default_timeout: Duration,
+    definition_loader: Option<DefinitionLoader>,
+) -> Result<Arc<dyn Indexer>, String> {
+    let def = record.definition.trim().to_ascii_lowercase();
+    let base_url = record
+        .settings
+        .get("base_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let api_key = record
+        .settings
+        .get("api_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let solver_url = record
+        .settings
+        .get("solver_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match def.as_str() {
+        "torznab" => {
+            let Some(url) = base_url else {
+                return Err("torznab indexer requires base_url".to_owned());
+            };
+            let mut cfg = TorznabConfig::new(record.id.clone(), url);
+            cfg.api_key = api_key.map(str::to_owned);
+            cfg.timeout = default_timeout;
+            cfg.solver_url = solver_url.map(str::to_owned);
+            let indexer = TorznabIndexer::new(cfg).map_err(|err| err.to_string())?;
+            Ok(Arc::new(indexer))
+        }
+        "knaben" => {
+            let mut cfg = KnabenConfig {
+                id: record.id.clone(),
+                solver_url: solver_url.map(str::to_owned),
+                timeout: default_timeout,
+                ..KnabenConfig::default()
+            };
+            if let Some(url) = base_url {
+                cfg.api_url = url.to_owned();
             }
-            "knaben" => {
-                let mut cfg = KnabenConfig {
-                    id: record.id.clone(),
-                    solver_url: solver_url.map(str::to_owned),
-                    timeout: self.default_timeout,
-                    ..KnabenConfig::default()
-                };
-                if let Some(url) = base_url {
-                    cfg.api_url = url.to_owned();
+            let indexer = KnabenIndexer::new(cfg).map_err(|err| err.to_string())?;
+            Ok(Arc::new(indexer))
+        }
+        "subsplease" => {
+            let mut cfg = SubsPleaseConfig {
+                id: record.id.clone(),
+                solver_url: solver_url.map(str::to_owned),
+                timeout: default_timeout,
+                ..SubsPleaseConfig::default()
+            };
+            if let Some(url) = base_url {
+                cfg.base_url = url.to_owned();
+            }
+            let indexer = SubsPleaseIndexer::new(cfg).map_err(|err| err.to_string())?;
+            Ok(Arc::new(indexer))
+        }
+        _ => {
+            let loader = match definition_loader {
+                Some(l) => l,
+                None => {
+                    DefinitionLoader::new(None, default_timeout).map_err(|err| err.to_string())?
                 }
-                let indexer = KnabenIndexer::new(cfg).map_err(|err| err.to_string())?;
-                Ok(Arc::new(indexer))
-            }
-            "subsplease" => {
-                let mut cfg = SubsPleaseConfig {
-                    id: record.id.clone(),
-                    solver_url: solver_url.map(str::to_owned),
-                    timeout: self.default_timeout,
-                    ..SubsPleaseConfig::default()
-                };
-                if let Some(url) = base_url {
-                    cfg.base_url = url.to_owned();
-                }
-                let indexer = SubsPleaseIndexer::new(cfg).map_err(|err| err.to_string())?;
-                Ok(Arc::new(indexer))
-            }
-            _ => {
-                let loader = match &self.definition_loader {
-                    Some(l) => l.clone(),
-                    None => DefinitionLoader::new(None, self.default_timeout)
-                        .map_err(|err| err.to_string())?,
-                };
-                let definition = loader.load(&def).await.map_err(|err| err.to_string())?;
-                let opts = CardigannOptions {
-                    site_link_override: base_url.map(str::to_owned),
-                    solver_url: solver_url.map(str::to_owned),
-                    timeout: self.default_timeout,
-                    ..CardigannOptions::default()
-                };
-                let indexer =
-                    CardigannIndexer::new(definition, opts).map_err(|err| err.to_string())?;
-                Ok(Arc::new(NamedIndexer {
-                    id: record.id.clone(),
-                    inner: Arc::new(indexer),
-                }))
-            }
+            };
+            let definition = loader.load(&def).await.map_err(|err| err.to_string())?;
+            let opts = CardigannOptions {
+                site_link_override: base_url.map(str::to_owned),
+                solver_url: solver_url.map(str::to_owned),
+                timeout: default_timeout,
+                ..CardigannOptions::default()
+            };
+            let indexer = CardigannIndexer::new(definition, opts).map_err(|err| err.to_string())?;
+            Ok(Arc::new(NamedIndexer {
+                id: record.id.clone(),
+                inner: Arc::new(indexer),
+            }))
         }
     }
 }
