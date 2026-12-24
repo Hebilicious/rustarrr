@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
@@ -292,6 +292,19 @@ impl StreamResolver {
         episode: Option<u32>,
         real_debrid: Option<&RealDebridClient>,
     ) -> StreamQueryReport {
+        self.query_streams_with_sink(kind, imdb_id, season, episode, real_debrid, None)
+            .await
+    }
+
+    pub async fn query_streams_with_sink(
+        &self,
+        kind: DomainMediaKind,
+        imdb_id: &str,
+        season: Option<u32>,
+        episode: Option<u32>,
+        real_debrid: Option<&RealDebridClient>,
+        health_sink: Option<Arc<StdMutex<BTreeMap<String, CheckOutcome>>>>,
+    ) -> StreamQueryReport {
         if self.addons.is_empty() {
             return StreamQueryReport {
                 streams: Vec::new(),
@@ -306,47 +319,45 @@ impl StreamResolver {
             .map(|(idx, addon)| {
                 let http = self.http.clone();
                 let sem = Arc::clone(&self.request_semaphore);
+                let sink = health_sink.clone();
                 let imdb = imdb_id.to_owned();
                 async move {
                     let component = format!("streams:addon:{}:{}", idx + 1, addon.provider_label());
+                    let record_sink = |outcome: &CheckOutcome| {
+                        if let Some(sink) = &sink {
+                            let mut guard =
+                                sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            guard
+                                .entry(component.clone())
+                                .or_insert(CheckOutcome::Skipped)
+                                .merge(outcome.clone());
+                        }
+                    };
                     let url = match addon.stream_request_url(kind, &imdb, season, episode) {
                         Ok(url) => url,
                         Err(err) => {
-                            return (
-                                AddonOutcome {
-                                    component,
-                                    outcome: CheckOutcome::Degraded(err),
-                                },
-                                Vec::new(),
-                            );
+                            let outcome = CheckOutcome::Degraded(err);
+                            record_sink(&outcome);
+                            return (AddonOutcome { component, outcome }, Vec::new());
                         }
                     };
                     let Ok(_permit) = sem.acquire_owned().await else {
-                        return (
-                            AddonOutcome {
-                                component,
-                                outcome: CheckOutcome::Degraded(
-                                    "stream request limiter closed".to_owned(),
-                                ),
-                            },
-                            Vec::new(),
-                        );
+                        let outcome =
+                            CheckOutcome::Degraded("stream request limiter closed".to_owned());
+                        record_sink(&outcome);
+                        return (AddonOutcome { component, outcome }, Vec::new());
                     };
                     match fetch_addon_streams(&http, &addon, url, kind).await {
-                        Ok(candidates) => (
-                            AddonOutcome {
-                                component,
-                                outcome: CheckOutcome::Healthy,
-                            },
-                            candidates,
-                        ),
-                        Err(err) => (
-                            AddonOutcome {
-                                component,
-                                outcome: CheckOutcome::Degraded(err),
-                            },
-                            Vec::new(),
-                        ),
+                        Ok(candidates) => {
+                            let outcome = CheckOutcome::Healthy;
+                            record_sink(&outcome);
+                            (AddonOutcome { component, outcome }, candidates)
+                        }
+                        Err(err) => {
+                            let outcome = CheckOutcome::Degraded(err);
+                            record_sink(&outcome);
+                            (AddonOutcome { component, outcome }, Vec::new())
+                        }
                     }
                 }
             })
@@ -374,6 +385,15 @@ impl StreamResolver {
         } else {
             CheckOutcome::Skipped
         };
+        if let Some(sink) = &health_sink
+            && debrid_outcome != CheckOutcome::Skipped
+        {
+            let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .entry("streams:debrid".to_owned())
+                .or_insert(CheckOutcome::Skipped)
+                .merge(debrid_outcome.clone());
+        }
 
         let streams = finalize_streams(candidates);
         StreamQueryReport {

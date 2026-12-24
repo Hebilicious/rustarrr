@@ -1402,12 +1402,15 @@ impl AppContext {
             let deadline = tokio::time::Instant::now()
                 + resolver.request_timeout()
                 + Duration::from_millis(250);
+            let live_health: Arc<std::sync::Mutex<BTreeMap<String, CheckOutcome>>> =
+                Arc::new(std::sync::Mutex::new(BTreeMap::new()));
             let mut in_flight = FuturesUnordered::new();
 
             for probe in uncached_probes {
                 let ctx = self.clone();
                 let resolver = Arc::clone(&resolver);
                 let rd = rd.clone();
+                let health_sink = Arc::clone(&live_health);
                 in_flight.push(async move {
                     let resolved_imdb = match probe.imdb_id {
                         Some(imdb) => Some(imdb),
@@ -1417,7 +1420,7 @@ impl AppContext {
                             .and_then(|(_, imdb)| imdb),
                     };
                     let Some(imdb_id) = resolved_imdb else {
-                        return (probe.item_idx, None, None, None);
+                        return (probe.item_idx, None, None);
                     };
                     let cache_key =
                         stream_cache_key(&format!("imdb:{imdb_id}"), probe.season, probe.episode);
@@ -1433,7 +1436,7 @@ impl AppContext {
                         let streamable = streams
                             .iter()
                             .any(|st| st.cached && is_http_playback_url(&st.url));
-                        return (probe.item_idx, Some(imdb_id), Some(streamable), None);
+                        return (probe.item_idx, Some(imdb_id), Some(streamable));
                     }
                     let key_lock = ctx.stream_cache_lock(&cache_key).await;
                     let _guard = key_lock.lock().await;
@@ -1449,15 +1452,16 @@ impl AppContext {
                         let streamable = streams
                             .iter()
                             .any(|st| st.cached && is_http_playback_url(&st.url));
-                        return (probe.item_idx, Some(imdb_id), Some(streamable), None);
+                        return (probe.item_idx, Some(imdb_id), Some(streamable));
                     }
                     let report = resolver
-                        .query_streams(
+                        .query_streams_with_sink(
                             probe.kind,
                             &imdb_id,
                             probe.season,
                             probe.episode,
                             rd.as_deref(),
+                            Some(health_sink),
                         )
                         .await;
                     let has_playable = report
@@ -1475,18 +1479,14 @@ impl AppContext {
                     } else {
                         None
                     };
-                    (probe.item_idx, Some(imdb_id), streamable, Some(report))
+                    (probe.item_idx, Some(imdb_id), streamable)
                 });
             }
 
-            let mut aggregated_health: BTreeMap<String, CheckOutcome> = BTreeMap::new();
             let mut timed_out_probes = 0usize;
             while !in_flight.is_empty() {
                 match tokio::time::timeout_at(deadline, in_flight.next()).await {
-                    Ok(Some((item_idx, resolved_imdb, streamable, maybe_report))) => {
-                        if let Some(report) = maybe_report {
-                            Self::accumulate_stream_report_health(&mut aggregated_health, &report);
-                        }
+                    Ok(Some((item_idx, resolved_imdb, streamable))) => {
                         if let Some(item) = items.get_mut(item_idx) {
                             if let Some(imdb_id) = resolved_imdb {
                                 if item.external_ids.imdb.is_none() {
@@ -1512,6 +1512,10 @@ impl AppContext {
                     }
                 }
             }
+            let mut aggregated_health = live_health
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
             if timed_out_probes > 0 {
                 aggregated_health.insert(
                     "streams:probe".to_owned(),
