@@ -179,7 +179,7 @@ jobs:
             exit 1
           fi
           docker buildx imagetools create --metadata-file /tmp/index-meta.json "${TAG_ARGS[@]}" "${SOURCES[@]}"
-          INDEX_DIGEST="$(jq -r '.["containerimage.digest"] // empty' /tmp/index-meta.json)"
+          INDEX_DIGEST="$(jq -r '.["containerimage.descriptor"].digest // empty' /tmp/index-meta.json)"
           if [[ ! "${INDEX_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "Unexpected OCI index digest: ${INDEX_DIGEST}" >&2
             exit 1
