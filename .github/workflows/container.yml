@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: container-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: container-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -74,6 +74,8 @@ jobs:
       - name: Build platform image (PR check)
         if: github.event_name == 'pull_request'
         uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           file: ./Dockerfile
@@ -176,9 +178,12 @@ jobs:
             echo "Expected 2 platform digests (amd64 + arm64), found ${#SOURCES[@]}" >&2
             exit 1
           fi
-          docker buildx imagetools create "${TAG_ARGS[@]}" "${SOURCES[@]}"
-          FIRST_TAG="$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
-          INDEX_DIGEST="$(docker buildx imagetools inspect "${FIRST_TAG}" --format '{{.Manifest.Digest}}')"
+          docker buildx imagetools create --metadata-file /tmp/index-meta.json "${TAG_ARGS[@]}" "${SOURCES[@]}"
+          INDEX_DIGEST="$(jq -r '.["containerimage.digest"] // empty' /tmp/index-meta.json)"
+          if [[ ! "${INDEX_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected OCI index digest: ${INDEX_DIGEST}" >&2
+            exit 1
+          fi
           echo "digest=${INDEX_DIGEST}" >> "${GITHUB_OUTPUT}"
 
       - name: Record pinned OCI index digest
