@@ -2657,12 +2657,11 @@ custom_rejections contains "existing_already_has_thai_sub" if {
 
 #[tokio::test]
 async fn sync_indexers_from_store_hydrates_concurrently_without_holding_lock() {
-    use std::sync::atomic::AtomicUsize;
     use tokio::sync::{Barrier, Notify};
 
     let arrived = Arc::new(Barrier::new(3));
     let release = Arc::new(Notify::new());
-    let def_fetches = Arc::new(AtomicUsize::new(0));
+    let def_fetches: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -2678,7 +2677,7 @@ async fn sync_indexers_from_store_hydrates_concurrently_without_holding_lock() {
                 let release = Arc::clone(&release_srv);
                 let fetches = Arc::clone(&fetches_srv);
                 async move {
-                    fetches.fetch_add(1, Ordering::SeqCst);
+                    fetches.lock().await.push(file.clone());
                     if file == "missing_def.yml" {
                         return (StatusCode::NOT_FOUND, "not found".to_owned());
                     }
@@ -2872,12 +2871,13 @@ search:
         "seeded backoff on slow_a must fail search with persisted error: {backed_off_search:?}"
     );
 
-    let fetches_before_resync = def_fetches.load(Ordering::SeqCst);
+    def_fetches.lock().await.clear();
     ctx.sync_indexers_from_store().await;
+    let resync_fetches = def_fetches.lock().await.clone();
     assert_eq!(
-        def_fetches.load(Ordering::SeqCst),
-        fetches_before_resync + 1,
-        "already-hydrated indexers must not be re-fetched on resync (only missing_def retries)"
+        resync_fetches,
+        vec!["missing_def.yml".to_owned()],
+        "resync must only retry unhydrated definitions and never re-fetch slow_a or slow_b"
     );
 
     server_cancel.cancel();
