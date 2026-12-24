@@ -130,6 +130,23 @@ fn strict_config_validation_rejects_malformed_urls_sockets_and_zero_intervals() 
             "[daemon]\naired_check_interval_secs = 0\n",
         ),
         ("bad-poll.toml", "[downloads]\npoll_interval_secs = 0\n"),
+        (
+            "bad-stream-url.toml",
+            "[streams]\naddon_urls = [\"ftp://addon.example.invalid/manifest.json\"]\n",
+        ),
+        ("bad-stream-ttl.toml", "[streams]\ncache_ttl_secs = 0\n"),
+        (
+            "bad-stream-timeout.toml",
+            "[streams]\nrequest_timeout_secs = 0\n",
+        ),
+        (
+            "bad-stream-conc-zero.toml",
+            "[streams]\nmax_concurrency = 0\n",
+        ),
+        (
+            "bad-stream-conc-high.toml",
+            "[streams]\nmax_concurrency = 33\n",
+        ),
     ];
     for (filename, content) in invalid_cases {
         assert!(
@@ -163,6 +180,8 @@ fn config_debug_redacts_all_secret_fields_and_url_credentials() {
         "SECRET_LLM_KEY_99",
         "EMBEDDED_URL_PASS_99",
         "QUERY_SECRET_99",
+        "STREAM_PATH_SECRET_99",
+        "STREAM_QUERY_SECRET_99",
     ];
     cfg.api_token = Some(SecretValue::new(sentinels[0]));
     cfg.database.url = Some(RedactedUrl::new(
@@ -188,6 +207,9 @@ fn config_debug_redacts_all_secret_fields_and_url_credentials() {
     cfg.subtitles.opensubtitles_api_key = Some(SecretValue::new(sentinels[15]));
     cfg.subtitles.subdl_api_key = Some(SecretValue::new(sentinels[16]));
     cfg.subtitles.llm_translate_api_key = Some(SecretValue::new(sentinels[17]));
+    cfg.streams.addon_urls = vec![RedactedUrl::new(
+        "https://addon.example.invalid/providers=yts,eztv|realdebrid=STREAM_PATH_SECRET_99/manifest.json?apikey=STREAM_QUERY_SECRET_99",
+    )];
 
     let debug_text = format!("{cfg:?}");
     for sentinel in sentinels {

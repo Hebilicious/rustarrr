@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use acid_cat_core::{CallFailure, Kind, RunResult, fail};
 use chrono::{SecondsFormat, Utc};
+use futures::stream::{self, StreamExt};
 use rustarrr_domain::{
     CanonStatus as DomainCanonStatus, DownloadClient, DownloadItem,
-    DownloadProtocol as DomainProtocol, DownloadRequest, Episode, ExtensionError, Indexer,
-    IndexerQuery, IndexerRelease, MediaKind as DomainMediaKind, MetadataQuery, MetadataSource,
-    Season, SubtitleCandidate, SubtitleProvider, SubtitleQuery, Title,
+    DownloadProtocol as DomainProtocol, DownloadRequest, Episode, ExtensionError,
+    ExternalIds as DomainExternalIds, Indexer, IndexerQuery, IndexerRelease,
+    MediaKind as DomainMediaKind, MetadataQuery, MetadataSource, Season, SubtitleCandidate,
+    SubtitleProvider, SubtitleQuery, Title,
 };
 use rustarrr_download::{
     BitTorrentClient, BitTorrentConfig, DownloadError, DownloadOrchestrator, OrchestratorState,
@@ -31,7 +33,7 @@ use rustarrr_meta::{
 };
 use rustarrr_parse::parse_release;
 use rustarrr_store::{
-    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, ProfileRecord,
+    DeleteScope, HistoryEntryRecord, IndexerRecord, MediaTarget, MetadataCacheEntry, ProfileRecord,
     ReleaseEvaluationInput as StoreReleaseEvaluationInput, RulePackRecord, Store, StoreConfig,
     StoreCredentials, StoreError, StoreResult,
 };
@@ -94,6 +96,7 @@ use crate::schema::{
     TitleFindInput, TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput, TitleMatch,
 };
 use crate::shadow::build_shadow_diff_report;
+use crate::streams::{StreamQueryReport, StreamResolver, normalize_imdb_id, stream_cache_key};
 
 pub const SCOPE_MEDIA_READ: &str = "media.read";
 pub const SCOPE_MEDIA_WRITE: &str = "media.write";
@@ -270,6 +273,20 @@ impl SubtitleProvider for SingleCandidateSubtitleProvider {
     }
 }
 
+#[derive(Clone, Debug)]
+struct StreamTargetHint {
+    kind: DomainMediaKind,
+    imdb_id: Option<String>,
+}
+
+struct ResolvedStreamTarget {
+    title_id: String,
+    kind: DomainMediaKind,
+    imdb_id: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     store: Arc<Store>,
@@ -294,6 +311,8 @@ pub struct AppContext {
     subtitle_providers: Arc<Vec<Arc<dyn SubtitleProvider>>>,
     subtitle_translator: Option<Arc<LlmTranslator>>,
     subtitle_cache_dir: PathBuf,
+    stream_resolver: Option<Arc<StreamResolver>>,
+    stream_target_hints: Arc<RwLock<HashMap<String, StreamTargetHint>>>,
     startup_issues: Arc<RwLock<BTreeMap<String, HealthIssue>>>,
     next_id: Arc<AtomicU64>,
 }
@@ -329,6 +348,8 @@ impl AppContext {
             subtitle_providers: Arc::new(Vec::new()),
             subtitle_translator: None,
             subtitle_cache_dir: cache_dir,
+            stream_resolver: None,
+            stream_target_hints: Arc::new(RwLock::new(HashMap::new())),
             startup_issues: Arc::new(RwLock::new(BTreeMap::new())),
             next_id: Arc::new(AtomicU64::new(100)),
         };
@@ -385,6 +406,21 @@ impl AppContext {
         }
         if let Some(translator) = build_subtitle_translator_from_config(config)? {
             ctx = ctx.with_subtitle_translator(Arc::new(translator));
+        }
+        if !config.streams.addon_urls.is_empty() {
+            match StreamResolver::from_config(&config.streams) {
+                Ok(resolver) => {
+                    ctx = ctx.with_stream_resolver(Arc::new(resolver));
+                }
+                Err(cause) => {
+                    ctx.record_startup_issue(HealthIssue {
+                        component: "streams:init".to_owned(),
+                        severity: HealthSeverity::Error,
+                        cause,
+                        retry_after: None,
+                    });
+                }
+            }
         }
         let (dl_backend, dl_init_issues) = build_downloads_from_config(config, &store).await?;
         for issue in dl_init_issues {
@@ -645,6 +681,18 @@ impl AppContext {
         next
     }
 
+    pub fn with_stream_resolver(&self, resolver: Arc<StreamResolver>) -> Self {
+        let mut next = self.clone();
+        next.stream_resolver = Some(resolver);
+        next
+    }
+
+    fn real_debrid_client(&self) -> Option<&Arc<RealDebridClient>> {
+        self.download_orchestrator
+            .as_ref()
+            .and_then(|orch| orch.real_debrid())
+    }
+
     pub fn with_auth(&self, auth: AuthContext) -> Self {
         let mut next = self.clone();
         next.auth = auth;
@@ -808,14 +856,292 @@ impl AppContext {
         format!("{prefix}-{ts}-{n}")
     }
 
-    async fn cached_streams_for(&self, title_id: &str) -> Vec<CachedStream> {
-        let Ok(Some(entry)) = self.store.get_metadata_cache("streams", title_id).await else {
-            return Vec::new();
+    async fn get_cached_streams(&self, cache_key: &str) -> Option<Vec<CachedStream>> {
+        let Ok(Some(entry)) = self.store.get_metadata_cache("streams", cache_key).await else {
+            return None;
         };
         if entry.expires_at <= Utc::now() {
-            return Vec::new();
+            return None;
         }
-        serde_json::from_str::<Vec<CachedStream>>(&entry.payload).unwrap_or_default()
+        serde_json::from_str::<Vec<CachedStream>>(&entry.payload).ok()
+    }
+
+    async fn put_cached_streams(&self, cache_key: &str, streams: &[CachedStream], ttl: Duration) {
+        let Ok(payload) = serde_json::to_string(streams) else {
+            return;
+        };
+        let now = Utc::now();
+        let ttl_chrono = chrono::Duration::from_std(ttl).unwrap_or(chrono::Duration::minutes(15));
+        let _ = self
+            .store
+            .put_metadata_cache(&MetadataCacheEntry {
+                namespace: "streams".to_owned(),
+                cache_key: cache_key.to_owned(),
+                payload,
+                cached_at: now,
+                expires_at: now + ttl_chrono,
+            })
+            .await;
+    }
+
+    async fn lookup_cached_streams(
+        &self,
+        title_id: &str,
+        imdb_id: Option<&str>,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> Option<Vec<CachedStream>> {
+        let title_key = stream_cache_key(title_id, season, episode);
+        if let Some(hit) = self.get_cached_streams(&title_key).await {
+            return Some(hit);
+        }
+        if let Some(imdb) = imdb_id.and_then(normalize_imdb_id) {
+            let canonical_key = stream_cache_key(&format!("imdb:{imdb}"), season, episode);
+            if canonical_key != title_key
+                && let Some(hit) = self.get_cached_streams(&canonical_key).await
+            {
+                return Some(hit);
+            }
+            if season.is_none()
+                && episode.is_none()
+                && title_id != imdb
+                && let Some(hit) = self.get_cached_streams(&imdb).await
+            {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    fn record_stream_target_hint(&self, title_id: &str, kind: DomainMediaKind, imdb: Option<&str>) {
+        let imdb_id = imdb.and_then(normalize_imdb_id);
+        let mut guard = self
+            .stream_target_hints
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= 512 && !guard.contains_key(title_id) {
+            guard.clear();
+        }
+        guard.insert(title_id.to_owned(), StreamTargetHint { kind, imdb_id });
+    }
+
+    fn get_stream_target_hint(&self, title_id: &str) -> Option<StreamTargetHint> {
+        self.stream_target_hints
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(title_id)
+            .cloned()
+    }
+
+    fn record_stream_query_health(&self, report: &StreamQueryReport) {
+        for outcome in &report.addon_outcomes {
+            if let Some(err) = &outcome.error {
+                self.record_startup_issue(HealthIssue {
+                    component: outcome.component.clone(),
+                    severity: HealthSeverity::Warning,
+                    cause: err.clone(),
+                    retry_after: None,
+                });
+            } else {
+                self.clear_startup_issue(&outcome.component);
+            }
+        }
+        if let Some(err) = &report.debrid_error {
+            self.record_startup_issue(HealthIssue {
+                component: "streams:debrid".to_owned(),
+                severity: HealthSeverity::Warning,
+                cause: err.clone(),
+                retry_after: None,
+            });
+        } else if self.real_debrid_client().is_some() {
+            self.clear_startup_issue("streams:debrid");
+        }
+    }
+
+    async fn first_episode_coords_for_title(
+        &self,
+        title_id: &str,
+        season_filter: Option<u32>,
+    ) -> (u32, u32) {
+        let Ok(episodes) = self.store.list_episodes_for_title(title_id).await else {
+            return (season_filter.unwrap_or(1), 1);
+        };
+        let picked = episodes
+            .iter()
+            .filter(|ep| match season_filter {
+                Some(s) => ep.season_number == s,
+                None => ep.season_number > 0,
+            })
+            .min_by_key(|ep| (ep.season_number, ep.episode_number));
+        match picked {
+            Some(ep) => (ep.season_number, ep.episode_number),
+            None => (season_filter.unwrap_or(1), 1),
+        }
+    }
+
+    async fn resolve_imdb_via_router(
+        &self,
+        ext_ids: &DomainExternalIds,
+        kind: DomainMediaKind,
+    ) -> Option<(DomainMediaKind, Option<String>)> {
+        let router = self.metadata_router.as_ref()?;
+        let fetched = if kind == DomainMediaKind::Anime {
+            router
+                .fetch_anime_resolved(ext_ids, None)
+                .await
+                .ok()
+                .map(|r| r.title)
+        } else {
+            MetadataSource::fetch_title(router.as_ref(), ext_ids, kind)
+                .await
+                .ok()
+        };
+        if let Some(meta) = fetched {
+            return Some((
+                meta.kind,
+                meta.external_ids
+                    .imdb
+                    .as_deref()
+                    .and_then(normalize_imdb_id),
+            ));
+        }
+        if kind == DomainMediaKind::Movie
+            && ext_ids.tmdb.is_some()
+            && let Ok(meta) =
+                MetadataSource::fetch_title(router.as_ref(), ext_ids, DomainMediaKind::Series).await
+        {
+            return Some((
+                meta.kind,
+                meta.external_ids
+                    .imdb
+                    .as_deref()
+                    .and_then(normalize_imdb_id),
+            ));
+        }
+        None
+    }
+
+    async fn resolve_stream_target(
+        &self,
+        input: &StreamFindInput,
+    ) -> Result<ResolvedStreamTarget, StreamFindFailure> {
+        if let Some(title) = self.store.get_title(&input.title_id).await.ok().flatten() {
+            let mut imdb_id = title
+                .external_ids
+                .imdb
+                .as_deref()
+                .and_then(normalize_imdb_id);
+            if imdb_id.is_none()
+                && let Some((_, resolved_imdb)) = self
+                    .resolve_imdb_via_router(&title.external_ids, title.kind)
+                    .await
+            {
+                imdb_id = resolved_imdb;
+            }
+            let (season, episode) = match title.kind {
+                DomainMediaKind::Movie => (None, None),
+                DomainMediaKind::Series | DomainMediaKind::Anime => {
+                    match (input.season, input.episode) {
+                        (Some(s), Some(e)) => (Some(s), Some(e)),
+                        (Some(s), None) => {
+                            let (rs, re) = self
+                                .first_episode_coords_for_title(&title.id, Some(s))
+                                .await;
+                            (Some(rs), Some(re))
+                        }
+                        (None, Some(e)) => (Some(1), Some(e)),
+                        (None, None) => {
+                            let (rs, re) =
+                                self.first_episode_coords_for_title(&title.id, None).await;
+                            (Some(rs), Some(re))
+                        }
+                    }
+                }
+            };
+            return Ok(ResolvedStreamTarget {
+                title_id: title.id,
+                kind: title.kind,
+                imdb_id,
+                season,
+                episode,
+            });
+        }
+
+        if let Some(imdb) = normalize_imdb_id(&input.title_id) {
+            let is_series = input.season.is_some() || input.episode.is_some();
+            let kind = if is_series {
+                DomainMediaKind::Series
+            } else {
+                DomainMediaKind::Movie
+            };
+            let (season, episode) = if is_series {
+                (
+                    Some(input.season.unwrap_or(1)),
+                    Some(input.episode.unwrap_or(1)),
+                )
+            } else {
+                (None, None)
+            };
+            return Ok(ResolvedStreamTarget {
+                title_id: input.title_id.clone(),
+                kind,
+                imdb_id: Some(imdb),
+                season,
+                episode,
+            });
+        }
+
+        if let Some(hint) = self.get_stream_target_hint(&input.title_id) {
+            let (season, episode) = match hint.kind {
+                DomainMediaKind::Movie => (None, None),
+                DomainMediaKind::Series | DomainMediaKind::Anime => (
+                    Some(input.season.unwrap_or(1)),
+                    Some(input.episode.unwrap_or(1)),
+                ),
+            };
+            return Ok(ResolvedStreamTarget {
+                title_id: input.title_id.clone(),
+                kind: hint.kind,
+                imdb_id: hint.imdb_id,
+                season,
+                episode,
+            });
+        }
+
+        if let Some(ext_ids) = parse_external_ids_from_title_id(&input.title_id) {
+            let inferred_kind = if ext_ids.anilist.is_some()
+                || ext_ids.anidb.is_some()
+                || ext_ids.mal.is_some()
+            {
+                DomainMediaKind::Anime
+            } else if ext_ids.tvdb.is_some() || input.season.is_some() || input.episode.is_some() {
+                DomainMediaKind::Series
+            } else {
+                DomainMediaKind::Movie
+            };
+            if let Some((resolved_kind, resolved_imdb)) =
+                self.resolve_imdb_via_router(&ext_ids, inferred_kind).await
+            {
+                let (season, episode) = match resolved_kind {
+                    DomainMediaKind::Movie => (None, None),
+                    DomainMediaKind::Series | DomainMediaKind::Anime => (
+                        Some(input.season.unwrap_or(1)),
+                        Some(input.episode.unwrap_or(1)),
+                    ),
+                };
+                return Ok(ResolvedStreamTarget {
+                    title_id: input.title_id.clone(),
+                    kind: resolved_kind,
+                    imdb_id: resolved_imdb,
+                    season,
+                    episode,
+                });
+            }
+        }
+
+        Err(StreamFindFailure::TitleNotFound {
+            title_id: input.title_id.clone(),
+        })
     }
 
     pub async fn title_find(
@@ -842,7 +1168,6 @@ impl AppContext {
             if input.year.is_some_and(|y| hit.title.year != Some(y)) {
                 continue;
             }
-            let streamable = !self.cached_streams_for(&hit.title.id).await.is_empty();
             items.push(TitleMatch {
                 title_id: hit.title.id.clone(),
                 kind,
@@ -851,7 +1176,7 @@ impl AppContext {
                 external_ids: from_domain_external_ids(&hit.title.external_ids),
                 in_library: true,
                 monitored: hit.title.monitored,
-                streamable,
+                streamable: false,
             });
             library_titles.push(hit.title);
             if items.len() >= limit {
@@ -859,8 +1184,8 @@ impl AppContext {
             }
         }
 
-        if items.len() < limit
-            && let Some(router) = &self.metadata_router
+        if let Some(router) = &self.metadata_router
+            && (items.len() < limit || items.iter().any(|item| item.external_ids.imdb.is_none()))
         {
             let query = MetadataQuery {
                 text: input.query.clone(),
@@ -870,24 +1195,33 @@ impl AppContext {
             match router.search(&query).await {
                 Ok(matches) => {
                     for m in matches {
-                        if items.len() >= limit {
-                            break;
-                        }
                         if input.year.is_some_and(|y| m.year != Some(y)) {
                             continue;
                         }
-                        let already_in_lib = library_titles.iter().any(|t| {
+                        if let Some(lib_idx) = library_titles.iter().position(|t| {
                             external_ids_overlap(&t.external_ids, &m.external_ids)
                                 || (t.kind == m.kind
                                     && t.name.eq_ignore_ascii_case(&m.name)
                                     && t.year == m.year)
-                        });
-                        if already_in_lib {
+                        }) {
+                            if let Some(existing) = items.get_mut(lib_idx)
+                                && existing.external_ids.imdb.is_none()
+                                && m.external_ids.imdb.is_some()
+                            {
+                                existing.external_ids.imdb = m.external_ids.imdb.clone();
+                            }
+                            continue;
+                        }
+                        if items.len() >= limit {
                             continue;
                         }
                         let ext_id =
                             external_match_title_id(m.kind, &m.name, m.year, &m.external_ids);
-                        let streamable = !self.cached_streams_for(&ext_id).await.is_empty();
+                        self.record_stream_target_hint(
+                            &ext_id,
+                            m.kind,
+                            m.external_ids.imdb.as_deref(),
+                        );
                         items.push(TitleMatch {
                             title_id: ext_id,
                             kind: from_domain_kind(m.kind),
@@ -896,7 +1230,7 @@ impl AppContext {
                             external_ids: from_domain_external_ids(&m.external_ids),
                             in_library: false,
                             monitored: false,
-                            streamable,
+                            streamable: false,
                         });
                     }
                 }
@@ -906,6 +1240,114 @@ impl AppContext {
                     });
                 }
                 Err(_) => {}
+            }
+        }
+
+        struct StreamProbeRequest {
+            item_idx: usize,
+            kind: DomainMediaKind,
+            imdb_id: String,
+            season: Option<u32>,
+            episode: Option<u32>,
+        }
+
+        let mut uncached_probes: Vec<StreamProbeRequest> = Vec::new();
+        for (idx, item) in items.iter_mut().enumerate() {
+            let domain_kind = to_domain_kind(item.kind);
+            let imdb = item
+                .external_ids
+                .imdb
+                .as_deref()
+                .and_then(normalize_imdb_id);
+            let (probe_season, probe_episode) = match domain_kind {
+                DomainMediaKind::Movie => (None, None),
+                DomainMediaKind::Series | DomainMediaKind::Anime => {
+                    if item.in_library {
+                        let (s, e) = self
+                            .first_episode_coords_for_title(&item.title_id, None)
+                            .await;
+                        (Some(s), Some(e))
+                    } else {
+                        (Some(1), Some(1))
+                    }
+                }
+            };
+
+            let cached = match self
+                .lookup_cached_streams(&item.title_id, imdb.as_deref(), None, None)
+                .await
+            {
+                Some(streams) => Some(streams),
+                None if probe_season.is_some() => {
+                    self.lookup_cached_streams(
+                        &item.title_id,
+                        imdb.as_deref(),
+                        probe_season,
+                        probe_episode,
+                    )
+                    .await
+                }
+                None => None,
+            };
+
+            if let Some(streams) = cached {
+                item.streamable = streams.iter().any(|s| s.cached);
+            } else if let Some(imdb_id) = imdb
+                && self.stream_resolver.as_ref().is_some_and(|r| !r.is_empty())
+            {
+                uncached_probes.push(StreamProbeRequest {
+                    item_idx: idx,
+                    kind: domain_kind,
+                    imdb_id,
+                    season: probe_season,
+                    episode: probe_episode,
+                });
+            }
+        }
+
+        if !uncached_probes.is_empty()
+            && let Some(resolver) = self.stream_resolver.clone()
+        {
+            let rd = self.real_debrid_client().cloned();
+            let concurrency = resolver.max_concurrency();
+            let probed = stream::iter(uncached_probes)
+                .map(|probe| {
+                    let resolver = Arc::clone(&resolver);
+                    let rd = rd.clone();
+                    async move {
+                        let report = resolver
+                            .query_streams(
+                                probe.kind,
+                                &probe.imdb_id,
+                                probe.season,
+                                probe.episode,
+                                rd.as_deref(),
+                            )
+                            .await;
+                        (probe, report)
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect::<Vec<_>>()
+                .await;
+
+            let ttl = resolver.cache_ttl();
+            for (probe, report) in probed {
+                self.record_stream_query_health(&report);
+                let has_cached = report.streams.iter().any(|st| st.cached);
+                let debrid_blocked = report.debrid_error.is_some() && !has_cached;
+                if report.succeeded_addons > 0 && !debrid_blocked {
+                    let cache_key = stream_cache_key(
+                        &format!("imdb:{}", probe.imdb_id),
+                        probe.season,
+                        probe.episode,
+                    );
+                    self.put_cached_streams(&cache_key, &report.streams, ttl)
+                        .await;
+                    if let Some(item) = items.get_mut(probe.item_idx) {
+                        item.streamable = has_cached;
+                    }
+                }
             }
         }
 
@@ -2895,22 +3337,97 @@ impl AppContext {
         &self,
         input: StreamFindInput,
     ) -> Result<StreamFindOutput, StreamFindFailure> {
-        if self
-            .store
-            .get_title(&input.title_id)
-            .await
-            .ok()
-            .flatten()
-            .is_none()
+        let target = self.resolve_stream_target(&input).await?;
+
+        if input.season.is_none()
+            && input.episode.is_none()
+            && let Some(streams) = self
+                .lookup_cached_streams(&target.title_id, target.imdb_id.as_deref(), None, None)
+                .await
         {
-            return Err(StreamFindFailure::TitleNotFound {
+            return Ok(StreamFindOutput {
                 title_id: input.title_id,
+                streams,
             });
         }
-        let streams = self.cached_streams_for(&input.title_id).await;
+
+        if let Some(streams) = self
+            .lookup_cached_streams(
+                &target.title_id,
+                target.imdb_id.as_deref(),
+                target.season,
+                target.episode,
+            )
+            .await
+        {
+            return Ok(StreamFindOutput {
+                title_id: input.title_id,
+                streams,
+            });
+        }
+
+        let Some(resolver) = &self.stream_resolver else {
+            return Ok(StreamFindOutput {
+                title_id: input.title_id,
+                streams: Vec::new(),
+            });
+        };
+        if resolver.is_empty() {
+            return Ok(StreamFindOutput {
+                title_id: input.title_id,
+                streams: Vec::new(),
+            });
+        }
+
+        let Some(imdb_id) = target.imdb_id.as_deref() else {
+            return Ok(StreamFindOutput {
+                title_id: input.title_id,
+                streams: Vec::new(),
+            });
+        };
+
+        let report = resolver
+            .query_streams(
+                target.kind,
+                imdb_id,
+                target.season,
+                target.episode,
+                self.real_debrid_client().map(Arc::as_ref),
+            )
+            .await;
+        self.record_stream_query_health(&report);
+
+        if report.succeeded_addons == 0 && report.failed_addons > 0 {
+            let detail = report
+                .addon_outcomes
+                .iter()
+                .filter_map(|o| o.error.as_deref())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(StreamFindFailure::DebridUnavailable {
+                message: if detail.is_empty() {
+                    "All configured stream addons failed.".to_owned()
+                } else {
+                    detail
+                },
+            });
+        }
+
+        if let Some(debrid_err) = report.debrid_error
+            && !report.streams.iter().any(|s| s.cached)
+        {
+            return Err(StreamFindFailure::DebridUnavailable {
+                message: debrid_err,
+            });
+        }
+
+        let cache_key = stream_cache_key(&format!("imdb:{imdb_id}"), target.season, target.episode);
+        self.put_cached_streams(&cache_key, &report.streams, resolver.cache_ttl())
+            .await;
+
         Ok(StreamFindOutput {
             title_id: input.title_id,
-            streams,
+            streams: report.streams,
         })
     }
 

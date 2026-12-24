@@ -26,9 +26,10 @@ pub use plays_cache::{
 };
 pub use qbittorrent::{QBitSeedingOutcome, QBitTorrentInfo, QBittorrentClient, QBittorrentConfig};
 pub use real_debrid::{
-    DEFAULT_REAL_DEBRID_BASE_URL, RdAddTorrentResponse, RdTorrentFile, RdTorrentInfo,
-    RdTorrentPhase, RdUnrestrictedLink, RealDebridClient, RealDebridConfig, classify_rd_info,
-    inspect_rd_files, is_infringing_signal, select_video_file_ids,
+    DEFAULT_REAL_DEBRID_BASE_URL, RdAddTorrentResponse, RdCachedVariantInfo,
+    RdInstantAvailabilityResult, RdTorrentFile, RdTorrentInfo, RdTorrentPhase, RdUnrestrictedLink,
+    RealDebridClient, RealDebridConfig, classify_rd_info, inspect_rd_files, is_infringing_signal,
+    select_video_file_ids,
 };
 pub use rustarrr_domain::{
     DownloadClient, DownloadItem, DownloadProtocol, DownloadRequest, DownloadState,
