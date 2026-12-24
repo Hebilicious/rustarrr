@@ -29,14 +29,21 @@ env:
 
 jobs:
   build:
-    name: Build multi-arch container (amd64 + arm64)
-    runs-on: ubuntu-latest
+    name: Build ${{ matrix.arch }} (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
     permissions:
       contents: read
       packages: write
-    outputs:
-      image: ${{ steps.image.outputs.name }}
-      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -46,11 +53,6 @@ jobs:
         run: |
           IMAGE_NAME="${REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           echo "name=${IMAGE_NAME}" >> "${GITHUB_OUTPUT}"
-
-      - name: Set up QEMU for arm64
-        uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -63,7 +65,95 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract OCI metadata and tags
+      - name: Extract OCI labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+
+      - name: Build platform image (PR check)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=rustarrr-${{ matrix.arch }}
+
+      - name: Build and push platform digest
+        if: github.event_name != 'pull_request'
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=rustarrr-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=rustarrr-${{ matrix.arch }}
+
+      - name: Export platform digest
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload platform digest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish multi-arch OCI index
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - name: Compute lowercase GHCR image name
+        id: image
+        run: |
+          IMAGE_NAME="${REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "name=${IMAGE_NAME}" >> "${GITHUB_OUTPUT}"
+
+      - name: Download platform digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract OCI tags
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -75,24 +165,31 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build and push multi-arch OCI image
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Record pinned OCI index digest
-        if: github.event_name != 'pull_request'
+      - name: Create multi-arch OCI manifest index
+        id: index
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          mapfile -t TAG_ARGS < <(jq -r '.tags[] | "-t", .' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          mapfile -t SOURCES < <(find /tmp/digests -maxdepth 1 -type f -printf "${IMAGE_NAME}@sha256:%f\n" | sort)
+          if [ "${#SOURCES[@]}" -ne 2 ]; then
+            echo "Expected 2 platform digests (amd64 + arm64), found ${#SOURCES[@]}" >&2
+            exit 1
+          fi
+          docker buildx imagetools create --metadata-file /tmp/index-meta.json "${TAG_ARGS[@]}" "${SOURCES[@]}"
+          INDEX_DIGEST="$(jq -r '.["containerimage.descriptor"].digest // empty' /tmp/index-meta.json)"
+          if [[ ! "${INDEX_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected OCI index digest: ${INDEX_DIGEST}" >&2
+            exit 1
+          fi
+          echo "digest=${INDEX_DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Record pinned OCI index digest
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_DIGEST: ${{ steps.index.outputs.digest }}
         run: |
           cat <<EOF >> "${GITHUB_STEP_SUMMARY}"
           ### Published multi-arch container image
