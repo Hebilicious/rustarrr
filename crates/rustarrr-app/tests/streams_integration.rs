@@ -1659,3 +1659,190 @@ max_concurrency = 6
     handle_1.abort();
     handle_2.abort();
 }
+
+#[tokio::test]
+async fn title_find_probe_timeout_preserves_debrid_failure_during_subsequent_stalled_rd_call() {
+    let hash_fail = "1111111111111111111111111111111111111111";
+    let hash_stall = "2222222222222222222222222222222222222222";
+    let stall_gate = Arc::new(Notify::new());
+    let gate_c = Arc::clone(&stall_gate);
+
+    let addon = Router::new().route(
+        "/stream/movie/{id}",
+        get(move |AxumPath(_id): AxumPath<String>| async move {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "streams": [
+                        {
+                            "name": "P2P",
+                            "title": "Debrid.Cancel.2025.1080p.WEB-DL.mkv",
+                            "infoHash": hash_fail
+                        },
+                        {
+                            "name": "P2P",
+                            "title": "Debrid.Cancel.2025.2160p.WEB-DL.mkv",
+                            "infoHash": hash_stall
+                        }
+                    ]
+                })),
+            )
+        }),
+    );
+
+    let rd_router = Router::new()
+        .route(
+            "/torrents/instantAvailability/{*hashes}",
+            get(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "disabled_endpoint", "error_code": 37 })),
+                )
+            }),
+        )
+        .route(
+            "/torrents",
+            get(move || async move {
+                (
+                    StatusCode::OK,
+                    Json(json!([
+                        {
+                            "id": "rd-fail",
+                            "filename": "Debrid.Cancel.1080p",
+                            "hash": hash_fail,
+                            "bytes": 2_000_000_000u64,
+                            "status": "downloaded",
+                            "progress": 100.0,
+                            "files": [],
+                            "links": [
+                                "https://real-debrid.invalid/d/A",
+                                "https://real-debrid.invalid/d/B"
+                            ]
+                        },
+                        {
+                            "id": "rd-stall",
+                            "filename": "Debrid.Cancel.2160p",
+                            "hash": hash_stall,
+                            "bytes": 4_000_000_000u64,
+                            "status": "downloaded",
+                            "progress": 100.0,
+                            "files": [],
+                            "links": [
+                                "https://real-debrid.invalid/d/C",
+                                "https://real-debrid.invalid/d/D"
+                            ]
+                        }
+                    ])),
+                )
+            }),
+        )
+        .route(
+            "/torrents/info/rd-fail",
+            get(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "rd info failed" })),
+                )
+            }),
+        )
+        .route(
+            "/torrents/info/rd-stall",
+            get(move || {
+                let gate = Arc::clone(&gate_c);
+                async move {
+                    gate.notified().await;
+                    (StatusCode::OK, Json(json!({})))
+                }
+            }),
+        );
+
+    let (addon_base, addon_handle) = spawn_router(addon).await;
+    let (rd_base, rd_handle) = spawn_router(rd_router).await;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    store
+        .upsert_title(&Title {
+            id: "rd-cancel-1".to_owned(),
+            kind: DomainMediaKind::Movie,
+            name: "Debrid Cancel".to_owned(),
+            sort_name: "debrid cancel".to_owned(),
+            year: Some(2025),
+            aliases: Vec::new(),
+            external_ids: ExternalIds {
+                imdb: Some("tt8000001".to_owned()),
+                ..ExternalIds::default()
+            },
+            monitored: true,
+            profile_id: None,
+            root_path: None,
+            aired_episode_count: None,
+            added_at: Utc::now(),
+        })
+        .await
+        .expect("seed title");
+
+    let rd = Arc::new(
+        RealDebridClient::new(
+            RealDebridConfig::new("RD_TOKEN_CANCEL_TEST", tmp.path())
+                .with_base_url(&rd_base)
+                .with_allow_insecure_http_for_tests(true),
+        )
+        .expect("rd client"),
+    );
+    let orch = Arc::new(
+        DownloadOrchestrator::new((*store).clone(), tmp.path()).with_real_debrid(Arc::clone(&rd)),
+    );
+    let mut clients: HashMap<DownloadProtocol, Arc<dyn DownloadClient>> = HashMap::new();
+    clients.insert(DownloadProtocol::RealDebrid, rd);
+
+    let resolver = Arc::new(
+        StreamResolver::from_config(&StreamsSectionConfig {
+            addon_urls: vec![RedactedUrl::new(&addon_base)],
+            cache_ttl_secs: 600,
+            request_timeout_secs: 1,
+            max_concurrency: 2,
+        })
+        .expect("resolver"),
+    );
+
+    let ctx = AppContext::from_store(store, false)
+        .await
+        .expect("ctx")
+        .with_download_backend(orch, clients)
+        .with_stream_resolver(resolver);
+
+    let res = tokio::time::timeout(
+        Duration::from_secs(10),
+        ctx.title_find(TitleFindInput {
+            query: "Debrid Cancel".to_owned(),
+            kind: Some(rustarrr_app::schema::MediaKind::Movie),
+            year: None,
+            limit: Some(5),
+        }),
+    )
+    .await
+    .expect("title.find hang guard")
+    .expect("title.find must return despite stalled RD call");
+    assert_eq!(res.items.len(), 1);
+    assert!(!res.items[0].streamable);
+
+    let health = ctx.health_get().await.expect("health.get");
+    assert!(
+        health
+            .issues
+            .iter()
+            .any(|i| i.component == "streams:debrid"),
+        "completed RD failure before stalled RD call must survive probe cancellation: {:?}",
+        health.issues
+    );
+    assert!(
+        health.issues.iter().any(|i| i.component == "streams:probe"),
+        "stalled RD probe must record streams:probe degraded: {:?}",
+        health.issues
+    );
+
+    stall_gate.notify_waiters();
+    addon_handle.abort();
+    rd_handle.abort();
+}
