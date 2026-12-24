@@ -503,6 +503,43 @@
       "title": "SonarrLegacyConfig",
       "type": "object"
     },
+    "StreamsSectionConfig": {
+      "additionalProperties": false,
+      "description": "Stremio addon and stream discovery settings for `stream.find` and `title.find`.",
+      "properties": {
+        "addon_urls": {
+          "description": "Stremio addon manifest or base URLs (`http://` or `https://`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cache_ttl_secs": {
+          "default": 900,
+          "description": "Stream discovery cache TTL in seconds (default 900s = 15m).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_concurrency": {
+          "default": 4,
+          "description": "Maximum concurrent addon requests during stream discovery (default 4, max 32).",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_timeout_secs": {
+          "default": 10,
+          "description": "Per-addon HTTP request timeout in seconds (default 10s).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addon_urls"
+      ],
+      "title": "StreamsSectionConfig",
+      "type": "object"
+    },
     "SubtitlesSectionConfig": {
       "additionalProperties": false,
       "description": "Subtitle providers, cache directory, and optional LLM translation fallback.",
@@ -643,6 +680,9 @@
       "description": "Run in read-only shadow mode beside legacy `*arr` apps (disables mutating capabilities).",
       "type": "boolean"
     },
+    "streams": {
+      "$ref": "#/definitions/StreamsSectionConfig"
+    },
     "subtitles": {
       "$ref": "#/definitions/SubtitlesSectionConfig"
     }
@@ -656,6 +696,7 @@
     "jellyfin",
     "legacy",
     "metadata",
+    "streams",
     "subtitles"
   ],
   "title": "RustarrrConfig",

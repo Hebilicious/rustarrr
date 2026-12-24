@@ -409,6 +409,10 @@ impl DownloadOrchestrator {
         &self.store
     }
 
+    pub fn real_debrid(&self) -> Option<&Arc<RealDebridClient>> {
+        self.real_debrid.as_ref()
+    }
+
     async fn job_lock(&self, download_id: &str) -> Arc<Mutex<()>> {
         if let Some(lock) = self.job_locks.read().await.get(download_id) {
             return Arc::clone(lock);

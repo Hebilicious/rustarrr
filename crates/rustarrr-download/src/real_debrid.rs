@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,13 +10,14 @@ use rustarrr_domain::{
     DownloadClient, DownloadItem, DownloadProtocol, DownloadRequest, DownloadState, ExtensionError,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use url::Url;
 
 use crate::error::DownloadFailureCause;
 use crate::http::{
     SecretString, build_media_redirect_policy, download_to_path_atomic, join_same_origin,
-    magnet_from_infohash, parse_retry_after, progress_bps, redact_url, sanitize_reqwest_error,
-    validate_http_base_url,
+    magnet_from_infohash, normalize_infohash_hex, parse_retry_after, progress_bps, redact_url,
+    sanitize_reqwest_error, validate_http_base_url,
 };
 use crate::payload::{
     DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, PayloadExpectation, PayloadRejection, TorrentFileEntry,
@@ -156,6 +158,19 @@ impl fmt::Debug for RdUnrestrictedLink {
             .field("download", &"[REDACTED]")
             .finish()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RdCachedVariantInfo {
+    pub cached: bool,
+    pub total_bytes: u64,
+    pub primary_filename: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RdInstantAvailabilityResult {
+    Available(BTreeMap<String, RdCachedVariantInfo>),
+    EndpointDisabled,
 }
 
 #[derive(Debug, Deserialize)]
@@ -504,7 +519,11 @@ impl RealDebridClient {
             .send_api(Method::GET, &format!("torrents/info/{id}"), None, None)
             .await?;
         serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-            detail: format!("failed to parse torrents/info response: {e}"),
+            detail: format!(
+                "failed to parse torrents/info response: invalid JSON at line {} column {}",
+                e.line(),
+                e.column()
+            ),
         })
     }
 
@@ -547,15 +566,105 @@ impl RealDebridClient {
             )
             .await?;
         serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-            detail: format!("failed to parse unrestrict/link response: {e}"),
+            detail: format!(
+                "failed to parse unrestrict/link response: invalid JSON at line {} column {}",
+                e.line(),
+                e.column()
+            ),
         })
     }
 
     pub async fn list_torrents(&self) -> Result<Vec<RdTorrentInfo>, DownloadFailureCause> {
         let body = self.send_api(Method::GET, "torrents", None, None).await?;
         serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
-            detail: format!("failed to parse torrents list response: {e}"),
+            detail: format!(
+                "failed to parse torrents list response: invalid JSON at line {} column {}",
+                e.line(),
+                e.column()
+            ),
         })
+    }
+
+    pub async fn instant_availability(
+        &self,
+        info_hashes: &[String],
+    ) -> Result<RdInstantAvailabilityResult, DownloadFailureCause> {
+        let normalized: Vec<String> = info_hashes
+            .iter()
+            .filter_map(|h| normalize_infohash_hex(h))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if normalized.is_empty() {
+            return Ok(RdInstantAvailabilityResult::Available(BTreeMap::new()));
+        }
+
+        let mut results = BTreeMap::new();
+        for chunk in normalized.chunks(40) {
+            let rel_path = format!("torrents/instantAvailability/{}", chunk.join("/"));
+            let url = self.endpoint(&rel_path)?;
+            let resp = self
+                .api_http
+                .request(Method::GET, url)
+                .send()
+                .await
+                .map_err(|e| {
+                    let ext = sanitize_reqwest_error(e);
+                    DownloadFailureCause::ClientError {
+                        detail: self.scrub_secret(&ext.to_string()),
+                    }
+                })?;
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let body = resp.text().await.map_err(|e| {
+                let ext = sanitize_reqwest_error(e);
+                DownloadFailureCause::ClientError {
+                    detail: self.scrub_secret(&ext.to_string()),
+                }
+            })?;
+
+            if status == StatusCode::NOT_FOUND {
+                return Ok(RdInstantAvailabilityResult::EndpointDisabled);
+            }
+            if status == StatusCode::FORBIDDEN {
+                let parsed_err = serde_json::from_str::<RdApiErrorBody>(&body).ok();
+                let is_disabled = parsed_err.as_ref().is_some_and(|e| {
+                    e.error_code == Some(37)
+                        || e.error
+                            .as_deref()
+                            .is_some_and(|m| m.to_ascii_lowercase().contains("disabled_endpoint"))
+                });
+                if is_disabled {
+                    return Ok(RdInstantAvailabilityResult::EndpointDisabled);
+                }
+            }
+            if !status.is_success() {
+                return Err(self.parse_api_error(
+                    status,
+                    &headers,
+                    &body,
+                    "torrents/instantAvailability",
+                ));
+            }
+
+            let root: Value =
+                serde_json::from_str(&body).map_err(|e| DownloadFailureCause::ClientError {
+                    detail: format!(
+                        "failed to parse instantAvailability response: invalid JSON at line {} column {}",
+                        e.line(),
+                        e.column()
+                    ),
+                })?;
+            if let Some(map) = root.as_object() {
+                for (hash_key, entry) in map {
+                    let Some(hash_norm) = normalize_infohash_hex(hash_key) else {
+                        continue;
+                    };
+                    results.insert(hash_norm, parse_instant_availability_entry(entry));
+                }
+            }
+        }
+        Ok(RdInstantAvailabilityResult::Available(results))
     }
 
     pub async fn delete_torrent(&self, id: &str) -> Result<(), DownloadFailureCause> {
@@ -761,5 +870,59 @@ impl DownloadClient for RealDebridClient {
         self.delete_torrent(id)
             .await
             .map_err(DownloadFailureCause::into_extension_error)
+    }
+}
+
+fn parse_instant_availability_entry(entry: &Value) -> RdCachedVariantInfo {
+    let Some(variants) = entry.get("rd").and_then(Value::as_array) else {
+        return RdCachedVariantInfo {
+            cached: false,
+            total_bytes: 0,
+            primary_filename: None,
+        };
+    };
+
+    let mut best_total: u64 = 0;
+    let mut best_file: Option<(u64, String)> = None;
+    let mut has_variant = false;
+
+    for variant in variants {
+        let Some(files) = variant.as_object() else {
+            continue;
+        };
+        if files.is_empty() {
+            continue;
+        }
+        has_variant = true;
+        let mut variant_total: u64 = 0;
+        for file_val in files.values() {
+            let size = file_val
+                .get("filesize")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            variant_total = variant_total.saturating_add(size);
+            if let Some(name) = file_val
+                .get("filename")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let replace = best_file
+                    .as_ref()
+                    .is_none_or(|(prev_size, _)| size > *prev_size);
+                if replace {
+                    best_file = Some((size, name.to_owned()));
+                }
+            }
+        }
+        if variant_total > best_total {
+            best_total = variant_total;
+        }
+    }
+
+    RdCachedVariantInfo {
+        cached: has_variant,
+        total_bytes: best_total,
+        primary_filename: best_file.map(|(_, name)| name),
     }
 }

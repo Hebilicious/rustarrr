@@ -17,6 +17,7 @@ pub mod scheduler;
 pub mod schema;
 pub mod shadow;
 pub mod state;
+pub mod streams;
 pub mod surfaces;
 
 pub use bus::{BusRecord, BusStream, DomainEvent, EventBus, EventEnvelope, StoreEventBus};

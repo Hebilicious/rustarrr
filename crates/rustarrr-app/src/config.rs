@@ -68,6 +68,10 @@ const KNOWN_ENV_VARS: &[&str] = &[
     "RUSTARRR_AIRED_CHECK_INTERVAL_SECS",
     "RUSTARRR_AUTO_IMPORT",
     "RUSTARRR_AUTO_SUBTITLES",
+    "RUSTARRR_STREAM_ADDON_URLS",
+    "RUSTARRR_STREAM_CACHE_TTL_SECS",
+    "RUSTARRR_STREAM_TIMEOUT_SECS",
+    "RUSTARRR_STREAM_MAX_CONCURRENCY",
 ];
 
 #[derive(Debug, Error)]
@@ -130,6 +134,10 @@ impl RedactedUrl {
     pub fn as_str(&self) -> &str {
         self.0.trim()
     }
+
+    pub fn redacted(&self) -> String {
+        format!("{self:?}")
+    }
 }
 
 impl FromStr for RedactedUrl {
@@ -146,19 +154,25 @@ impl fmt::Debug for RedactedUrl {
         if trimmed.is_empty() {
             return Ok(());
         }
-        let Ok(mut parsed) = Url::parse(trimmed) else {
+        let Ok(parsed) = Url::parse(trimmed) else {
+            return f.write_str("[REDACTED_URL]");
+        };
+        let Some(host) = parsed.host_str() else {
             return f.write_str("[REDACTED_URL]");
         };
         let has_creds = !parsed.username().is_empty() || parsed.password().is_some();
-        let _ = parsed.set_username("");
-        let _ = parsed.set_password(None);
-        parsed.set_query(None);
-        parsed.set_fragment(None);
+        let has_path = !parsed.path().is_empty() && parsed.path() != "/";
         if has_creds {
-            write!(f, "[REDACTED_CREDENTIALS]@{}", parsed.as_str())
-        } else {
-            f.write_str(parsed.as_str())
+            f.write_str("[REDACTED_CREDENTIALS]@")?;
         }
+        write!(f, "{}://{host}", parsed.scheme())?;
+        if let Some(port) = parsed.port() {
+            write!(f, ":{port}")?;
+        }
+        if has_path {
+            f.write_str("/[REDACTED]")?;
+        }
+        Ok(())
     }
 }
 
@@ -238,6 +252,88 @@ fn validate_socket_addr<D, C>(value: &str, _: &D, _: &C, _: bool) -> ValidateRes
         .parse::<SocketAddr>()
         .map(|_| ())
         .map_err(|err| ValidateError::new(format!("invalid socket address '{trimmed}': {err}")))
+}
+
+fn starts_with_url_scheme(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn split_comma_separated_urls(token: &str) -> Vec<RedactedUrl> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for (idx, ch) in token.char_indices() {
+        if ch == ',' && starts_with_url_scheme(token[idx + 1..].trim_start()) {
+            let piece = token[start..idx].trim();
+            if !piece.is_empty() {
+                out.push(RedactedUrl::new(piece));
+            }
+            start = idx + 1;
+        }
+    }
+    let tail = token[start..].trim().trim_end_matches(',');
+    if !tail.is_empty() {
+        out.push(RedactedUrl::new(tail));
+    }
+    out
+}
+
+fn parse_stream_addon_urls_env(var: String) -> ParseEnvResult<Vec<RedactedUrl>> {
+    let trimmed = var.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with('[') {
+        let parsed: Vec<String> = serde_json::from_str(trimmed).map_err(|_| {
+            HandlerError::new(
+                "invalid RUSTARRR_STREAM_ADDON_URLS JSON array (expected array of URL strings)",
+            )
+        })?;
+        let urls: Vec<RedactedUrl> = parsed
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(RedactedUrl::new)
+            .collect();
+        return if urls.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(urls))
+        };
+    }
+
+    let mut urls = Vec::new();
+    for token in trimmed.split_whitespace() {
+        urls.extend(split_comma_separated_urls(token));
+    }
+    if urls.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(urls))
+    }
+}
+
+fn validate_http_urls<D, C>(values: &[RedactedUrl], d: &D, c: &C, p: bool) -> ValidateResult {
+    for value in values {
+        validate_http_url(value, d, c, p)?;
+    }
+    Ok(())
+}
+
+fn validate_stream_concurrency<D, C>(value: &u32, _: &D, _: &C, _: bool) -> ValidateResult {
+    if *value == 0 || *value > 32 {
+        return Err(ValidateError::new(
+            "stream max_concurrency must be between 1 and 32",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_min_one_sec<D, C>(value: &u64, _: &D, _: &C, _: bool) -> ValidateResult {
@@ -587,6 +683,45 @@ pub struct DaemonSectionConfig {
     pub auto_subtitles: bool,
 }
 
+/// Stremio addon and stream discovery settings for `stream.find` and `title.find`.
+#[derive(Clone, Debug, PartialEq, Eq, Config)]
+pub struct StreamsSectionConfig {
+    /// Stremio addon manifest or base URLs (`http://` or `https://`).
+    #[setting(
+        env = "RUSTARRR_STREAM_ADDON_URLS",
+        parse_env = parse_stream_addon_urls_env,
+        validate = validate_http_urls
+    )]
+    pub addon_urls: Vec<RedactedUrl>,
+
+    /// Stream discovery cache TTL in seconds (default 900s = 15m).
+    #[setting(
+        default = 900,
+        env = "RUSTARRR_STREAM_CACHE_TTL_SECS",
+        parse_env = schematic::env::ignore_empty,
+        validate = validate_min_one_sec
+    )]
+    pub cache_ttl_secs: u64,
+
+    /// Per-addon HTTP request timeout in seconds (default 10s).
+    #[setting(
+        default = 10,
+        env = "RUSTARRR_STREAM_TIMEOUT_SECS",
+        parse_env = schematic::env::ignore_empty,
+        validate = validate_min_one_sec
+    )]
+    pub request_timeout_secs: u64,
+
+    /// Maximum concurrent addon requests during stream discovery (default 4, max 32).
+    #[setting(
+        default = 4,
+        env = "RUSTARRR_STREAM_MAX_CONCURRENCY",
+        parse_env = schematic::env::ignore_empty,
+        validate = validate_stream_concurrency
+    )]
+    pub max_concurrency: u32,
+}
+
 /// Top-level layered configuration for `rustarrr`.
 #[derive(Clone, Debug, PartialEq, Eq, Config)]
 pub struct RustarrrConfig {
@@ -625,6 +760,9 @@ pub struct RustarrrConfig {
 
     #[setting(nested)]
     pub subtitles: SubtitlesSectionConfig,
+
+    #[setting(nested)]
+    pub streams: StreamsSectionConfig,
 
     #[setting(nested)]
     pub daemon: DaemonSectionConfig,
