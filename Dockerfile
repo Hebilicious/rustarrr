@@ -9,6 +9,7 @@ RUN apt-get update \
         build-essential \
         ca-certificates \
         cmake \
+        git \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
