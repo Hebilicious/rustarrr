@@ -57,8 +57,9 @@ use crate::engines::{
     external_ids_overlap, external_match_title_id, from_domain_decision,
     from_domain_download_state, from_domain_episode, from_domain_external_ids,
     from_domain_health_issue, from_domain_kind, from_domain_media_file, from_domain_protocol,
-    from_domain_subtitle, indexer_record_to_schema, parse_external_ids_from_title_id,
-    payload_expectation_for_release, profile_record_to_effective_profile, profile_record_to_schema,
+    from_domain_subtitle, indexer_record_to_schema, instantiate_indexer_from_record,
+    parse_external_ids_from_title_id, payload_expectation_for_release,
+    profile_record_to_effective_profile, profile_record_to_schema,
     recorded_release_title_for_media_file, resolve_builtin_policy_source, rule_pack_to_schema,
     select_existing_media_file_for_release, to_domain_kind, to_domain_protocol,
     validate_policy_source,
@@ -662,7 +663,10 @@ impl AppContext {
 
     pub async fn sync_indexers_from_store(&self) {
         let records = match self.store.list_indexers().await {
-            Ok(records) => records,
+            Ok(records) => {
+                self.clear_startup_issue("indexer:init");
+                records
+            }
             Err(err) => {
                 self.record_startup_issue(HealthIssue {
                     component: "indexer:init".to_owned(),
@@ -673,31 +677,81 @@ impl AppContext {
                 return;
             }
         };
+
+        let (default_timeout, definition_loader, existing, missing) = {
+            let rt = self.indexers.read().await;
+            let mut existing = Vec::new();
+            let mut missing = Vec::new();
+            for record in records {
+                if !record.enabled || is_redacted_legacy_indexer(&record) {
+                    continue;
+                }
+                if rt.manager.contains(&record.id) {
+                    existing.push(record);
+                } else {
+                    missing.push(record);
+                }
+            }
+            (
+                rt.default_timeout,
+                rt.definition_loader.clone(),
+                existing,
+                missing,
+            )
+        };
+
+        let shared_loader = if definition_loader.is_some() {
+            definition_loader
+        } else if missing.iter().any(|record| {
+            !matches!(
+                record.definition.trim().to_ascii_lowercase().as_str(),
+                "torznab" | "knaben" | "subsplease"
+            )
+        }) {
+            DefinitionLoader::new(None, default_timeout).ok()
+        } else {
+            None
+        };
+
+        let instantiated = futures::future::join_all(missing.into_iter().map(|record| {
+            let loader = shared_loader.clone();
+            async move {
+                let result =
+                    instantiate_indexer_from_record(&record, default_timeout, loader).await;
+                (record, result)
+            }
+        }))
+        .await;
+
         let mut rt = self.indexers.write().await;
-        for record in records {
-            if !record.enabled || is_redacted_legacy_indexer(&record) {
+        for record in existing {
+            rt.manager
+                .seed_backoff(&record.id, record.backoff_until, record.last_error.clone());
+        }
+        for (record, result) in instantiated {
+            if rt.manager.contains(&record.id) {
                 continue;
             }
             let component = format!("indexer:{}", record.id);
-            if !rt.manager.contains(&record.id) {
-                match rt.instantiate_from_record(&record).await {
-                    Ok(instance) => {
-                        rt.manager.upsert(instance);
-                        self.clear_startup_issue(&component);
-                    }
-                    Err(err) => {
-                        self.record_startup_issue(HealthIssue {
-                            component,
-                            severity: HealthSeverity::Warning,
-                            cause: format!("Failed initializing indexer '{}': {err}", record.name),
-                            retry_after: None,
-                        });
-                        continue;
-                    }
+            match result {
+                Ok(instance) => {
+                    rt.manager.upsert(instance);
+                    self.clear_startup_issue(&component);
+                    rt.manager.seed_backoff(
+                        &record.id,
+                        record.backoff_until,
+                        record.last_error.clone(),
+                    );
+                }
+                Err(err) => {
+                    self.record_startup_issue(HealthIssue {
+                        component,
+                        severity: HealthSeverity::Warning,
+                        cause: format!("Failed initializing indexer '{}': {err}", record.name),
+                        retry_after: None,
+                    });
                 }
             }
-            rt.manager
-                .seed_backoff(&record.id, record.backoff_until, record.last_error.clone());
         }
     }
 

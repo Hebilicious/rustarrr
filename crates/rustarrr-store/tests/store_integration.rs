@@ -8,9 +8,9 @@ use rustarrr_domain::{
     SubtitleFile, SubtitleStreamInfo, Title,
 };
 use rustarrr_store::{
-    DeleteScope, DownloadStateUpdate, EventRecord, EventSubscription, IndexerRecord, MediaTarget,
-    ProfileRecord, RecordRef, ReleaseEvaluationInput, RulePackRecord, Store, StoreConfig,
-    StoreCredentials, StoreError,
+    DeleteScope, DownloadStateUpdate, EventRecord, EventSubscription, IndexerRecord,
+    LATEST_SCHEMA_VERSION, MediaTarget, ProfileRecord, RecordRef, ReleaseEvaluationInput,
+    RulePackRecord, Store, StoreConfig, StoreCredentials, StoreError,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -1870,4 +1870,224 @@ async fn create_title_graph_atomic_accepts_none_optional_episode_fields() {
     );
 
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn schema_migrations_track_version_skip_warm_ddl_upgrade_legacy_and_reject_invalid() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("migrations.db");
+    let cfg = StoreConfig::surrealkv(&db_path);
+    let uri = format!("surrealkv://{}", db_path.display());
+
+    let title = sample_title(
+        "t_migrated",
+        MediaKind::Movie,
+        "Migration Persistence Film",
+        &[],
+        None,
+    );
+
+    let store = Store::open(&cfg).await.unwrap();
+    assert_eq!(store.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
+    store.upsert_title(&title).await.unwrap();
+    store.shutdown().await.unwrap();
+
+    let applied_at_first: String = {
+        let db = surrealdb::engine::any::connect(&uri).await.unwrap();
+        db.use_ns(&cfg.namespace)
+            .use_db(&cfg.database)
+            .await
+            .unwrap();
+        let mut resp = db
+            .query("SELECT VALUE <string>applied_at FROM ONLY schema_migration:current")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let ts: Option<String> = resp.take(0).unwrap();
+        db.shutdown().await.unwrap();
+        ts.expect("applied_at recorded after initial migration")
+    };
+
+    let warm = Store::open(&cfg).await.unwrap();
+    assert_eq!(warm.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
+    assert_eq!(
+        warm.get_title("t_migrated").await.unwrap(),
+        Some(title.clone())
+    );
+    warm.shutdown().await.unwrap();
+
+    let applied_at_after_warm: String = {
+        let db = surrealdb::engine::any::connect(&uri).await.unwrap();
+        db.use_ns(&cfg.namespace)
+            .use_db(&cfg.database)
+            .await
+            .unwrap();
+        let mut resp = db
+            .query("SELECT VALUE <string>applied_at FROM ONLY schema_migration:current")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let ts: Option<String> = resp.take(0).unwrap();
+        db.shutdown().await.unwrap();
+        ts.expect("applied_at preserved on warm reopen")
+    };
+    assert_eq!(
+        applied_at_after_warm, applied_at_first,
+        "warm reopen at LATEST_SCHEMA_VERSION must skip DDL and leave applied_at untouched"
+    );
+
+    {
+        let db = surrealdb::engine::any::connect(&uri).await.unwrap();
+        db.use_ns(&cfg.namespace)
+            .use_db(&cfg.database)
+            .await
+            .unwrap();
+        db.query("REMOVE TABLE schema_migration")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        db.shutdown().await.unwrap();
+    }
+
+    let upgraded_legacy = Store::open(&cfg).await.unwrap();
+    assert_eq!(
+        upgraded_legacy.schema_version().await.unwrap(),
+        LATEST_SCHEMA_VERSION
+    );
+    assert_eq!(
+        upgraded_legacy.get_title("t_migrated").await.unwrap(),
+        Some(title.clone()),
+        "upgrading an existing unversioned DB must preserve all data"
+    );
+    upgraded_legacy.shutdown().await.unwrap();
+
+    {
+        let db = surrealdb::engine::any::connect(&uri).await.unwrap();
+        db.use_ns(&cfg.namespace)
+            .use_db(&cfg.database)
+            .await
+            .unwrap();
+        db.query(
+            "REMOVE FIELD improvement_reason ON TABLE shadow_divergence; \
+             UPDATE schema_migration:current SET version = 5;",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        db.shutdown().await.unwrap();
+    }
+
+    let upgraded_partial = Store::open(&cfg).await.unwrap();
+    assert_eq!(
+        upgraded_partial.schema_version().await.unwrap(),
+        LATEST_SCHEMA_VERSION
+    );
+    upgraded_partial.shutdown().await.unwrap();
+
+    {
+        let db = surrealdb::engine::any::connect(&uri).await.unwrap();
+        db.use_ns(&cfg.namespace)
+            .use_db(&cfg.database)
+            .await
+            .unwrap();
+        let mut resp = db
+            .query("INFO FOR TABLE shadow_divergence")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let info: Option<serde_json::Value> = resp.take(0).unwrap();
+        let fields = info
+            .and_then(|v| {
+                v.get("fields")
+                    .and_then(serde_json::Value::as_object)
+                    .cloned()
+            })
+            .expect("INFO FOR TABLE shadow_divergence fields");
+        assert!(
+            fields.contains_key("improvement_reason"),
+            "partial migration from v5 to v6 must re-apply migration 6 DDL: {fields:?}"
+        );
+        db.shutdown().await.unwrap();
+    }
+
+    for bad_version in [i64::from(LATEST_SCHEMA_VERSION) + 1, -1] {
+        {
+            let db = surrealdb::engine::any::connect(&uri).await.unwrap();
+            db.use_ns(&cfg.namespace)
+                .use_db(&cfg.database)
+                .await
+                .unwrap();
+            db.query("UPDATE schema_migration:current SET version = $v")
+                .bind(("v", bad_version))
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+            db.shutdown().await.unwrap();
+        }
+        let err = Store::open(&cfg)
+            .await
+            .err()
+            .expect("unsupported schema version must fail fast");
+        assert!(
+            matches!(err, StoreError::InvalidInput(ref msg) if msg.contains("unsupported database schema version")),
+            "unexpected error for version {bad_version}: {err:?}"
+        );
+    }
+
+    let skip_dir = TempDir::new().unwrap();
+    let skip_path = skip_dir.path().join("skip_proof.db");
+    let skip_cfg = StoreConfig::surrealkv(&skip_path);
+    let skip_uri = format!("surrealkv://{}", skip_path.display());
+    {
+        let db = surrealdb::engine::any::connect(&skip_uri).await.unwrap();
+        db.use_ns(&skip_cfg.namespace)
+            .use_db(&skip_cfg.database)
+            .await
+            .unwrap();
+        db.query(
+            "DEFINE TABLE schema_migration SCHEMAFULL; \
+             DEFINE FIELD version ON TABLE schema_migration TYPE int; \
+             DEFINE FIELD applied_at ON TABLE schema_migration TYPE datetime; \
+             UPSERT schema_migration:current SET version = $v, applied_at = time::now();",
+        )
+        .bind(("v", i64::from(LATEST_SCHEMA_VERSION)))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        db.shutdown().await.unwrap();
+    }
+
+    let skipped = Store::open(&skip_cfg).await.unwrap();
+    assert_eq!(
+        skipped.schema_version().await.unwrap(),
+        LATEST_SCHEMA_VERSION
+    );
+    skipped.shutdown().await.unwrap();
+
+    {
+        let db = surrealdb::engine::any::connect(&skip_uri).await.unwrap();
+        db.use_ns(&skip_cfg.namespace)
+            .use_db(&skip_cfg.database)
+            .await
+            .unwrap();
+        let mut resp = db.query("INFO FOR DB").await.unwrap().check().unwrap();
+        let info: Option<serde_json::Value> = resp.take(0).unwrap();
+        let info = info.expect("INFO FOR DB object");
+        let tables = info
+            .get("tables")
+            .and_then(serde_json::Value::as_object)
+            .expect("INFO FOR DB tables");
+        assert!(
+            !tables.contains_key("title"),
+            "Store::open at LATEST_SCHEMA_VERSION must not execute 0001_init DDL: {tables:?}"
+        );
+        db.shutdown().await.unwrap();
+    }
 }
