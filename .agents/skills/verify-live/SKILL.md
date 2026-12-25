@@ -23,7 +23,7 @@ Verify `rustarrr` end-to-end without mutating any running `*arr` app, Real-Debri
    Pass `--phases sandbox --live-torrent` for the isolated real-content check alone, or `--keep-sandbox` when diagnosing a failure (delete the `.tmp/verify-live-*` directory by name once done).
 3. **Inspect the JSON report.** Confirm `allPassed: true` and verify every phase's checks:
    - `import`: `dryRunZeroLoss: true`, `durableZeroLoss: true`, `postImportHealthy: true`, `importedProfileCutoffsPreserved: true`, and `shadowMutationGuardBlocked: true` (verifying the `RUSTARRR_SHADOW_MODE=true` error).
-   - `parity`: `oracleExactMatchPct` + `oracleEffectiveParityPct` (separating intentional honest-source/resolution deviations), sampled live Radarr (`radarrCfPct >= 95`, `radarrEffectivePolicyRejectionPct >= 90`, `radarrApprovalParityPct >= 90`) and Sonarr (`sonarrCfPct >= 90`, `sonarrEffectivePolicyRejectionPct >= 85`, `sonarrApprovalParityPct >= 85`) `/api/v3/release` decision parity using `rustarrr_app::engines` with non-empty matched-title and policy-domain approval samples, plus `syntheticAiredGuard` (`unairedRejected: true`, `airedAllowed: true`).
+   - `parity`: `oracleExactMatchPct` + `oracleEffectiveParityPct` (separating intentional honest-source/resolution deviations), sampled live Radarr (`radarrCfPct >= 95`, `radarrEffectivePolicyRejectionPct >= 90`, `radarrApprovalParityPct >= 90`) and Sonarr (`sonarrCfPct >= 90`, `sonarrEffectivePolicyRejectionPct >= 85`, `sonarrApprovalParityPct >= 85`) `/api/v3/release` decision parity using `rustarrr::engines` with non-empty matched-title and policy-domain approval samples, plus `syntheticAiredGuard` (`unairedRejected: true`, `airedAllowed: true`).
    - `shadow`: `grabsIssued: 0`, `feedIndexersOk > 0`, `feedIndexersFailed: 0`, `shadowDiffPersistedRuns: 1`, and outcome-classified counts (`totalIntentionalImprovements`, `totalRegressions`, `byImprovementReason`).
    - `indexers`: every built-in (`knaben`, `subsplease`) and Cardigann v12 YAML (`yts`, `nyaasi`, `thepiratebay`, `limetorrents`) indexer reports `reachable: true`, `searchOk: true`, and `hits > 0`.
    - `meta`: movies resolve to `tmdb:*`, series resolve to `tvdb:*`, anime resolves AniList-first (`anilist:*`) with Fribb cross-IDs preserved, and `library.add` + `title.get` populate episodes and `airedEpisodeCount`.
@@ -33,4 +33,4 @@ Verify `rustarrr` end-to-end without mutating any running `*arr` app, Real-Debri
 
 ## Runner options
 
-Run `nu scripts/verify-live.nu --help` for flags (`--phases`, `--live-torrent`, `--torrent-path`, `--skip-build`, `--keep-sandbox`). The Nushell runner orchestrates `rustarrr`, `rustarrr-oracle`, `ffmpeg`, and `crates/rustarrr-app/examples/live_verify.rs`.
+Run `nu scripts/verify-live.nu --help` for flags (`--phases`, `--live-torrent`, `--torrent-path`, `--skip-build`, `--keep-sandbox`). The Nushell runner orchestrates `rustarrr`, `rustarrr-oracle`, `ffmpeg`, and `crates/rustarrr/examples/live_verify.rs`.

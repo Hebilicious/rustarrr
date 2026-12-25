@@ -43,7 +43,7 @@ rustarrr health
 <summary>Or install and run from source with Cargo</summary>
 
 ```sh title="Server"
-cargo install --git https://github.com/Hebilicious/rustarrr --locked rustarrr-app
+cargo install --git https://github.com/Hebilicious/rustarrr --locked rustarrr
 mkdir -p media downloads
 RUSTARRR_DB_PATH=./rustarrr.db \
 RUSTARRR_API_TOKEN="${RUSTARRR_API_TOKEN:?Set a token}" \

@@ -12,22 +12,22 @@ use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use chrono::{NaiveDate, Utc};
 use reqwest::Client;
-use rustarrr_app::engines::{
+use rustarrr::engines::{
     ReleaseEvalContext, build_scoring_engine, build_unified_scoring_engine,
     default_native_anime_profile_record, default_native_media_profile_record,
     default_native_rule_packs, derive_existing_release, evaluate_release_for_title_with_context,
     profile_record_to_effective_profile, profile_record_to_policy_profile,
 };
-use rustarrr_app::scheduler::run_aired_episode_check_once;
-use rustarrr_app::schema::{
+use rustarrr::scheduler::run_aired_episode_check_once;
+use rustarrr::schema::{
     LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind, ProfileSetInput,
     SubtitleCheckInput, SubtitleGetInput, SubtitleSyncInput, SubtitleSyncMode,
 };
-use rustarrr_app::shadow::{
+use rustarrr::shadow::{
     LegacyAction, LegacyDecision, ShadowAppScope, ShadowCycleConfig, build_shadow_diff_report,
 };
-use rustarrr_app::surfaces::{TARGET_API, run_daemon_serve};
-use rustarrr_app::{
+use rustarrr::surfaces::{TARGET_API, run_daemon_serve};
+use rustarrr::{
     AppContext, AppEndpointConfig, AuthContext, RustarrrConfig, SCOPE_ADMIN, SCOPE_MEDIA_READ,
     SCOPE_MEDIA_WRITE, build_app, render_config_schema, run_shadow_cycle,
 };
@@ -962,7 +962,7 @@ async fn verify_daemon_surfaces_ready(
         && call_body.contains("\\\"ready\\\":true")
         || (init_ok && call_body.contains(media_file_id) && call_body.contains("\"ready\":true"));
 
-    let capnp_srv = rustarrr_app::surfaces::capnp_server(Arc::clone(app), Arc::clone(ctx));
+    let capnp_srv = rustarrr::surfaces::capnp_server(Arc::clone(app), Arc::clone(ctx));
     let capnp_served = acid_cat_core::capnp::serve(
         capnp_srv,
         acid_cat_core::capnp::ServeOptions {
@@ -1068,7 +1068,7 @@ async fn verify_import_subtitles_and_surfaces(
         let _ = run_daemon_serve(
             daemon_app,
             daemon_ctx,
-            rustarrr_app::schema::DaemonServeInput {
+            rustarrr::schema::DaemonServeInput {
                 host: Some("127.0.0.1".to_owned()),
                 port: Some(0),
                 capnp_port: None,

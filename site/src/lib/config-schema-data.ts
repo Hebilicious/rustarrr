@@ -53,7 +53,7 @@ const escapeCell = (text: string): string => text.replaceAll("|", "\\|");
 export const renderConfigurationMarkdown = async (repositoryRoot: string): Promise<string> => {
   const [schemaRaw, configRs] = await Promise.all([
     readFile(join(repositoryRoot, "catalog/rustarrr.config.schema.json"), "utf8"),
-    readFile(join(repositoryRoot, "crates/rustarrr-app/src/config.rs"), "utf8"),
+    readFile(join(repositoryRoot, "crates/rustarrr/src/config.rs"), "utf8"),
   ]);
 
   const schema = JSON.parse(schemaRaw) as ConfigSchema;

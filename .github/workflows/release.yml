@@ -144,7 +144,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: moon run rustarrr-app:build-release -- --target "$TARGET"
+        run: moon run rustarrr:build-release -- --target "$TARGET"
 
       - name: Package release archive
         shell: bash

@@ -11,12 +11,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
 use proptest::prelude::*;
-use rustarrr_app::AppContext;
-use rustarrr_app::config::{RedactedUrl, RustarrrConfig, StreamsSectionConfig};
-use rustarrr_app::schema::{CachedStream, StreamFindFailure, StreamFindInput, TitleFindInput};
-use rustarrr_app::streams::{
-    StreamAddon, StreamResolver, normalize_imdb_id, parse_human_size_bytes,
-};
+use rustarrr::AppContext;
+use rustarrr::config::{RedactedUrl, RustarrrConfig, StreamsSectionConfig};
+use rustarrr::schema::{CachedStream, StreamFindFailure, StreamFindInput, TitleFindInput};
+use rustarrr::streams::{StreamAddon, StreamResolver, normalize_imdb_id, parse_human_size_bytes};
 use rustarrr_domain::{
     DownloadClient, DownloadProtocol, Episode, ExtensionError, ExternalIds,
     MediaKind as DomainMediaKind, MetadataMatch, MetadataQuery, MetadataSource, Season, Title,
@@ -1179,7 +1177,7 @@ async fn title_find_joins_library_status_resolves_missing_imdb_and_bounds_concur
     let pre_search = base_ctx
         .title_find(TitleFindInput {
             query: "Horizon Three".to_owned(),
-            kind: Some(rustarrr_app::schema::MediaKind::Movie),
+            kind: Some(rustarrr::schema::MediaKind::Movie),
             year: None,
             limit: Some(5),
         })
@@ -1501,7 +1499,7 @@ async fn title_find_probe_timeout_preserves_stalled_addon_health_and_recovers() 
         Duration::from_secs(10),
         ctx.title_find(TitleFindInput {
             query: "Stall".to_owned(),
-            kind: Some(rustarrr_app::schema::MediaKind::Movie),
+            kind: Some(rustarrr::schema::MediaKind::Movie),
             year: None,
             limit: Some(5),
         }),
@@ -1534,7 +1532,7 @@ async fn title_find_probe_timeout_preserves_stalled_addon_health_and_recovers() 
         Duration::from_secs(10),
         ctx.title_find(TitleFindInput {
             query: "Stall".to_owned(),
-            kind: Some(rustarrr_app::schema::MediaKind::Movie),
+            kind: Some(rustarrr::schema::MediaKind::Movie),
             year: None,
             limit: Some(5),
         }),
@@ -1816,7 +1814,7 @@ async fn title_find_probe_timeout_preserves_debrid_failure_during_subsequent_sta
         Duration::from_secs(10),
         ctx.title_find(TitleFindInput {
             query: "Debrid Cancel".to_owned(),
-            kind: Some(rustarrr_app::schema::MediaKind::Movie),
+            kind: Some(rustarrr::schema::MediaKind::Movie),
             year: None,
             limit: Some(5),
         }),

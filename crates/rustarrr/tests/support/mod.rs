@@ -14,8 +14,8 @@ use axum::{
     routing::{delete, get, post},
 };
 use chrono::{Duration, Utc};
-use rustarrr_app::AppContext;
-use rustarrr_app::schema::CachedStream;
+use rustarrr::AppContext;
+use rustarrr::schema::CachedStream;
 use rustarrr_domain::{
     AudioStreamInfo, DownloadClient, DownloadItem, DownloadProtocol, DownloadState, ExtensionError,
     ExternalIds, Indexer, IndexerQuery, IndexerRelease, MediaFile, MediaKind, MediaProbeSummary,

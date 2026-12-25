@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use acid_cat_core::{Kind, Outcome, Session};
-use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI, TARGET_MCP};
-use rustarrr_app::{
+use rustarrr::surfaces::{TARGET_API, TARGET_CLI, TARGET_MCP};
+use rustarrr::{
     AppContext, AuthContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, build_app,
     render_catalog, render_config_schema,
 };

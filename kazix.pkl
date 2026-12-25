@@ -32,7 +32,7 @@ packages {
           "rustarrr-download",
           "rustarrr-import",
           "rustarrr-subtitles",
-          "rustarrr-app",
+          "rustarrr",
           "rustarrr-oracle"
         )) {
           new CargoLockVersionFile {
