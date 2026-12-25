@@ -12,20 +12,20 @@ rustarrr combines those jobs into one headless Rust program with no built-in web
 - **CLI** (`rustarrr ...`) for terminal use, scripts and cron jobs
 - **MCP** (`rustarrr mcp` over stdio or `POST /mcp` over Streamable HTTP) for Claude, Codex and Cursor
 - **HTTP JSON** (`POST /api/capabilities/{name}`) for webhooks and external tools
-- **Cap'n Proto RPC** for low-overhead typed clients
+- **Cap'n Proto RPC** when a Cap'n Proto port (`--capnpPort` / `RUSTARRR_CAPNP_PORT`) is configured
 
 ## Daemon vs standalone CLI
 
 There are two ways to run `rustarrr`:
 
 - **Server mode (`rustarrr serve`)** owns the persistent database, runs autonomous background loops (RSS checks, aired-episode searches, download progress polling, staged imports, subtitle verification and backoff recovery), and serves HTTP, MCP and Cap'n Proto on the configured bind address.
-- **Client mode (`RUSTARRR_URL` + `RUSTARRR_TOKEN`)** forwards CLI commands and `rustarrr mcp` calls to the running server without touching the database file directly.
+- **Client mode (`RUSTARRR_URL` + `RUSTARRR_TOKEN`)** forwards CLI commands and `rustarrr mcp` calls to the running server. Keep `RUSTARRR_DB_PATH` unset on the client so it does not open the server's local database file.
 
-Standalone one-off operations like `rustarrr migrate import` run directly against `RUSTARRR_DB_PATH` with `RUSTARRR_URL` unset before starting the server.
+Standalone one-off operations like `rustarrr migrate import` run directly against `RUSTARRR_DB_PATH` with `RUSTARRR_CONFIG` (or `--config`) set and `RUSTARRR_URL` unset before starting the server.
 
 ## Storage & live events
 
-State lives in an embedded SurrealDB database (`surrealkv://` by default, or an external SurrealDB server over WebSocket). Titles, seasons, episodes, releases, downloads, media files and subtitles are connected with graph relations so queries like [4-place deletion](/docs/downloads-and-imports/#four-place-deletion) traverse lineage directly instead of guessing from filenames.
+Set `RUSTARRR_DB_PATH` (or `[database].path`) to store state in an embedded SurrealDB database (`surrealkv://`), or `RUSTARRR_DB_URL` for an external SurrealDB server over WebSocket. Without either setting, rustarrr starts in ephemeral memory mode. Titles, seasons, episodes, releases, downloads, media files and subtitles are connected with graph relations so queries like [4-place deletion](/docs/downloads-and-imports/#four-place-deletion) traverse lineage directly instead of guessing from filenames.
 
 Every state transition commits its durable rows and an event log entry atomically. Subscribers listening with `rustarrr watch <event>` receive live updates without polling loops.
 

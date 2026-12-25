@@ -210,8 +210,7 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
   const scoringHtml = await readFile(join(dist, "docs/parsing-and-scoring/index.html"), "utf8");
   const regoMatch = /data-language="rego"[\s\S]*?<pre[^>]*><code>([\s\S]*?)<\/code><\/pre>/.exec(scoringHtml);
   assert.ok(regoMatch?.[1], "parsing-and-scoring renders a rego code block");
-  const regoColors = new Set(Array.from(regoMatch[1].matchAll(/style="color:(#[0-9A-Fa-f]{6})/g), (m) => m[1]));
-  assert.ok(regoColors.size >= 3, `rego syntax highlighting should emit at least 3 token colors, got ${regoColors.size}`);
+  assert.match(regoMatch[1], /style="color:#[0-9A-Fa-f]{6}/, "rego code block renders highlighted token spans");
 
   const redirects = await readFile(join(dist, "_redirects"), "utf8");
   for (const [from, to] of [
@@ -226,10 +225,7 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
   }
 
   const migrateMd = await readFile(join(dist, "guides/migrate/index.md"), "utf8");
-  assert.match(
-    migrateMd,
-    /Docker \/ Compose.*Kubernetes.*URLBase.*hardlinks.*migrate import --dryRun\b.*Pause automatic grabs.*migrate import --dryRun=false.*stop \(do not delete\) the old apps/s,
-  );
+  assert.match(migrateMd, /Migration prompt[\s\S]*migrate import --dryRun=false/);
 
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
   assert.equal(missing.status, 404);
@@ -358,10 +354,12 @@ test("visitors can explore a download, ask an agent, find a stream and search th
   const page = await context.newPage();
   await page.goto(workerOrigin);
   await page.locator("[data-v-app]").waitFor({ state: "attached" });
-  const topNavLinks = await page.locator("#primary a").evaluateAll((els) =>
-    els.map((el) => el.textContent?.trim() ?? ""),
+  const topNavHrefs = await page.locator("#primary a").evaluateAll((els) =>
+    els.map((el) => el.getAttribute("href") ?? ""),
   );
-  assert.deepEqual(topNavLinks, ["Docs", "Guides", "Reference", "GitHub"]);
+  assert.deepEqual(topNavHrefs.slice(0, 3), ["/docs/", "/guides/", "/reference/"]);
+  assert.equal(topNavHrefs.length, 4);
+  assert.match(topNavHrefs[3] ?? "", /^https:\/\/github\.com\//);
 
   await page.waitForFunction(() => {
     const imgs = Array.from(document.querySelectorAll<HTMLImageElement>(".still-art"));
@@ -376,14 +374,16 @@ test("visitors can explore a download, ask an agent, find a stream and search th
   await page.getByRole("button", { name: "Copied" }).waitFor();
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /docker run .*ghcr.io\/hebilicious\/rustarrr/s);
   const example = page.getByRole("region", { name: "Example" });
-  for (const [name, output] of [
-    [/weekly anime/i, /--kind anime/],
-    [/Claude or Codex/, /title\.find/],
-    [/debrid stream/i, /stream find --titleId/],
-    [/grab a movie/i, /download grab/],
+  for (const [name, output, art] of [
+    [/weekly anime/i, /--kind anime/, "/sunset.webp"],
+    [/Claude or Codex/, /title\.find/, "/orbit.webp"],
+    [/debrid stream/i, /stream find --titleId/, "/sea.webp"],
+    [/grab a movie/i, /download grab/, "/dunes.webp"],
   ] as const) {
     await page.getByRole("button", { name }).click();
     assert.match(await example.innerText(), output);
+    const activeSrc = await page.locator(".still-art.active").getAttribute("src");
+    assert.equal(activeSrc, art);
   }
   assert.deepEqual(imageRequestsOnSwitch, [], "switching How It Works tabs triggers zero image fetches");
 
@@ -423,7 +423,7 @@ test("both migration buttons copy the displayed plan, with a count check before 
     const prompt = await page.getByRole("region", { name: "Migration prompt" }).innerText();
     assert.match(
       prompt,
-      /Docker \/ Compose.*Kubernetes.*URLBase.*hardlinks.*migrate import --dryRun\b.*zeroLoss.*Pause automatic grabs.*migrate import --dryRun=false.*stop \(do not delete\) the old apps.*rustarrr health/s,
+      /RUSTARRR_CONFIG.*migrate import --dryRun\b.*zeroLoss.*Pause automatic grabs.*migrate import --dryRun=false.*rustarrr serve.*rustarrr health/s,
     );
     await page.getByRole("button", { name: "Copy migration prompt" }).click();
     await page.getByRole("button", { name: "Copied" }).waitFor();

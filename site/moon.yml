@@ -67,6 +67,7 @@ tasks:
     args: ["-p", "."]
     inputs:
       - "src/**/*.ts"
+      - "src/**/*.json"
       - "scripts/**/*.ts"
       - "test/**/*.ts"
       - "cssforge.config.ts"

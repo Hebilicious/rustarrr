@@ -40,14 +40,14 @@
           "details": "Autonomous RSS/wanted checks, persisted blocklist entries, and full candidate evaluation history per grab."
         },
         {
-          "feature": "Atomic staged import, hardlinks & Jellyfin rescan",
+          "feature": "Staged import, hardlinks & Jellyfin rescan",
           "status": "supported",
-          "details": "Verifies media streams with mediaprobe before moving/hardlinking into the library root and notifies Jellyfin."
+          "details": "Verifies media streams with mediaprobe before staging into the library root and notifying Jellyfin. Daemon imports move-and-clean; manual import.run also supports hardlink mode on a shared filesystem."
         },
         {
           "feature": "4-place deletion (DB, disk, media server, active transfer)",
           "status": "improved",
-          "details": "Single atomic library remove --deleteFiles command removes the title record, files on disk, Jellyfin entry, and active download."
+          "details": "Single library remove --deleteFiles command coordinates cancelling active downloads, deleting files on disk, removing the Jellyfin item, and deleting DB lineage, returning PartialDelete with per-target status on failure for safe retry."
         },
         {
           "feature": "Plex / Emby native notifications",
@@ -175,7 +175,7 @@
         {
           "feature": "Built-in BitTorrent engine (librqbit)",
           "status": "supported",
-          "details": "In-process BitTorrent transfers with move-and-clean default and configurable seeding limits."
+          "details": "In-process BitTorrent transfers with a move-and-clean workflow after import."
         },
         {
           "feature": "External qBittorrent client",
