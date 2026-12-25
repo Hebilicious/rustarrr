@@ -3,11 +3,11 @@ import CopyButton from "./CopyButton.vue";
 
 const prompt = `Migrate my library to rustarrr. Inspect running Radarr, Sonarr, Prowlarr and Bazarr instances read-only. Confirm which apps I use. Keep keys in local environment variables and never print secrets.
 
-Back up settings. Create rustarrr.toml with the source URLs, existing media paths and a new persistent database. Set RUSTARRR_CONFIG to that file, unset RUSTARRR_URL and run rustarrr migrate import --dryRun.
+Back up settings. Create rustarrr.toml with the source URLs, existing media paths and a new persistent database. Set RUSTARRR_CONFIG and RUSTARRR_DB_PATH, unset RUSTARRR_URL and run rustarrr migrate import --dryRun.
 
 Compare movie, series, profile and indexer counts with each app. Show warnings. Stop unless zeroLoss is true, nothing is missing and I approve.
 
-Run rustarrr migrate import --dryRun=false and recheck counts. Ask before switching servers. Point a separate CLI at the new server with RUSTARRR_URL and RUSTARRR_TOKEN. Run rustarrr health and test each indexer. Keep my old data for rollback.`;
+Pause automatic grabs in the old apps, run rustarrr migrate import --dryRun=false and recheck counts. Ask before switching over. Then stop the old apps, start rustarrr with the same database and config, point a separate CLI at it with RUSTARRR_URL and RUSTARRR_TOKEN, run rustarrr health and test each indexer. Keep my old data for rollback.`;
 </script>
 
 <template>

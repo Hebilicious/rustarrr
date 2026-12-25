@@ -52,7 +52,7 @@ Any client with Streamable HTTP support can send `POST /mcp` with a bearer token
 
 Restart your client. Ask it to call `health.get`, then try one of these prompts.
 
-> Find Dune from 2021. Show me the top three 1080p releases with file sizes. Ask before downloading.
+> Find Dune from 2021, add it unmonitored and show me the top three 1080p releases with file sizes. Ask before downloading.
 
 > Check my library for episodes missing English subtitles. Show me which files have an embedded track.
 

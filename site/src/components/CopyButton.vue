@@ -4,18 +4,29 @@ import { onUnmounted, ref } from "vue";
 const props = defineProps<{ text: string; label: string; compact?: boolean }>();
 const status = ref("");
 let timer: ReturnType<typeof setTimeout> | undefined;
+let mounted = true;
+let attempt = 0;
 
 async function copy() {
+  const id = ++attempt;
   clearTimeout(timer);
+  let nextStatus = "Copied";
   try {
     await navigator.clipboard.writeText(props.text);
-    status.value = "Copied";
   } catch {
-    status.value = "Select and copy manually";
+    nextStatus = "Select and copy manually";
   }
-  timer = setTimeout(() => { status.value = ""; }, 2400);
+  if (!mounted || id !== attempt) return;
+  status.value = nextStatus;
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    if (mounted && id === attempt) status.value = "";
+  }, 2400);
 }
-onUnmounted(() => clearTimeout(timer));
+onUnmounted(() => {
+  mounted = false;
+  clearTimeout(timer);
+});
 </script>
 
 <template>

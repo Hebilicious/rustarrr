@@ -204,6 +204,9 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     assert.match(redirects, new RegExp(`^${from}\\s+${to}\\s+301$`, "m"));
   }
 
+  const migrateMd = await readFile(join(dist, "guides/migrate/index.md"), "utf8");
+  assert.match(migrateMd, /migrate import --dryRun\b.*Pause automatic grabs.*migrate import --dryRun=false.*stop the old apps/s);
+
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
   assert.equal(missing.status, 404);
 });
@@ -359,7 +362,7 @@ test("both migration buttons copy the displayed plan, with a count check before 
     await page.goto(workerOrigin + path);
     await page.locator("[data-v-app]").waitFor({ state: "attached" });
     const prompt = await page.getByRole("region", { name: "Migration prompt" }).innerText();
-    assert.match(prompt, /migrate import --dryRun\b.*zeroLoss.*migrate import --dryRun=false.*rustarrr health/s);
+    assert.match(prompt, /migrate import --dryRun\b.*zeroLoss.*Pause automatic grabs.*migrate import --dryRun=false.*stop the old apps.*rustarrr health/s);
     await page.getByRole("button", { name: "Copy migration prompt" }).click();
     await page.getByRole("button", { name: "Copied" }).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);

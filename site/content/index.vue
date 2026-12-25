@@ -44,15 +44,15 @@ const journeys = [
   },
   {
     title: "Track a weekly anime", art: "sunset", label: "Anime", guide: "/guides/downloading/#follow-a-weekly-show",
-    command: 'rustarrr library add --kind anime --titleId anilist:21 --name "One Piece" --monitored',
+    command: 'rustarrr library add --kind anime --titleId anilist:21 --name "One Piece" --profileId native-anime --monitored',
     detail: "Follow the series once. When a new episode airs, rustarrr looks for a release that meets your quality rules.",
     result: "Episode imported · English subtitles verified",
   },
   {
     title: "Ask Claude or Codex", art: "orbit", label: "AI assistant", guide: "/guides/agents/",
-    command: "Find Dune from 2021 and show me the best 1080p copy. Ask before downloading.",
-    detail: "I checked your library with title.find and compared releases with download.releases. Download the Blu-ray copy?",
-    result: "1080p Blu-ray · Ready for your approval",
+    command: "Find Dune from 2021, add it unmonitored and show me the best 1080p copy. Ask before downloading.",
+    detail: "I looked it up with title.find, added it unmonitored via library.add and compared copies with download.releases. Grab the 1080p Blu-ray?",
+    result: "1080p Blu-ray · Waiting for your approval",
   },
   {
     title: "Instant debrid stream", art: "sea", label: "Stream", guide: "/guides/downloading/#stream-without-importing",

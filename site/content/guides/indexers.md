@@ -12,7 +12,7 @@ rustarrr indexer add --name Knaben --definition knaben
 rustarrr indexer add --name SubsPlease --definition subsplease
 ```
 
-For other public sites, rustarrr fetches the definition at runtime. Set `RUSTARRR_CARDIGANN_CACHE_DIR` to a writable folder to cache definitions. Try `nyaasi`, `yts`, `thepiratebay` or `limetorrents`.
+For other public sites, rustarrr fetches the definition at runtime. Set `RUSTARRR_CARDIGANN_CACHE_DIR` to a writable folder to cache definitions. Try `nyaasi`, `1337x`, `thepiratebay` or `limetorrents`.
 
 ```sh
 rustarrr indexer add --name Nyaa --definition nyaasi

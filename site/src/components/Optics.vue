@@ -1,6 +1,9 @@
 <script setup lang="ts" vapor>
 import { onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 
+type Lens = ReturnType<typeof import("../lib/optics.ts").createLens>;
+type MachineState = "idle" | "loading" | "running" | "paused" | "context_lost" | "failed" | "disposed";
+
 const canvas = useTemplateRef<HTMLCanvasElement>("optic");
 const stage = ref(3);
 const live = ref(false);
@@ -11,75 +14,140 @@ let cleanup: (() => void) | undefined;
 onMounted(() => {
   const element = canvas.value!;
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let lens: ReturnType<typeof import("../lib/optics.ts").createLens> | undefined;
+  let state: MachineState = "idle";
+  let lens: Lens | undefined;
   let frame = 0, seconds = 0, last = 0, x = 0, y = 0;
-  let visible = false, disposed = false, lost = false;
-  function point(event: PointerEvent) {
-    if (!visible || !live.value || paused.value) return;
-    const rect = element.getBoundingClientRect();
-    x = Math.max(-1, Math.min(1, 2*(event.clientX-rect.left)/rect.width-1));
-    y = Math.max(-1, Math.min(1, 2*(event.clientY-rect.top)/rect.height-1));
+  let visible = false;
+
+  function stopFrame() {
+    cancelAnimationFrame(frame);
+    frame = 0;
   }
+
+  function point(event: PointerEvent) {
+    if (state !== "running" || !live.value) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    x = Math.max(-1, Math.min(1, 2 * (event.clientX - rect.left) / rect.width - 1));
+    y = Math.max(-1, Math.min(1, 2 * (event.clientY - rect.top) / rect.height - 1));
+  }
+
   function animate(timestamp: number) {
-    if (!lens) return;
-    if (timestamp - last >= 1000/45) {
-      seconds += Math.min(.08, (timestamp-last)/1000);
+    if (state !== "running" || !lens) return;
+    if (timestamp - last >= 1000 / 45) {
+      seconds += Math.min(.08, (timestamp - last) / 1000);
       last = timestamp;
       stage.value = lens.draw(seconds, x, y);
       live.value = true;
     }
     frame = requestAnimationFrame(animate);
   }
-  async function update() {
-    cancelAnimationFrame(frame);
-    if (motion.matches || !visible || document.hidden || lost) {
-      if (motion.matches) {
-        live.value = paused.value = false;
+
+  function canRun() {
+    return visible && !motion.matches && !document.hidden && !paused.value;
+  }
+
+  async function sync() {
+    if (state === "disposed" || state === "failed" || state === "context_lost") return;
+
+    if (motion.matches) {
+      stopFrame();
+      state = "idle";
+      live.value = false;
+      paused.value = false;
+      stage.value = 3;
+      return;
+    }
+
+    if (!visible || document.hidden) {
+      stopFrame();
+      if (state === "running") state = "idle";
+      return;
+    }
+
+    if (paused.value) {
+      stopFrame();
+      if (state === "running" || state === "idle") state = "paused";
+      return;
+    }
+
+    if (lens) {
+      if (state !== "running") {
+        state = "running";
+        frame = requestAnimationFrame(animate);
+      }
+      return;
+    }
+
+    if (state === "loading") return;
+    state = "loading";
+    try {
+      const { createLens } = await import("../lib/optics.ts");
+      if (state !== "loading") return;
+      const gl = element.getContext("webgl2", { alpha: true, antialias: true });
+      if (!gl) {
+        state = "failed";
+        return;
+      }
+      lens = createLens(element, gl);
+    } catch {
+      if (state === "loading") {
+        state = "failed";
+        live.value = false;
+        paused.value = false;
         stage.value = 3;
       }
       return;
     }
-    if (paused.value) return;
-    if (!lens) {
-      const { createLens } = await import("../lib/optics.ts");
-      if (disposed || !visible || motion.matches || document.hidden || lens) return;
-      const gl = element.getContext("webgl2", { alpha: true, antialias: true });
-      if (!gl) return;
-      lens = createLens(element, gl);
+
+    if (!canRun()) {
+      state = paused.value ? "paused" : "idle";
+      return;
     }
+    state = "running";
     frame = requestAnimationFrame(animate);
   }
-  function contextLost() {
-    cancelAnimationFrame(frame);
-    lost = true;
-    live.value = paused.value = false;
+
+  function contextLost(event: Event) {
+    event.preventDefault();
+    stopFrame();
+    lens?.dispose();
+    lens = undefined;
+    if (state !== "disposed" && state !== "failed") state = "context_lost";
+    live.value = false;
+    paused.value = false;
     stage.value = 3;
   }
+
   function contextRestored() {
-    lost = false;
-    void update();
+    if (state !== "context_lost") return;
+    state = "idle";
+    void sync();
   }
-  watch(paused, update);
+
+  watch(paused, () => void sync());
   element.addEventListener("webglcontextlost", contextLost);
   element.addEventListener("webglcontextrestored", contextRestored);
   const observer = new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting;
-    void update();
+    visible = entry?.isIntersecting ?? false;
+    void sync();
   });
   observer.observe(element);
   document.addEventListener("pointermove", point);
-  document.addEventListener("visibilitychange", update);
-  motion.addEventListener("change", update);
+  document.addEventListener("visibilitychange", sync);
+  motion.addEventListener("change", sync);
+
   cleanup = () => {
-    disposed = true;
-    cancelAnimationFrame(frame);
+    state = "disposed";
+    stopFrame();
     observer.disconnect();
     element.removeEventListener("webglcontextlost", contextLost);
     element.removeEventListener("webglcontextrestored", contextRestored);
     document.removeEventListener("pointermove", point);
-    document.removeEventListener("visibilitychange", update);
-    motion.removeEventListener("change", update);
+    document.removeEventListener("visibilitychange", sync);
+    motion.removeEventListener("change", sync);
     lens?.dispose();
+    lens = undefined;
   };
 });
 onUnmounted(() => cleanup?.());
