@@ -37,25 +37,25 @@ docker run -d --name rustarrr \\
   ghcr.io/hebilicious/rustarrr:latest`;
 const journeys = [
   {
-    title: "Find & grab a movie", art: "dunes", label: "Movie", guide: "/guides/downloading/",
+    title: "Find & grab a movie", art: "dunes", label: "Movie", guide: "/guides/",
     command: 'rustarrr find "Dune" --year 2021',
     detail: "Add the movie, compare releases and use rustarrr download grab to start the transfer.",
     result: "File verified · Jellyfin library refreshed",
   },
   {
-    title: "Track a weekly anime", art: "sunset", label: "Anime", guide: "/guides/downloading/#follow-a-weekly-show",
+    title: "Track a weekly anime", art: "sunset", label: "Anime", guide: "/guides/follow-weekly-anime/",
     command: 'rustarrr library add --kind anime --titleId anilist:21 --name "One Piece" --profileId native-anime --monitored',
     detail: "Follow the series once. When a new episode airs, rustarrr looks for a release that meets your quality rules.",
     result: "Episode imported · English subtitles verified",
   },
   {
-    title: "Ask Claude or Codex", art: "orbit", label: "AI assistant", guide: "/guides/agents/",
+    title: "Ask Claude or Codex", art: "orbit", label: "AI assistant", guide: "/guides/use-with-ai-agents/",
     command: "Find Dune from 2021, add it unmonitored and show me the best 1080p copy. Ask before downloading.",
     detail: "I looked it up with title.find, added it unmonitored via library.add and compared copies with download.releases. Grab the 1080p Blu-ray?",
     result: "1080p Blu-ray · Waiting for your approval",
   },
   {
-    title: "Instant debrid stream", art: "sea", label: "Stream", guide: "/guides/downloading/#stream-without-importing",
+    title: "Instant debrid stream", art: "sea", label: "Stream", guide: "/guides/real-debrid-and-streams/",
     command: "rustarrr stream find --titleId tt1160419",
     detail: "Check your Stremio addons for a cached link. Open it in your player without waiting for a local download.",
     result: "Cached stream found · Ready to play",
@@ -83,7 +83,7 @@ usePageBehaviors();
             </p>
             <div class="hero-actions">
               <a class="btn primary" href="/guides/">Get started <span aria-hidden="true">→</span></a>
-              <a class="btn secondary" href="/guides/migrate/">Migrate from *arr</a>
+              <a class="btn secondary" href="/guides/migrate-from-arr/">Migrate from *arr</a>
             </div>
             <div class="docker-command">
               <span aria-hidden="true">$</span>
@@ -159,7 +159,7 @@ usePageBehaviors();
             <p class="eyebrow"><i aria-hidden="true"></i>Migrate from *arr</p>
             <h2>Keep your <br><em>library.</em></h2>
             <p class="migration-copy">Paste the prompt into Claude Code, Codex or Cursor. Check your titles, profiles and indexers before you switch.</p>
-            <a class="manual" href="/guides/migrate/">Follow the manual guide <span aria-hidden="true">→</span></a>
+            <a class="manual" href="/guides/migrate-from-arr/">Follow the manual guide <span aria-hidden="true">→</span></a>
           </div>
           <MigrationPrompt/>
         </div>

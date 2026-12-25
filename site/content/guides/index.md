@@ -1,13 +1,13 @@
 ---
-title: Getting started
-description: Start rustarrr, connect an indexer and download your first movie.
+title: Download your first movie
+description: Start rustarrr with Docker or Cargo, connect an indexer and download your first movie end to end.
 ---
 
-## Run with Docker
+## 1. Start the server
 
-Run this from a folder your player can read. Keep this terminal open. The command uses your existing API token or generates one with OpenSSL.
+Run this from a directory your media player can read. It generates a fresh API token if `RUSTARRR_API_TOKEN` is unset and starts rustarrr with persistent storage and built-in BitTorrent enabled.
 
-```sh title="Terminal"
+```sh title="Docker"
 export RUSTARRR_API_TOKEN
 [ -n "${RUSTARRR_API_TOKEN:-}" ] ||
   RUSTARRR_API_TOKEN=$(openssl rand -hex 32)
@@ -27,7 +27,7 @@ docker run -d --name rustarrr \
   ghcr.io/hebilicious/rustarrr:latest
 ```
 
-Use the CLI inside the container for the rest of this guide. This shell function sends commands to the running server.
+Define a shell helper so the remaining commands talk to the running container:
 
 ```sh
 rustarrr() {
@@ -39,14 +39,11 @@ rustarrr() {
 rustarrr health
 ```
 
-Skip to [adding an indexer](#add-an-indexer) if the server is healthy.
-
-## Or run from source
-
-From a [source checkout](https://github.com/Hebilicious/rustarrr), install the CLI with Cargo. Set `RUSTARRR_API_TOKEN` to the same fresh secret in both terminals.
+<details>
+<summary>Or install and run from source with Cargo</summary>
 
 ```sh title="Server"
-cargo install --path crates/rustarrr-app --locked
+cargo install --git https://github.com/Hebilicious/rustarrr --locked rustarrr-app
 mkdir -p media downloads
 RUSTARRR_DB_PATH=./rustarrr.db \
 RUSTARRR_API_TOKEN="${RUSTARRR_API_TOKEN:?Set a token}" \
@@ -62,27 +59,29 @@ export RUSTARRR_TOKEN="$RUSTARRR_API_TOKEN"
 rustarrr health
 ```
 
-## Add an indexer
+</details>
 
-An indexer finds copies of a movie to download. Start with Knaben or [connect your own tracker](/guides/indexers/).
+## 2. Add a public indexer
+
+Start with the built-in Knaben indexer (see the [Indexers docs](/docs/indexers/) to add Cardigann or private Torznab trackers):
 
 ```sh
 rustarrr indexer add --name Knaben --definition knaben
-rustarrr find "Big Buck Bunny" --kind movie --year 2008
 ```
 
-## Download a movie
+## 3. Find and grab a movie
 
-Copy the matching `titleId` into the first line. Add the movie to your library, then check which releases meet your quality rules.
+Search for a title, add it to your library, inspect scored releases and grab the copy you want:
 
 ```sh
+rustarrr find "Big Buck Bunny" --kind movie --year 2008
 id="tmdb:10378"
 rustarrr library add --titleId "$id" --kind movie \
   --name "Big Buck Bunny" --year 2008
-rustarrr download releases --titleId "$id"
+rustarrr download releases --titleId "$id" --includeRejected
 ```
 
-Choose a release you have permission to download. Replace `GUID` with its `releaseGuid`.
+Replace `GUID` with the `releaseGuid` of a release you have permission to download:
 
 ```sh
 rustarrr download grab --titleId "$id" --releaseGuid "GUID"
@@ -90,4 +89,4 @@ rustarrr download list
 rustarrr status --titleId "$id"
 ```
 
-After the transfer, rustarrr verifies the file and imports it into `media`. Point your player at that folder. If you use Jellyfin, set `RUSTARRR_JELLYFIN_URL` and `RUSTARRR_JELLYFIN_API_KEY` on the server for automatic rescans.
+When the transfer finishes, rustarrr verifies the file with `mediaprobe` and imports it into `media`. Point your media player there (or set `RUSTARRR_JELLYFIN_URL` and `RUSTARRR_JELLYFIN_API_KEY` on the server for automatic Jellyfin rescans).
