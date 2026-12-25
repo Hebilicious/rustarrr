@@ -245,8 +245,10 @@ test("every route renders with zero console errors, zero hydration warnings, and
           if (sessionValue > maxSession) maxSession = sessionValue;
         }
       });
-      observer.observe({ type: "layout-shift", buffered: true });
-      win.__rustarrrClsReady = true;
+      if (Array.isArray(PerformanceObserver.supportedEntryTypes) && PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+        observer.observe({ type: "layout-shift", buffered: true });
+        win.__rustarrrClsReady = true;
+      }
       win.__rustarrrCls = () => maxSession;
     });
     const page = await context.newPage();
