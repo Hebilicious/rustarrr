@@ -88,5 +88,5 @@ Jellyfin stays the player. `rustarrr` has no web UI and does not transcode or re
 ## Next steps
 
 - [Quick start](/docs/quick-start/) starts the container or binary and connects your first client.
-- [Capabilities & events](/docs/capabilities/) documents all 30 AcidCat capabilities and 8 events.
+- [Capabilities & events](/docs/capabilities/) documents all 29 AcidCat capabilities and 8 events.
 - [Migrating from *arr](/docs/migration/) imports existing Radarr, Sonarr, Prowlarr, and Bazarr state with shadow comparison before cutover.

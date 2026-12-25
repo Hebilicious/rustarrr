@@ -49,18 +49,11 @@ rustarrr --config rustarrr.toml migrate import --dryRun false
 
 `migrate.import` is idempotent. Re-running it reconciles updated counts without duplicating titles or history.
 
-## 4. Run in shadow mode and inspect diffs
+## 4. Run in shadow mode
 
 Start the daemon with `RUSTARRR_SHADOW_MODE=true`. The scheduler polls live feeds on `daemon.shadow_interval_secs` (default `900` seconds), evaluates candidates with `mediaprobe` ground truth, records evaluations in SurrealDB, and blocks grabbing, downloading, importing, deleting, and subtitle writes (`download.grab`, `download.magnet`, `download.cancel`, `library.import`, `library.remove`, `subtitle.get`, and `subtitle.sync`).
 
-Inspect recorded runs and decision differences:
-
-```sh
-rustarrr shadow diff --limit 25
-rustarrr shadow diff --app sonarr --limit 25
-```
-
-Intentional outcome improvements (such as `honest_anime_source`, `multi_season_pack`, `mediaprobe_ground_truth`, `clean_rego_rejection`, `payload_rejected`, and `aired_guard_rejected`) are classified separately from regressions.
+Intentional outcome improvements (such as `honest_anime_source`, `multi_season_pack`, `mediaprobe_ground_truth`, `clean_rego_rejection`, `payload_rejected`, and `aired_guard_rejected`) are classified separately from regressions in internal shadow verification runs (`scripts/verify-live.nu`).
 
 ## 5. Cut over
 

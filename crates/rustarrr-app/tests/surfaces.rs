@@ -40,7 +40,7 @@ use rustarrr_domain::{
 };
 use rustarrr_import::ImportRoots;
 use rustarrr_meta::{MetadataRouter, MetadataRouterConfig, SurrealMetadataCache};
-use rustarrr_store::{ShadowDivergenceRecord, ShadowRunRecord, Store};
+use rustarrr_store::Store;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -202,55 +202,6 @@ async fn context_with_live_fixtures() -> (Arc<AppContext>, Arc<StoreEventBus>, L
     let store = Arc::new(Store::connect_memory().await.expect("connect memory store"));
     let (_, import_src) = seed_fixture_store(&store, &lib_root, &dl_root).await;
     let now = Utc::now();
-    let run = ShadowRunRecord {
-        id: "surface-shadow-run-1".to_owned(),
-        app: "radarr".to_owned(),
-        started_at: now,
-        completed_at: now,
-        candidates_evaluated: 2,
-        matches: 1,
-        divergences: 1,
-        feed_indexers_ok: 1,
-        feed_indexers_failed: 0,
-        feed_errors: Vec::new(),
-        feed_candidates_evaluated: 2,
-        history_replay_candidates_evaluated: 0,
-        summary: json!({
-            "by_app": {
-                "radarr": {
-                    "evaluated": 2,
-                    "matches": 1,
-                    "divergences": 1,
-                    "feed_evaluated": 2,
-                    "history_replay_evaluated": 0
-                }
-            }
-        }),
-    };
-    let div = ShadowDivergenceRecord {
-        id: "surface-shadow-div-1".to_owned(),
-        run_id: run.id.clone(),
-        app: "radarr".to_owned(),
-        target_kind: "title".to_owned(),
-        target_id: Some("radarr:movie:1".to_owned()),
-        release_id: None,
-        release_title: "Surface.Film.2025.1080p.WEB-DL-GRP".to_owned(),
-        rustarrr_decision: "accepted".to_owned(),
-        legacy_action: "not_grabbed".to_owned(),
-        divergence_kind: "rustarrr_accepted_legacy_not_grabbed".to_owned(),
-        improvement_reason: None,
-        score: 50,
-        matched_rules: vec![rustarrr_domain::RuleScore {
-            rule_name: "Surface CF".to_owned(),
-            score: 50,
-        }],
-        rejections: Vec::new(),
-        recorded_at: now,
-    };
-    store
-        .record_shadow_run_atomic(&run, &[div])
-        .await
-        .expect("seed surface shadow run");
 
     let meta_source = Arc::new(MockMetadataSource {
         matches: vec![MetadataMatch {
