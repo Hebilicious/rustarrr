@@ -43,6 +43,7 @@ const sortedApps = matrix.apps.map((app) => ({
   ...app,
   items: [...app.items].sort((a, b) => statusOrder[a.status] - statusOrder[b.status]),
   readyCount: app.items.filter((i) => i.status === "improved" || i.status === "supported").length,
+  totalCount: app.items.length,
 }));
 
 const allItems = sortedApps.flatMap((app) => app.items);
@@ -104,9 +105,9 @@ const pct = (count: number): string => `${((count / totalCount) * 100).toFixed(2
       </div>
 
       <nav class="parity-jumps" aria-label="Jump to app">
-        <a v-for="app in sortedApps" :key="app.id" :href="`#app-${app.id}`">
+        <a v-for="app in visibleApps" :key="app.id" :href="`#app-${app.id}`">
           {{ app.name }}
-          <span>{{ app.readyCount }}/{{ app.items.length }}</span>
+          <span>{{ app.readyCount }}/{{ app.totalCount }}</span>
         </a>
       </nav>
     </div>
@@ -118,7 +119,7 @@ const pct = (count: number): string => `${((count / totalCount) * 100).toFixed(2
             <h2>{{ app.name }}</h2>
             <p class="parity-role">{{ app.role }}</p>
           </div>
-          <span class="parity-ratio">{{ app.readyCount }} / {{ app.items.length }} ready</span>
+          <span class="parity-ratio">{{ app.readyCount }} / {{ app.totalCount }} ready</span>
         </header>
 
         <ul class="parity-rows">

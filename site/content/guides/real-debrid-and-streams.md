@@ -18,7 +18,7 @@ bittorrent_enabled = true
 addon_urls = ["https://your-stremio-addon.example/manifest.json"]
 ```
 
-You can keep secrets out of `rustarrr.toml` by passing `RUSTARRR_REAL_DEBRID_TOKEN` in the environment instead. See [Configuration](/reference/configuration/) for every key.
+You can keep secrets out of `rustarrr.toml` by passing `RUSTARRR_REAL_DEBRID_TOKEN` in the environment instead. Point the server at the file with `RUSTARRR_CONFIG` (or `--config rustarrr.toml`) and restart `rustarrr serve` to load the changes. See [Configuration](/reference/configuration/) for every key.
 
 ## 2. Grab through Real-Debrid with automatic fallback
 
@@ -29,7 +29,7 @@ rustarrr download grab --titleId ID --releaseGuid GUID --protocol real_debrid
 rustarrr download list
 ```
 
-If Real-Debrid returns an `infringing` DMCA refusal, rustarrr automatically reroutes the job to built-in BitTorrent (or qBittorrent if configured instead) and imports the completed file into your library. See [Downloads & imports](/docs/downloads-and-imports/) for the full lifecycle.
+If Real-Debrid returns an `infringing` DMCA refusal, rustarrr automatically reroutes the job to built-in BitTorrent (or qBittorrent if configured instead) and imports the completed file into your library. Keep in mind that BitTorrent fallback connects directly to peers rather than routing through Real-Debrid. See [Downloads & imports](/docs/downloads-and-imports/) for the full lifecycle.
 
 ## 3. Open an instant cached stream instead of downloading
 

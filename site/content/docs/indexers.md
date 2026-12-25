@@ -23,7 +23,7 @@ rustarrr indexer add --name Nyaa --definition nyaasi
 
 ## Private trackers (Torznab)
 
-Private trackers and aggregator proxies connect through Torznab. Pass the tracker's feed URL with `--baseUrl`. If a tracker requires API keys or cookies, configure them through a Torznab proxy or URL parameters as required by that endpoint — `indexer add` has no separate API key flag.
+Private trackers and aggregator proxies connect through Torznab. Pass the tracker's feed URL with `--baseUrl`. If a tracker needs credentials, put them in a proxy that injects them — `indexer add` has no separate API key flag, and URLs are returned as stored in `indexer list`.
 
 ```sh
 rustarrr indexer add --name Private --definition torznab \

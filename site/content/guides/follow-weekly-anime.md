@@ -37,7 +37,7 @@ rustarrr download releases --titleId anilist:21 --season 1 --episode 3
 
 ## 4. Wait until subtitles are verified
 
-If you also want English or bilingual subtitles verified after each import, configure wanted languages on your profile (see the [Subtitles docs](/docs/subtitles/)) and listen for `library.ready`:
+`native-anime` already requests English subtitles by default. To add other languages or connect OpenSubtitles/SubDL, configure your profile and provider keys as shown in the [Subtitles docs](/docs/subtitles/), then listen for `library.ready`:
 
 ```sh
 rustarrr watch library.ready

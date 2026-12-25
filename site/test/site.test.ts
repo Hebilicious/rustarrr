@@ -259,7 +259,8 @@ test("Worker /mcp serves site.pages.* tools and Accept: text/markdown returns pa
   });
   assert.equal(mdRes.status, 200);
   assert.match(mdRes.headers.get("content-type") ?? "", /text\/markdown/);
-  assert.match(await mdRes.text(), /^# Download your first movie/i);
+  const expectedGuideMd = await readFile(join(dist, "guides/index.md"), "utf8");
+  assert.equal(await mdRes.text(), expectedGuideMd);
 });
 
 test("every route renders with zero console errors, zero hydration warnings, and zero overflow at desktop and mobile widths", async () => {
@@ -414,8 +415,21 @@ test("visitors can explore a download, ask an agent, find a stream and search th
     }
   }
 
+  await page.goto(workerOrigin);
+  await page.locator("[data-v-app]").waitFor({ state: "attached" });
+  await page.keyboard.press("/");
+  const search = page.getByRole("combobox", { name: "Search docs" });
+  await search.fill("subtitles");
+  await page.locator(".search-results .result").first().waitFor();
+  assert.match(await page.locator(".search-results").innerText(), /subtitles/i);
+  await context.close();
+});
+
+test("feature parity matrix orders statuses and keeps ratios and jump targets valid when filtered", async () => {
+  const page = await browser!.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(`${workerOrigin}/docs/feature-parity/`);
   await page.locator("[data-v-app]").waitFor({ state: "attached" });
+
   const statusRank: Record<string, number> = {
     "Improved by design": 0,
     Supported: 1,
@@ -431,26 +445,42 @@ test("visitors can explore a download, ask an agent, find a stream and search th
   );
   assert.ok(cardBadgeLists.length >= 5);
   for (const badges of cardBadgeLists) {
-    const ranks = badges.map((label) => statusRank[label] ?? -1);
+    assert.ok(badges.length > 0, "every parity card renders at least one badge");
+    const ranks = badges.map((label) => {
+      const rank = statusRank[label];
+      assert.notEqual(rank, undefined, `unexpected parity status label: ${label}`);
+      return rank;
+    });
     for (let i = 1; i < ranks.length; i += 1) {
-      assert.ok(ranks[i]! >= ranks[i - 1]!, `parity badges are sorted by status priority: ${badges.join(", ")}`);
+      assert.ok(ranks[i]! >= ranks[i - 1]!, `parity badges sorted by priority: ${badges.join(", ")}`);
     }
   }
+
   await page.locator(".parity-filter.partial").click();
   const filteredBadges = await page.locator(".parity-badge").evaluateAll((els) =>
     els.map((el) => (el.textContent ?? "").replace(/^[✦✓◐—]\s*/, "").trim()),
   );
   assert.ok(filteredBadges.length > 0 && filteredBadges.every((label) => label === "Partial / not yet"));
-  await page.locator(".parity-filter.all").click();
 
-  await page.goto(workerOrigin);
-  await page.locator("[data-v-app]").waitFor({ state: "attached" });
-  await page.keyboard.press("/");
-  const search = page.getByRole("combobox", { name: "Search docs" });
-  await search.fill("subtitles");
-  await page.locator(".search-results .result").first().waitFor();
-  assert.match(await page.locator(".search-results").innerText(), /subtitles/i);
-  await context.close();
+  const ratios = await page.locator(".parity-ratio").evaluateAll((els) => els.map((el) => el.textContent?.trim() ?? ""));
+  for (const ratio of ratios) {
+    const match = /^(\d+)\s*\/\s*(\d+)\s*ready$/.exec(ratio);
+    assert.ok(match, `valid ratio text: ${ratio}`);
+    assert.ok(Number(match[1]) <= Number(match[2]), `ready count never exceeds total in ${ratio}`);
+  }
+
+  const jumpHrefs = await page.locator(".parity-jumps a").evaluateAll((els) =>
+    els.map((el) => el.getAttribute("href") ?? ""),
+  );
+  const cardIds = new Set(
+    await page.locator(".parity-card").evaluateAll((els) => els.map((el) => `#${el.id}`)),
+  );
+  assert.equal(jumpHrefs.length, cardIds.size, "jump links match visible parity cards");
+  for (const href of jumpHrefs) {
+    assert.ok(cardIds.has(href), `jump link ${href} targets a visible card`);
+  }
+
+  await page.close();
 });
 
 test("both migration buttons copy the displayed plan, with a count check before import", async () => {

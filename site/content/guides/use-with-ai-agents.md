@@ -50,7 +50,7 @@ In Claude Code, the equivalent HTTP configuration is:
 
 ## 2. Verify connectivity
 
-Restart your client and ask it to run `health.get`. It should report your server status and configured indexers.
+Restart your client and ask it to run `health.get` and `indexer.list` to confirm the server is healthy and your indexers are configured.
 
 ## 3. Try real prompts
 
