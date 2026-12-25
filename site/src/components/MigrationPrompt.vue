@@ -1,13 +1,23 @@
 <script setup lang="ts" vapor>
 import CopyButton from "./CopyButton.vue";
 
-const prompt = `Migrate my library to rustarrr. Inspect running Radarr, Sonarr, Prowlarr and Bazarr instances read-only. Confirm which apps I use. Keep keys in local environment variables and never print secrets.
+const prompt = `Migrate my media stack to rustarrr safely. Do not change live services or delete data until I approve each gate.
 
-Back up settings. Create rustarrr.toml with the source URLs, existing media paths and a new persistent database. Set RUSTARRR_CONFIG and RUSTARRR_DB_PATH, unset RUSTARRR_URL and run rustarrr migrate import --dryRun.
+1. Discover my setup (read-only)
+- Detect how Radarr, Sonarr, Prowlarr, Bazarr, download clients (qBittorrent, Real-Debrid/rdt-client), FlareSolverr and Jellyfin run here: Docker / Compose, Kubernetes / Helm / Flux / ArgoCD (GitOps), systemd, VM / LXC, Unraid / TrueNAS or bare metal.
+- Check for edge cases before planning: reverse proxies and URLBase path prefixes (e.g. /radarr), multiple instances (e.g. Radarr + Radarr 4K), container-vs-host mount mappings, remote path mappings, UID/GID ownership, and whether downloads and media share one filesystem for hardlinks.
+- Confirm which apps and instances I want migrated, and note anything unsupported (such as Usenet or Plex/Emby sync) up front. Keep all API keys in local env vars or my existing secret manager; never print or commit secrets.
 
-Compare movie, series, profile and indexer counts with each app. Show warnings. Stop unless zeroLoss is true, nothing is missing and I approve.
+2. Back up & dry-run
+- Back up every *arr config and database first. If this host or cluster is GitOps-managed, prepare declarative manifests rather than mutating live state imperatively.
+- Create rustarrr.toml with paths translated for how rustarrr will see the mounts, a fresh persistent database (RUSTARRR_DB_PATH), and each source URL including any URLBase.
+- Run rustarrr migrate import --dryRun with RUSTARRR_URL unset (from the container network, pod or host that can reach the old APIs).
+- Compare movie, series, profile, custom format and indexer counts against every running app. Show all warnings, unmapped trackers/cookies and path mismatches. Stop unless zeroLoss is true, nothing is missing and I approve.
 
-Pause automatic grabs in the old apps, run rustarrr migrate import --dryRun=false and recheck counts. Ask before switching over. Then stop the old apps, start rustarrr with the same database and config, point a separate CLI at it with RUSTARRR_URL and RUSTARRR_TOKEN, run rustarrr health and test each indexer. Keep my old data for rollback.`;
+3. Import, cut over & verify
+- Pause automatic grabs in the old apps while keeping their APIs up, run rustarrr migrate import --dryRun=false, and verify counts with rustarrr library list, profile list and indexer list.
+- Ask before switching servers. Then stop (do not delete) the old apps, start rustarrr on the imported database and config with matching mounts and UID/GID, and point a separate CLI at it with RUSTARRR_URL and RUSTARRR_TOKEN.
+- Run rustarrr health, test every indexer, run one search lookup and confirm Jellyfin connectivity. Keep old configs, volumes and databases intact for rollback.`;
 </script>
 
 <template>

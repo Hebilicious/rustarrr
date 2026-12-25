@@ -1,7 +1,16 @@
 import { bundledLanguages, createHighlighter } from "shiki";
+import type { LanguageRegistration } from "shiki";
 import { codeTheme } from "./code-theme.ts";
+import regoGrammar from "./rego.tmLanguage.json" with { type: "json" };
 
-const highlighter = await createHighlighter({ themes: [codeTheme], langs: [] });
+const customLanguages: Readonly<Record<string, LanguageRegistration>> = {
+  rego: regoGrammar as unknown as LanguageRegistration,
+};
+
+const highlighter = await createHighlighter({
+  themes: [codeTheme],
+  langs: Object.values(customLanguages),
+});
 
 const isBundledLanguage = (language: string): language is keyof typeof bundledLanguages => language in bundledLanguages;
 
@@ -19,8 +28,13 @@ const languageAlias: Readonly<Record<string, string>> = {
 
 export const highlightCode = async (code: string, language: string): Promise<string> => {
   const mapped = languageAlias[language] ?? language;
-  const lang = isBundledLanguage(mapped) ? mapped : "text";
-  if (lang !== "text") await highlighter.loadLanguage(lang);
+  let lang: string = "text";
+  if (mapped in customLanguages) {
+    lang = mapped;
+  } else if (isBundledLanguage(mapped)) {
+    await highlighter.loadLanguage(mapped);
+    lang = mapped;
+  }
   return highlighter
     .codeToHtml(code.replace(/\n$/, ""), { lang, theme: codeTheme.name ?? "rustarrr-radar" })
     .replace(/^<pre /, '<pre dir="ltr" ');

@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-25",
+  "oracles": {
+    "radarr": "7.0.3",
+    "sonarr": "4.0.20",
+    "prowlarr": "3.1.0",
+    "bazarr": "1.5.x",
+    "corpora": {
+      "radarrParseFixture": "crates/rustarrr-oracle/fixtures/radarr_parse_corpus.json",
+      "sonarrParseFixture": "crates/rustarrr-oracle/fixtures/sonarr_parse_corpus.json",
+      "policyScoringFixture": "crates/rustarrr-oracle/fixtures/policy_scoring_fixtures.json",
+      "liveVerification": "scripts/verify-live.nu"
+    }
+  },
+  "apps": [
+    {
+      "id": "radarr",
+      "name": "Radarr",
+      "role": "Movies",
+      "items": [
+        {
+          "feature": "Movie discovery & library tracking",
+          "status": "supported",
+          "details": "Search by title/year via Radarr metadata proxy or direct TMDB key, track monitored/unmonitored state, files, and history."
+        },
+        {
+          "feature": "Release title parsing",
+          "status": "improved",
+          "details": "Validated against the frozen Radarr 7.0.3 parse corpus. Preserves UHD Blu-ray disc resolution, separates audio vs subtitle languages, and emits Unknown instead of fabricating HDTV-1080p or SDTV."
+        },
+        {
+          "feature": "Quality profiles, cutoffs & Custom Formats",
+          "status": "improved",
+          "details": "Imports Radarr Custom Formats into Rego policies and ships dialect-free native profiles (native-media) with built-in native_trash rules and mediaprobe-verified upgrades."
+        },
+        {
+          "feature": "Scheduled search, blocklist & history",
+          "status": "supported",
+          "details": "Autonomous RSS/wanted checks, persisted blocklist entries, and full candidate evaluation history per grab."
+        },
+        {
+          "feature": "Atomic staged import, hardlinks & Jellyfin rescan",
+          "status": "supported",
+          "details": "Verifies media streams with mediaprobe before moving/hardlinking into the library root and notifies Jellyfin."
+        },
+        {
+          "feature": "4-place deletion (DB, disk, media server, active transfer)",
+          "status": "improved",
+          "details": "Single atomic library remove --deleteFiles command removes the title record, files on disk, Jellyfin entry, and active download."
+        },
+        {
+          "feature": "Plex / Emby native notifications",
+          "status": "partial",
+          "details": "Jellyfin refresh is built in; Plex and Emby adapters are not implemented yet."
+        },
+        {
+          "feature": "Browser Web UI",
+          "status": "out_of_scope",
+          "details": "Headless by design. Operated through CLI, MCP, HTTP API, and Cap'n Proto RPC."
+        }
+      ]
+    },
+    {
+      "id": "sonarr",
+      "name": "Sonarr",
+      "role": "TV Shows & Anime",
+      "items": [
+        {
+          "feature": "Series, season & episode tracking",
+          "status": "supported",
+          "details": "SkyHook metadata proxy or direct TVDB key, standard SxxExx, multi-episode ranges, season packs, and daily episodes."
+        },
+        {
+          "feature": "Anime metadata, absolute numbering & split-cour mapping",
+          "status": "improved",
+          "details": "AniList-first lookup with SkyHook fallback plus Fribb/XEM mapping, multi-season packs (S01-S03), and native_seadex_anime scoring."
+        },
+        {
+          "feature": "Aired-episode & incomplete season-pack guard",
+          "status": "improved",
+          "details": "Rejects unreleased episodes and incomplete season packs against live episode air dates and authoritative aired counts."
+        },
+        {
+          "feature": "Release parsing & PROPER/REPACK upgrades",
+          "status": "improved",
+          "details": "Validated against the frozen Sonarr 4.0.20 parse corpus with SameGroupOrHigherScore PROPER upgrades and MultiSeasonPolicy."
+        },
+        {
+          "feature": "Legacy v3 release profiles (regex must-contain / must-not-contain)",
+          "status": "out_of_scope",
+          "details": "Superseded by Custom Formats and Rego scoring/rejection policies."
+        }
+      ]
+    },
+    {
+      "id": "prowlarr",
+      "name": "Prowlarr",
+      "role": "Indexers",
+      "items": [
+        {
+          "feature": "Cardigann v12 public indexers",
+          "status": "supported",
+          "details": "Built-in knaben and subsplease plus runtime fetching and caching of Cardigann YAML definitions from Prowlarr/Indexers."
+        },
+        {
+          "feature": "Torznab private trackers & 301 magnet redirects",
+          "status": "supported",
+          "details": "Full Torznab XML search, capability discovery, and /download 301 to magnet: redirect handling."
+        },
+        {
+          "feature": "FlareSolverr Cloudflare challenge solving",
+          "status": "supported",
+          "details": "Per-indexer --solverUrl forwarding with cookie jar persistence."
+        },
+        {
+          "feature": "Automatic failure backoff & health diagnostics",
+          "status": "supported",
+          "details": "Exponential backoff persisted across restarts and surfaced via health.get."
+        },
+        {
+          "feature": "App sync to external *arr instances",
+          "status": "out_of_scope",
+          "details": "Not needed because indexers run inside the same binary as library and downloads."
+        }
+      ]
+    },
+    {
+      "id": "bazarr",
+      "name": "Bazarr",
+      "role": "Subtitles",
+      "items": [
+        {
+          "feature": "Embedded subtitle track inspection",
+          "status": "improved",
+          "details": "Pure-Rust mediaprobe inspects container tracks before searching external providers so embedded subtitles are extracted/verified instead of re-downloaded."
+        },
+        {
+          "feature": "External subtitle providers (OpenSubtitles, SubDL)",
+          "status": "supported",
+          "details": "Per-profile wanted language lists with automatic search and download after import."
+        },
+        {
+          "feature": "Subtitle quality, encoding, script & timing guard",
+          "status": "improved",
+          "details": "Validates language script, repairs Windows-874 encoding, rejects mismatched tracks, and aligns cue timing against embedded reference tracks."
+        },
+        {
+          "feature": "LLM translation fallback",
+          "status": "supported",
+          "details": "Optional OpenAI-compatible translation when no candidate exists in a wanted language."
+        },
+        {
+          "feature": "Whisper ASR audio transcription",
+          "status": "out_of_scope",
+          "details": "Not built in; keeps binary footprint and Raspberry Pi memory budget small."
+        }
+      ]
+    },
+    {
+      "id": "downloads",
+      "name": "rdt-client & Download Clients",
+      "role": "Downloads & Streaming",
+      "items": [
+        {
+          "feature": "Real-Debrid instant cache & download routing",
+          "status": "supported",
+          "details": "Native Real-Debrid client without a separate rdt-client container."
+        },
+        {
+          "feature": "Automatic Real-Debrid DMCA fallback to BitTorrent",
+          "status": "improved",
+          "details": "When Real-Debrid returns infringing_file, the download state machine automatically reroutes to built-in BitTorrent or qBittorrent."
+        },
+        {
+          "feature": "Built-in BitTorrent engine (librqbit)",
+          "status": "supported",
+          "details": "In-process BitTorrent transfers with move-and-clean default and configurable seeding limits."
+        },
+        {
+          "feature": "External qBittorrent client",
+          "status": "supported",
+          "details": "Connects to an existing qBittorrent Web API for torrent submission, progress polling, and cleanup."
+        },
+        {
+          "feature": "Instant cached debrid streams (Stremio addons)",
+          "status": "improved",
+          "details": "stream.find returns playable cached links without waiting for a local download or import."
+        },
+        {
+          "feature": "Usenet (SABnzbd / NZBGet) & Transmission / Deluge",
+          "status": "partial",
+          "details": "Not implemented yet; currently supports Real-Debrid, built-in BitTorrent (librqbit), and qBittorrent."
+        }
+      ]
+    }
+  ]
+}

@@ -129,7 +129,16 @@ usePageBehaviors();
           </div>
         </div>
         <section class="sample" aria-label="Example" aria-live="polite">
-          <div class="still" :style="{ backgroundImage: 'url(/' + journey.art + '.webp)' }">
+          <div class="still">
+            <img
+              v-for="(item, index) in journeys"
+              :key="item.art"
+              :src="'/' + item.art + '.webp'"
+              alt=""
+              loading="eager"
+              decoding="async"
+              :class="['still-art', { active: selected === index }]"
+            />
             <span>{{ journey.label }}</span><span>0{{ selected + 1 }} / 04</span>
           </div>
           <div class="example-text">
@@ -158,6 +167,7 @@ usePageBehaviors();
     </main>
     <footer class="wrap home-footer">
       <a class="site-brand" href="/"><Mark :size="28"/>rustarrr</a>
+      <a href="/docs/">Docs</a>
       <a href="/guides/">Guides</a>
       <a href="/reference/">Reference</a>
       <a href="/llms.txt">llms.txt</a>

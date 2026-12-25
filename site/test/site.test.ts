@@ -12,6 +12,11 @@ import type { StaticServer } from "./static-server.ts";
 
 const routes = [
   "/",
+  "/docs/",
+  "/docs/parsing-and-scoring/",
+  "/docs/downloads-and-imports/",
+  "/docs/subtitles/",
+  "/docs/feature-parity/",
   "/guides/",
   "/guides/downloading/",
   "/guides/indexers/",
@@ -20,7 +25,6 @@ const routes = [
   "/guides/migrate/",
   "/reference/",
   "/reference/configuration/",
-  "/reference/scoring/",
 ] as const;
 
 const axeScriptPath = fileURLToPath(import.meta.resolve("axe-core/axe.min.js"));
@@ -192,20 +196,40 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     }
   }
 
+  const parityMatrix = JSON.parse(await readFile(join(repositoryRoot, "catalog/feature-parity.json"), "utf8")) as {
+    apps: Array<{ name: string; items: Array<{ feature: string }> }>;
+  };
+  const parityMd = (await readFile(join(dist, "docs/feature-parity/index.md"), "utf8")).replaceAll("\\*", "*");
+  for (const app of parityMatrix.apps) {
+    assert.ok(parityMd.includes(app.name), `feature parity includes ${app.name}`);
+    for (const item of app.items) {
+      assert.ok(parityMd.includes(item.feature), `feature parity includes ${item.feature}`);
+    }
+  }
+
+  const scoringHtml = await readFile(join(dist, "docs/parsing-and-scoring/index.html"), "utf8");
+  const regoMatch = /data-language="rego"[\s\S]*?<pre[^>]*><code>([\s\S]*?)<\/code><\/pre>/.exec(scoringHtml);
+  assert.ok(regoMatch?.[1], "parsing-and-scoring renders a rego code block");
+  const regoColors = new Set(Array.from(regoMatch[1].matchAll(/style="color:(#[0-9A-Fa-f]{6})/g), (m) => m[1]));
+  assert.ok(regoColors.size >= 3, `rego syntax highlighting should emit at least 3 token colors, got ${regoColors.size}`);
+
   const redirects = await readFile(join(dist, "_redirects"), "utf8");
   for (const [from, to] of [
-    ["/docs/", "/guides/"],
     ["/docs/quick-start/", "/guides/"],
     ["/docs/capabilities/", "/reference/"],
     ["/docs/configuration/", "/reference/configuration/"],
-    ["/docs/policies/", "/reference/scoring/"],
+    ["/docs/policies/", "/docs/parsing-and-scoring/"],
     ["/docs/migration/", "/guides/migrate/"],
+    ["/reference/scoring/", "/docs/parsing-and-scoring/"],
   ]) {
     assert.match(redirects, new RegExp(`^${from}\\s+${to}\\s+301$`, "m"));
   }
 
   const migrateMd = await readFile(join(dist, "guides/migrate/index.md"), "utf8");
-  assert.match(migrateMd, /migrate import --dryRun\b.*Pause automatic grabs.*migrate import --dryRun=false.*stop the old apps/s);
+  assert.match(
+    migrateMd,
+    /Docker \/ Compose.*Kubernetes.*URLBase.*hardlinks.*migrate import --dryRun\b.*Pause automatic grabs.*migrate import --dryRun=false.*stop \(do not delete\) the old apps/s,
+  );
 
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
   assert.equal(missing.status, 404);
@@ -334,6 +358,20 @@ test("visitors can explore a download, ask an agent, find a stream and search th
   const page = await context.newPage();
   await page.goto(workerOrigin);
   await page.locator("[data-v-app]").waitFor({ state: "attached" });
+  const topNavLinks = await page.locator("#primary a").evaluateAll((els) =>
+    els.map((el) => el.textContent?.trim() ?? ""),
+  );
+  assert.deepEqual(topNavLinks, ["Docs", "Guides", "Reference", "GitHub"]);
+
+  await page.waitForFunction(() => {
+    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>(".still-art"));
+    return imgs.length === 4 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  });
+  const imageRequestsOnSwitch: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().endsWith(".webp")) imageRequestsOnSwitch.push(req.url());
+  });
+
   await page.getByRole("button", { name: "Copy Docker command" }).click();
   await page.getByRole("button", { name: "Copied" }).waitFor();
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /docker run .*ghcr.io\/hebilicious\/rustarrr/s);
@@ -347,6 +385,27 @@ test("visitors can explore a download, ask an agent, find a stream and search th
     await page.getByRole("button", { name }).click();
     assert.match(await example.innerText(), output);
   }
+  assert.deepEqual(imageRequestsOnSwitch, [], "switching How It Works tabs triggers zero image fetches");
+
+  for (const [path, heading, expectedPrefix] of [
+    ["/docs/", "Docs", "/docs/"],
+    ["/guides/", "Guides", "/guides/"],
+    ["/reference/", "Reference", "/reference/"],
+  ] as const) {
+    await page.goto(workerOrigin + path);
+    await page.locator("[data-v-app]").waitFor({ state: "attached" });
+    assert.equal(await page.locator(".sidebar-heading").innerText(), heading.toUpperCase());
+    const sidebarHrefs = await page.locator(".sidebar-list a").evaluateAll((els) =>
+      els.map((el) => el.getAttribute("href") ?? ""),
+    );
+    assert.ok(sidebarHrefs.length >= 2);
+    for (const href of sidebarHrefs) {
+      assert.ok(href.startsWith(expectedPrefix), `${path} sidebar link ${href} stays inside ${expectedPrefix}`);
+    }
+  }
+
+  await page.goto(workerOrigin);
+  await page.locator("[data-v-app]").waitFor({ state: "attached" });
   await page.keyboard.press("/");
   const search = page.getByRole("combobox", { name: "Search docs" });
   await search.fill("subtitles");
@@ -362,7 +421,10 @@ test("both migration buttons copy the displayed plan, with a count check before 
     await page.goto(workerOrigin + path);
     await page.locator("[data-v-app]").waitFor({ state: "attached" });
     const prompt = await page.getByRole("region", { name: "Migration prompt" }).innerText();
-    assert.match(prompt, /migrate import --dryRun\b.*zeroLoss.*Pause automatic grabs.*migrate import --dryRun=false.*stop the old apps.*rustarrr health/s);
+    assert.match(
+      prompt,
+      /Docker \/ Compose.*Kubernetes.*URLBase.*hardlinks.*migrate import --dryRun\b.*zeroLoss.*Pause automatic grabs.*migrate import --dryRun=false.*stop \(do not delete\) the old apps.*rustarrr health/s,
+    );
     await page.getByRole("button", { name: "Copy migration prompt" }).click();
     await page.getByRole("button", { name: "Copied" }).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);

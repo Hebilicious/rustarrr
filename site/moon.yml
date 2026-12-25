@@ -54,6 +54,7 @@ tasks:
       - "/assets/**/*"
       - "/catalog/rustarrr.acidcat.json"
       - "/catalog/rustarrr.config.schema.json"
+      - "/catalog/feature-parity.json"
       - "/crates/rustarrr-app/src/config.rs"
       - "/skills/**/*"
     outputs:
@@ -87,6 +88,7 @@ tasks:
       - "cssforge.config.ts"
       - "/catalog/rustarrr.acidcat.json"
       - "/catalog/rustarrr.config.schema.json"
+      - "/catalog/feature-parity.json"
       - "/crates/rustarrr-app/src/config.rs"
       - "/skills/**/*"
 
