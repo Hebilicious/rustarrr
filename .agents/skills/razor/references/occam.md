@@ -40,15 +40,25 @@ Check every changed file against these failure modes before granting `KEEP`:
    simulators, or multi-dozen-line helpers where a direct assertion or an
    existing seam already falsifies the bug; multiple scenarios proving the same
    failure mode at adjacent layers without distinct production boundaries;
-   duplicated fixture setup.
+   duplicated fixture or mock setup pasted across sibling tests instead of one
+   concise builder or table-driven cases.
 5. **Review-fix accretion.** Code added during review rounds to patch around an
    overbuilt addition when deleting or simplifying the addition itself is
    smaller.
+6. **Disproportionate mechanism.** Whole subsystems (extra network lookups,
+   caches, state layers, or parallel code paths) added when a simpler mechanism
+   satisfies the same invariants with far less code.
+7. **Move-only churn.** Relocating untouched functions or blocks instead of
+   editing in place, inflating the diff with moved lines; keep existing code
+   where it lives and place new helpers beside their caller.
 
 ## Rules
 
 - Mode: read-only audit. Read the diff and the files it touches. Do not edit
   files, commit, or run builds, lint, or tests.
+- Start from `git diff --stat`: check whether the total line count fits the
+  task before auditing individual units, and flag any file whose bulk comes
+  from a heavy design, move churn, or repeated test boilerplate.
 - Inspect every added or materially modified unit across the full diff. Name no
   unit without reading its actual code and callers first.
 - Every verdict cites `file:line`, approximate line count (`+N`), and one sharp
