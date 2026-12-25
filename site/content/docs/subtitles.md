@@ -37,7 +37,7 @@ rustarrr subtitle check --subtitleId SUB
 
 ## Optional LLM translation
 
-If no verified track exists in a wanted language and an OpenAI-compatible translation endpoint is configured (`RUSTARRR_LLM_TRANSLATE_URL`, `RUSTARRR_LLM_TRANSLATE_API_KEY`, `RUSTARRR_LLM_TRANSLATE_MODEL`), rustarrr can translate a verified source track while preserving cue timing. Pass `--allowTranslate` on `subtitle get` to enable translation for one request (subtitle cue text is sent to the configured endpoint).
+If no verified track exists in a wanted language and an OpenAI-compatible translation endpoint is configured (`RUSTARRR_LLM_TRANSLATE_URL`, `RUSTARRR_LLM_TRANSLATE_API_KEY`, `RUSTARRR_LLM_TRANSLATE_MODEL`), `subtitle get` uses it automatically (sending subtitle cue text to the configured endpoint) while preserving cue timing. Pass `--allowTranslate=false` as a single argument to disable translation for a specific request.
 
 ## Ready notification
 
