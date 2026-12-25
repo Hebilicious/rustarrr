@@ -52,7 +52,7 @@ const maxMib = 940;
           <span class="panel-tag active">rustarrr daemon</span>
           <span class="panel-total active">64.3 MiB</span>
         </div>
-        <p class="panel-sub">1 headless binary · embedded SurrealKV · 0 polling loops</p>
+        <p class="panel-sub">1 headless binary · embedded SurrealKV · LIVE SELECT events</p>
 
         <div class="bar-row featured">
           <div class="bar-label">

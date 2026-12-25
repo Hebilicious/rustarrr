@@ -31,27 +31,27 @@ api_key = "bazarr-key"
 
 ## 2. Run a dry-run import
 
-Verify connectivity, custom format compilation to Rego, and record counts before writing to SurrealDB:
+Verify connectivity, custom format compilation to Rego, and record counts before writing to SurrealDB (`--dryRun` defaults to `true`):
 
 ```sh
-rustarrr migrate import --dryRun
+rustarrr --config rustarrr.toml migrate import --dryRun
 ```
 
 The command reports discovered counts for titles, seasons, episodes, media files, profiles, custom formats, indexers, history, and blocklists.
 
 ## 3. Run the durable import
 
-Omit `--dryRun` to persist everything into SurrealKV with count verification:
+Configure durable storage (`[database].path` in `rustarrr.toml`, `RUSTARRR_DB_PATH`, or `RUSTARRR_DB_URL`) and pass `--dryRun false` to persist everything into SurrealKV with count verification:
 
 ```sh
-rustarrr migrate import
+rustarrr --config rustarrr.toml migrate import --dryRun false
 ```
 
 `migrate.import` is idempotent. Re-running it reconciles updated counts without duplicating titles or history.
 
 ## 4. Run in shadow mode and inspect diffs
 
-Start the daemon with `RUSTARRR_SHADOW_MODE=true`. The scheduler polls live feeds on `daemon.shadow_interval_secs` (default `900` seconds), evaluates candidates with `mediaprobe` ground truth, records evaluations in SurrealDB, and refuses all mutating capabilities (`download.grab`, `library.import`, `library.remove`, `download.cancel`).
+Start the daemon with `RUSTARRR_SHADOW_MODE=true`. The scheduler polls live feeds on `daemon.shadow_interval_secs` (default `900` seconds), evaluates candidates with `mediaprobe` ground truth, records evaluations in SurrealDB, and blocks grabbing, downloading, importing, deleting, and subtitle writes (`download.grab`, `download.magnet`, `download.cancel`, `library.import`, `library.remove`, `subtitle.get`, and `subtitle.sync`).
 
 Inspect recorded runs and decision differences:
 

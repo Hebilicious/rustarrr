@@ -44,6 +44,7 @@ tasks:
     command: "vite"
     args: ["build"]
     inputs:
+      - "$CLOUDFLARE_PREVIEW_BUILD"
       - "src/**/*"
       - "content/**/*"
       - "public/**/*"
@@ -78,6 +79,7 @@ tasks:
     command: "node"
     args: ["--test", "test/site.test.ts"]
     inputs:
+      - "$CLOUDFLARE_PREVIEW_BUILD"
       - "src/**/*"
       - "content/**/*"
       - "test/**/*.ts"

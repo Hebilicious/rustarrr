@@ -120,54 +120,39 @@ const summarizeInputs = (schema: JsonSchemaObject | null | undefined, defs: RawC
 interface ShowcaseTemplate {
   readonly id: string;
   readonly cli: string;
-  readonly mcpArgs: Record<string, unknown>;
-  readonly httpBody: Record<string, unknown>;
-  readonly capnpRust: string;
+  readonly args: Record<string, unknown>;
 }
 
 const showcaseTemplates: readonly ShowcaseTemplate[] = [
   {
     id: "title.find",
     cli: 'rustarrr find "Dune" --year 2021',
-    mcpArgs: { query: "Dune", year: 2021, kind: "movie" },
-    httpBody: { query: "Dune", year: 2021, kind: "movie" },
-    capnpRust: 'client.invoke("title.find", &json!({ "query": "Dune", "year": 2021 })).await?',
+    args: { query: "Dune", year: 2021, kind: "movie" },
   },
   {
     id: "download.releases",
     cli: "rustarrr download releases --titleId title:dune-2021 --includeRejected",
-    mcpArgs: { titleId: "title:dune-2021", includeRejected: true },
-    httpBody: { titleId: "title:dune-2021", includeRejected: true },
-    capnpRust: 'client.invoke("download.releases", &json!({ "titleId": "title:dune-2021" })).await?',
+    args: { titleId: "title:dune-2021", includeRejected: true },
   },
   {
     id: "library.remove",
     cli: "rustarrr library remove --titleId title:dune-2021 --deleteFiles --cancelDownloads",
-    mcpArgs: { titleId: "title:dune-2021", deleteFiles: true, cancelDownloads: true },
-    httpBody: { titleId: "title:dune-2021", deleteFiles: true, cancelDownloads: true },
-    capnpRust:
-      'client.invoke("library.remove", &json!({ "titleId": "title:dune-2021", "deleteFiles": true, "cancelDownloads": true })).await?',
+    args: { titleId: "title:dune-2021", deleteFiles: true, cancelDownloads: true },
   },
   {
     id: "stream.find",
     cli: "rustarrr stream find --titleId imdb:tt1160419",
-    mcpArgs: { titleId: "imdb:tt1160419" },
-    httpBody: { titleId: "imdb:tt1160419" },
-    capnpRust: 'client.invoke("stream.find", &json!({ "titleId": "imdb:tt1160419" })).await?',
+    args: { titleId: "imdb:tt1160419" },
   },
   {
     id: "shadow.diff",
     cli: "rustarrr shadow diff --app sonarr --limit 25",
-    mcpArgs: { app: "sonarr", limit: 25 },
-    httpBody: { app: "sonarr", limit: 25 },
-    capnpRust: 'client.invoke("shadow.diff", &json!({ "app": "sonarr", "limit": 25 })).await?',
+    args: { app: "sonarr", limit: 25 },
   },
   {
     id: "migrate.import",
-    cli: "rustarrr migrate import --dryRun",
-    mcpArgs: { dryRun: true },
-    httpBody: { dryRun: true },
-    capnpRust: 'client.invoke("migrate.import", &json!({ "dryRun": true })).await?',
+    cli: "rustarrr --config rustarrr.toml migrate import --dryRun",
+    args: { dryRun: true },
   },
 ];
 
@@ -186,7 +171,7 @@ export const loadCatalogShowcase = async (repositoryRoot: string): Promise<Catal
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: template.id, arguments: template.mcpArgs },
+          params: { name: template.id, arguments: template.args },
         },
         null,
         2,
@@ -196,12 +181,12 @@ export const loadCatalogShowcase = async (repositoryRoot: string): Promise<Catal
         `curl -sS -X POST http://127.0.0.1:8080/api/capabilities/${template.id} \\`,
         `  -H "Authorization: Bearer $RUSTARRR_API_TOKEN" \\`,
         `  -H "Content-Type: application/json" \\`,
-        `  -d '${JSON.stringify(template.httpBody)}'`,
+        `  -d '${JSON.stringify(template.args)}'`,
       ].join("\n");
 
       const capnpSnippet = [
         "// rustarrr serve --capnpPort 9000",
-        "let outcome = " + template.capnpRust,
+        `let outcome = client.invoke("${template.id}", json!(${JSON.stringify(template.args)}), &cancel).await;`,
       ].join("\n");
 
       const [cli, mcp, http, capnp] = await Promise.all([

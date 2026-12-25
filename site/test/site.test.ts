@@ -98,24 +98,44 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
   assert.match(llms, /\/docs\/capabilities\/index\.md/);
   assert.match(llms, /\/docs\/configuration\/index\.md/);
 
+  const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
   const catalog = JSON.parse(await readFile(join(repositoryRoot, "catalog/rustarrr.acidcat.json"), "utf8")) as {
-    capabilities: Record<string, unknown>;
-    events: Record<string, unknown>;
+    capabilities: Record<string, { access: string; description: string }>;
+    events: Record<string, { access: string; description: string }>;
   };
   const capsMd = await readFile(join(dist, "docs/capabilities/index.md"), "utf8");
-  for (const capId of Object.keys(catalog.capabilities)) {
-    assert.ok(capsMd.includes(capId), `capabilities page includes ${capId}`);
+  for (const [capId, cap] of Object.entries(catalog.capabilities)) {
+    const rowRe = new RegExp(`^\\|\\s*\`${escapeRe(capId)}\`\\s*\\|\\s*\`${escapeRe(cap.access)}\``, "m");
+    assert.match(capsMd, rowRe, `capabilities table has row for ${capId} with scope ${cap.access}`);
   }
-  for (const eventId of Object.keys(catalog.events)) {
-    assert.ok(capsMd.includes(eventId), `capabilities page includes event ${eventId}`);
+  for (const [eventId, ev] of Object.entries(catalog.events)) {
+    const rowRe = new RegExp(`^\\|\\s*\`${escapeRe(eventId)}\`\\s*\\|\\s*\`${escapeRe(ev.access)}\`\\s*\\|`, "m");
+    assert.match(capsMd, rowRe, `events table has row for ${eventId} with scope ${ev.access}`);
   }
 
   const configSchema = JSON.parse(
     await readFile(join(repositoryRoot, "catalog/rustarrr.config.schema.json"), "utf8"),
-  ) as { properties: Record<string, unknown> };
+  ) as {
+    properties: Record<string, { $ref?: string }>;
+    definitions: Record<string, { properties?: Record<string, unknown> }>;
+  };
   const configMd = await readFile(join(dist, "docs/configuration/index.md"), "utf8");
-  for (const section of Object.keys(configSchema.properties)) {
-    assert.ok(configMd.includes(section), `configuration page includes ${section}`);
+  for (const [section, node] of Object.entries(configSchema.properties)) {
+    const defName = node.$ref?.split("/").pop();
+    if (defName === undefined) {
+      assert.match(configMd, new RegExp(`^\\|\\s*\`${escapeRe(section)}\`\\s*\\|`, "m"), `configuration table includes top-level key ${section}`);
+      continue;
+    }
+    assert.match(configMd, new RegExp(`^###\\s+\`\\[${escapeRe(section)}\\]\`\\s*$`, "m"), `configuration page includes section [${section}]`);
+    if (section !== "legacy") {
+      for (const field of Object.keys(configSchema.definitions[defName]?.properties ?? {})) {
+        assert.match(configMd, new RegExp(`^\\|\\s*\`${escapeRe(field)}\`\\s*\\|`, "m"), `configuration section [${section}] includes key ${field}`);
+      }
+    }
+  }
+  for (const envVar of ["RUSTARRR_DB_PATH", "RUSTARRR_SHADOW_MODE", "RUSTARRR_API_TOKEN", "RUSTARRR_REAL_DEBRID_TOKEN", "RADARR_API_KEY"]) {
+    assert.ok(configMd.includes(`\`${envVar}\``), `configuration page maps env var ${envVar}`);
   }
 
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
@@ -168,8 +188,19 @@ test("every route renders with zero console errors, zero hydration warnings, and
     for (const route of routes) {
       const response = await page.goto(`${workerOrigin}${route}`, { waitUntil: "networkidle" });
       assert.equal(response?.status(), 200, `${route} at ${viewport.width}px returns 200`);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const { overflow, cls } = await page.evaluate(() => {
+        let shift = 0;
+        for (const entry of performance.getEntriesByType("layout-shift")) {
+          const layoutShift = entry as PerformanceEntry & { value?: number; hadRecentInput?: boolean };
+          if (!layoutShift.hadRecentInput) shift += layoutShift.value ?? 0;
+        }
+        return {
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          cls: shift,
+        };
+      });
       assert.ok(overflow <= 1, `${route} at ${viewport.width}px has horizontal overflow ${overflow}px`);
+      assert.ok(cls < 0.05, `${route} at ${viewport.width}px has CLS ${cls.toFixed(4)} >= 0.05`);
     }
 
     assert.deepEqual(errors, [], `zero console/hydration errors at ${viewport.width}px`);

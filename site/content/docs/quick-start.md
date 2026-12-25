@@ -45,7 +45,7 @@ download_roots = ["/downloads"]
 use_proxy = true
 ```
 
-Start in shadow mode (`shadow_mode = true` or `RUSTARRR_SHADOW_MODE=true`) when running beside existing `*arr` apps. Shadow mode disables mutating capabilities while evaluating live feeds.
+Start in shadow mode (`shadow_mode = true` or `RUSTARRR_SHADOW_MODE=true`) when running beside existing `*arr` apps. Shadow mode evaluates live feeds while blocking download, import, delete, and subtitle write operations (`download.grab`, `download.magnet`, `download.cancel`, `library.import`, `library.remove`, `subtitle.get`, and `subtitle.sync`).
 
 ## Call the daemon
 
