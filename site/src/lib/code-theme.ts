@@ -2,12 +2,12 @@ import type { ThemeRegistration } from "shiki";
 
 const palette = {
   ink: "#05080d",
-  text: "#eef3f8",
-  muted: "#7c8fa6",
-  brass: "#e5c470",
+  text: "#efece3",
+  muted: "#aaa9a3",
+  brass: "#f9b77c",
   copper: "#ff9a73",
-  radar: "#2ef2a2",
-  cyan: "#38e8ff",
+  radar: "#88e4bd",
+  cyan: "#ff9669",
   orange: "#ef6937",
 } as const;
 

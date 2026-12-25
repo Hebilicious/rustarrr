@@ -16,8 +16,8 @@ import { siteUrl } from "./src/lib/social.ts";
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const outDir = fileURLToPath(new URL("dist", import.meta.url));
-const capabilitiesFile = fileURLToPath(new URL("content/docs/capabilities.md", import.meta.url));
-const configurationFile = fileURLToPath(new URL("content/docs/configuration.md", import.meta.url));
+const capabilitiesFile = fileURLToPath(new URL("content/reference/index.md", import.meta.url));
+const configurationFile = fileURLToPath(new URL("content/reference/configuration.md", import.meta.url));
 
 const [capabilitiesBody, configurationBody, skills, searchInputScript] = await Promise.all([
   renderCapabilitiesMarkdown(repositoryRoot),
@@ -46,9 +46,8 @@ export default defineConfig({
       site: siteUrl,
       search: true,
       scripts: "after-paint",
-      alwaysRenderSlots: ["JokiTabsList", "JokiTabsTab", "JokiTabsPanel"],
       headHtml: [
-        '<meta name="theme-color" content="#090d14">',
+        '<meta name="theme-color" content="#101010">',
         '<link rel="icon" type="image/svg+xml" href="/favicon.svg">',
         searchInputScript,
       ].join(""),
@@ -86,26 +85,26 @@ export default defineConfig({
           strict: true,
           image: "src/lib/social-image.ts",
           cards: false,
-          llmsSections: { "/docs/": "Documentation" },
+          llmsSections: { "/guides/": "Guides", "/reference/": "Reference" },
         }),
         acidcat({
           name: "rustarrr-docs",
           version: "0.1.0",
           skills,
           serviceDocs: {
-            site: "/docs/",
-            http: "/docs/capabilities/",
-            mcp: "/docs/capabilities/",
+            site: "/guides/",
+            http: "/reference/",
+            mcp: "/reference/",
           },
           aiCatalog: {
             host: "rustarrr",
             server: {
               displayName: "rustarrr docs",
-              description: "Documentation and agent skill for the headless rustarrr media daemon.",
+              description: "Download movies, follow shows and find subtitles with rustarrr.",
               representativeQueries: [
                 "How do I migrate from Radarr and Sonarr into rustarrr?",
-                "What configuration keys control SurrealDB and shadow mode?",
-                "Which AcidCat capabilities does rustarrr expose?",
+                "How do I point rustarrr at my media folder?",
+                "How do I follow a weekly anime series?",
               ],
             },
             skills: {

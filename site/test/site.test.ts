@@ -12,12 +12,15 @@ import type { StaticServer } from "./static-server.ts";
 
 const routes = [
   "/",
-  "/docs/",
-  "/docs/quick-start/",
-  "/docs/capabilities/",
-  "/docs/configuration/",
-  "/docs/policies/",
-  "/docs/migration/",
+  "/guides/",
+  "/guides/downloading/",
+  "/guides/indexers/",
+  "/guides/subtitles/",
+  "/guides/agents/",
+  "/guides/migrate/",
+  "/reference/",
+  "/reference/configuration/",
+  "/reference/scoring/",
 ] as const;
 
 const axeScriptPath = fileURLToPath(import.meta.resolve("axe-core/axe.min.js"));
@@ -95,8 +98,8 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
 
   const llms = await readFile(join(dist, "llms.txt"), "utf8");
   assert.match(llms, /rustarrr/);
-  assert.match(llms, /\/docs\/capabilities\/index\.md/);
-  assert.match(llms, /\/docs\/configuration\/index\.md/);
+  assert.match(llms, /\/reference\/index\.md/);
+  assert.match(llms, /\/reference\/configuration\/index\.md/);
 
   const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -104,7 +107,10 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     capabilities: Record<string, { access: string; description: string }>;
     events: Record<string, { access: string; description: string }>;
   };
-  const capsMd = await readFile(join(dist, "docs/capabilities/index.md"), "utf8");
+  const capsMd = await readFile(join(dist, "reference/index.md"), "utf8");
+  assert.equal(Object.keys(catalog.capabilities).length, 29);
+  assert.equal(Object.keys(catalog.events).length, 8);
+  assert.doesNotMatch(capsMd, /shadow\.diff/);
   for (const [capId, cap] of Object.entries(catalog.capabilities)) {
     const rowRe = new RegExp(`^\\|\\s*\`${escapeRe(capId)}\`\\s*\\|\\s*\`${escapeRe(cap.access)}\``, "m");
     assert.match(capsMd, rowRe, `capabilities table has row for ${capId} with scope ${cap.access}`);
@@ -135,7 +141,7 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     }
   }
 
-  const configMd = await readFile(join(dist, "docs/configuration/index.md"), "utf8");
+  const configMd = await readFile(join(dist, "reference/configuration/index.md"), "utf8");
   const sectionsByHeading = new Map<string, string>();
   const sectionParts = configMd.split(/^### /m);
   for (const part of sectionParts.slice(1)) {
@@ -186,6 +192,18 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     }
   }
 
+  const redirects = await readFile(join(dist, "_redirects"), "utf8");
+  for (const [from, to] of [
+    ["/docs/", "/guides/"],
+    ["/docs/quick-start/", "/guides/"],
+    ["/docs/capabilities/", "/reference/"],
+    ["/docs/configuration/", "/reference/configuration/"],
+    ["/docs/policies/", "/reference/scoring/"],
+    ["/docs/migration/", "/guides/migrate/"],
+  ]) {
+    assert.match(redirects, new RegExp(`^${from}\\s+${to}\\s+301$`, "m"));
+  }
+
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
   assert.equal(missing.status, 404);
 });
@@ -205,12 +223,12 @@ test("Worker /mcp serves site.pages.* tools and Accept: text/markdown returns pa
     assert.ok(mcpText.includes(tool), `/mcp tools/list includes ${tool}`);
   }
 
-  const mdRes = await fetch(`${workerOrigin}/docs/quick-start/`, {
+  const mdRes = await fetch(`${workerOrigin}/guides/`, {
     headers: { Accept: "text/markdown" },
   });
   assert.equal(mdRes.status, 200);
   assert.match(mdRes.headers.get("content-type") ?? "", /text\/markdown/);
-  assert.match(await mdRes.text(), /^# Quick start/);
+  assert.match(await mdRes.text(), /^# Getting started/i);
 });
 
 test("every route renders with zero console errors, zero hydration warnings, and zero overflow at desktop and mobile widths", async () => {
@@ -262,9 +280,13 @@ test("every route renders with zero console errors, zero hydration warnings, and
     });
 
     for (const route of routes) {
-      const response = await page.goto(`${workerOrigin}${route}`, { waitUntil: "networkidle" });
+      const response = await page.goto(`${workerOrigin}${route}`);
       assert.equal(response?.status(), 200, `${route} at ${viewport.width}px returns 200`);
-      await page.evaluate(() => document.fonts.ready);
+      await page.locator("[data-v-app]").waitFor({ state: "attached" });
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      });
       const { overflow, cls, clsReady } = await page.evaluate(() => {
         const win = window as unknown as { __rustarrrCls?: () => number; __rustarrrClsReady?: boolean };
         return {
@@ -274,7 +296,7 @@ test("every route renders with zero console errors, zero hydration warnings, and
         };
       });
       assert.equal(clsReady, true, `CLS observer active on ${route}`);
-      assert.ok(overflow <= 1, `${route} at ${viewport.width}px has horizontal overflow ${overflow}px`);
+      assert.ok(overflow === 0, `${route} at ${viewport.width}px has horizontal overflow ${overflow}px`);
       assert.ok(cls >= 0 && cls < 0.05, `${route} at ${viewport.width}px has CLS ${cls.toFixed(4)} >= 0.05`);
     }
 
@@ -283,27 +305,65 @@ test("every route renders with zero console errors, zero hydration warnings, and
   }
 });
 
-test("search dialog, capability selector, and surface tabs work interactively", async () => {
-  const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } });
-  const page = await context.newPage();
-  await page.goto(`${workerOrigin}/`, { waitUntil: "networkidle" });
-
-  await page.getByRole("option", { name: /library\.remove/ }).click();
-  await assert.doesNotReject(async () => {
-    await page.locator(".cap-active-id").filter({ hasText: "library.remove" }).waitFor({ timeout: 3000 });
+test("the live lens can be paused and yields to a static frame when motion is reduced", async () => {
+  const page = await browser!.newPage({ reducedMotion: "no-preference" });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
   });
-  await page.getByRole("tab", { name: "MCP" }).click();
-  const codeText = await page.locator(".surface-panel:not([hidden]) .surface-code").textContent();
-  assert.match(codeText ?? "", /"name":\s*"library\.remove"/);
+  await page.goto(workerOrigin);
+  const pause = page.getByRole("button", { name: "Pause animation" });
+  await pause.click();
+  await page.getByRole("button", { name: "Play animation" }).click();
+  await pause.waitFor();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const still = page.locator("figure img").first();
+  await still.waitFor();
+  await still.evaluate((image: HTMLImageElement) => image.decode());
+  assert.equal(await page.locator("canvas").isVisible(), false);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
 
+test("visitors can explore a download, ask an agent, find a stream and search the guides", async () => {
+  const context = await browser!.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  const page = await context.newPage();
+  await page.goto(workerOrigin);
+  await page.locator("[data-v-app]").waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "Copy Docker command" }).click();
+  await page.getByRole("button", { name: "Copied" }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /docker run .*ghcr.io\/hebilicious\/rustarrr/s);
+  const example = page.getByRole("region", { name: "Example" });
+  for (const [name, output] of [
+    [/weekly anime/i, /--kind anime/],
+    [/Claude or Codex/, /title\.find/],
+    [/debrid stream/i, /stream find --titleId/],
+    [/grab a movie/i, /download grab/],
+  ] as const) {
+    await page.getByRole("button", { name }).click();
+    assert.match(await example.innerText(), output);
+  }
   await page.keyboard.press("/");
-  const searchInput = page.locator("#search-input");
-  await searchInput.waitFor({ state: "visible", timeout: 3000 });
-  await searchInput.fill("regorus");
-  await page.locator(".search-results .result").first().waitFor({ state: "visible", timeout: 4000 });
-  const resultText = await page.locator(".search-results").textContent();
-  assert.match(resultText ?? "", /Rego|policies|Overview/i);
+  const search = page.getByRole("combobox", { name: "Search docs" });
+  await search.fill("subtitles");
+  await page.locator(".search-results .result").first().waitFor();
+  assert.match(await page.locator(".search-results").innerText(), /subtitles/i);
+  await context.close();
+});
 
+test("both migration buttons copy the displayed plan, with a count check before import", async () => {
+  const context = await browser!.newContext({ permissions: ["clipboard-read", "clipboard-write"], reducedMotion: "reduce" });
+  const page = await context.newPage();
+  for (const path of ["/", "/guides/migrate/"]) {
+    await page.goto(workerOrigin + path);
+    await page.locator("[data-v-app]").waitFor({ state: "attached" });
+    const prompt = await page.getByRole("region", { name: "Migration prompt" }).innerText();
+    assert.match(prompt, /migrate import --dryRun\b.*zeroLoss.*migrate import --dryRun=false.*rustarrr health/s);
+    await page.getByRole("button", { name: "Copy migration prompt" }).click();
+    await page.getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);
+  }
   await context.close();
 });
 
@@ -312,8 +372,9 @@ test("axe-core reports zero critical or serious accessibility violations on home
   const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
 
-  for (const route of ["/", "/docs/", "/docs/capabilities/", "/docs/configuration/"]) {
-    await page.goto(`${workerOrigin}${route}`, { waitUntil: "networkidle" });
+  for (const route of routes) {
+    await page.goto(`${workerOrigin}${route}`);
+    await page.locator("[data-v-app]").waitFor({ state: "attached" });
     await page.addScriptTag({ content: axeSource });
     const violations = await page.evaluate(async () => {
       const axe = (window as unknown as { axe: { run: () => Promise<{ violations: Array<{ id: string; impact?: string; help: string }> }> } }).axe;

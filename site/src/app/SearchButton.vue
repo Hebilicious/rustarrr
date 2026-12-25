@@ -41,13 +41,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <button type="button" class="search-button" aria-label="Search docs" aria-keyshortcuts="Control+K /">
+  <button type="button" class="search-button" aria-keyshortcuts="Control+K /">
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-4-4" />
     </svg>
     <span class="search-label">Search docs</span>
-    <kbd class="search-kbd">/</kbd>
+    <kbd aria-hidden="true" class="search-kbd">Ctrl K</kbd>
   </button>
   <SearchDialog :open="open" @open="show" @close="close" @go="go" />
 </template>

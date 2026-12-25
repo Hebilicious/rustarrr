@@ -27,7 +27,6 @@ tasks:
     inputs:
       - "scripts/write-fonts.ts"
       - "src/lib/fonts.ts"
-      - "src/lib/font-faces.ts"
       - "package.json"
     outputs:
       - ".fonts/**/*"
