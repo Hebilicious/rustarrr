@@ -13,16 +13,16 @@ import type { StaticServer } from "./static-server.ts";
 const routes = [
   "/",
   "/docs/",
+  "/docs/indexers/",
   "/docs/parsing-and-scoring/",
   "/docs/downloads-and-imports/",
   "/docs/subtitles/",
   "/docs/feature-parity/",
   "/guides/",
-  "/guides/downloading/",
-  "/guides/indexers/",
-  "/guides/subtitles/",
-  "/guides/agents/",
-  "/guides/migrate/",
+  "/guides/follow-weekly-anime/",
+  "/guides/real-debrid-and-streams/",
+  "/guides/use-with-ai-agents/",
+  "/guides/migrate-from-arr/",
   "/reference/",
   "/reference/configuration/",
 ] as const;
@@ -221,13 +221,18 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     ["/docs/capabilities/", "/reference/"],
     ["/docs/configuration/", "/reference/configuration/"],
     ["/docs/policies/", "/docs/parsing-and-scoring/"],
-    ["/docs/migration/", "/guides/migrate/"],
+    ["/docs/migration/", "/guides/migrate-from-arr/"],
     ["/reference/scoring/", "/docs/parsing-and-scoring/"],
+    ["/guides/downloading/", "/guides/follow-weekly-anime/"],
+    ["/guides/indexers/", "/docs/indexers/"],
+    ["/guides/subtitles/", "/docs/subtitles/"],
+    ["/guides/agents/", "/guides/use-with-ai-agents/"],
+    ["/guides/migrate/", "/guides/migrate-from-arr/"],
   ]) {
     assert.match(redirects, new RegExp(`^${from}\\s+${to}\\s+301$`, "m"));
   }
 
-  const migrateMd = await readFile(join(dist, "guides/migrate/index.md"), "utf8");
+  const migrateMd = await readFile(join(dist, "guides/migrate-from-arr/index.md"), "utf8");
   assert.match(migrateMd, /Migration prompt[\s\S]*migrate import --dryRun=false/);
 
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
@@ -254,7 +259,7 @@ test("Worker /mcp serves site.pages.* tools and Accept: text/markdown returns pa
   });
   assert.equal(mdRes.status, 200);
   assert.match(mdRes.headers.get("content-type") ?? "", /text\/markdown/);
-  assert.match(await mdRes.text(), /^# Getting started/i);
+  assert.match(await mdRes.text(), /^# Download your first movie/i);
 });
 
 test("every route renders with zero console errors, zero hydration warnings, and zero overflow at desktop and mobile widths", async () => {
@@ -409,6 +414,35 @@ test("visitors can explore a download, ask an agent, find a stream and search th
     }
   }
 
+  await page.goto(`${workerOrigin}/docs/feature-parity/`);
+  await page.locator("[data-v-app]").waitFor({ state: "attached" });
+  const statusRank: Record<string, number> = {
+    "Improved by design": 0,
+    Supported: 1,
+    "Partial / not yet": 2,
+    "Out of scope": 3,
+  };
+  const cardBadgeLists = await page.locator(".parity-card").evaluateAll((cards) =>
+    cards.map((card) =>
+      Array.from(card.querySelectorAll(".parity-badge")).map((el) =>
+        (el.textContent ?? "").replace(/^[✦✓◐—]\s*/, "").trim(),
+      ),
+    ),
+  );
+  assert.ok(cardBadgeLists.length >= 5);
+  for (const badges of cardBadgeLists) {
+    const ranks = badges.map((label) => statusRank[label] ?? -1);
+    for (let i = 1; i < ranks.length; i += 1) {
+      assert.ok(ranks[i]! >= ranks[i - 1]!, `parity badges are sorted by status priority: ${badges.join(", ")}`);
+    }
+  }
+  await page.locator(".parity-filter.partial").click();
+  const filteredBadges = await page.locator(".parity-badge").evaluateAll((els) =>
+    els.map((el) => (el.textContent ?? "").replace(/^[✦✓◐—]\s*/, "").trim()),
+  );
+  assert.ok(filteredBadges.length > 0 && filteredBadges.every((label) => label === "Partial / not yet"));
+  await page.locator(".parity-filter.all").click();
+
   await page.goto(workerOrigin);
   await page.locator("[data-v-app]").waitFor({ state: "attached" });
   await page.keyboard.press("/");
@@ -422,7 +456,7 @@ test("visitors can explore a download, ask an agent, find a stream and search th
 test("both migration buttons copy the displayed plan, with a count check before import", async () => {
   const context = await browser!.newContext({ permissions: ["clipboard-read", "clipboard-write"], reducedMotion: "reduce" });
   const page = await context.newPage();
-  for (const path of ["/", "/guides/migrate/"]) {
+  for (const path of ["/", "/guides/migrate-from-arr/"]) {
     await page.goto(workerOrigin + path);
     await page.locator("[data-v-app]").waitFor({ state: "attached" });
     const prompt = await page.getByRole("region", { name: "Migration prompt" }).innerText();

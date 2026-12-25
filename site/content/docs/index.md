@@ -31,7 +31,9 @@ Every state transition commits its durable rows and an event log entry atomicall
 
 ## Where to go next
 
-- Read [Parsing, profiles & Rego scoring](/docs/parsing-and-scoring/) to understand how releases are ranked and rejected.
-- Read [Downloads, fallback & imports](/docs/downloads-and-imports/) for transfer routing, DMCA fallback and staged imports.
+- Read [Indexers](/docs/indexers/) for built-in, Cardigann, Torznab and FlareSolverr details.
+- Read [Parsing & Rego scoring](/docs/parsing-and-scoring/) to understand how releases are ranked and rejected.
+- Read [Downloads & imports](/docs/downloads-and-imports/) for transfer routing, DMCA fallback and staged imports.
+- Read [Subtitles](/docs/subtitles/) for embedded probing, verification guard and cue sync.
 - Check [Feature parity with *arr](/docs/feature-parity/) to see what is supported, improved by design or out of scope.
-- Jump to [Guides](/guides/) if you want step-by-step setup instructions.
+- Jump to [Guides](/guides/) for end-to-end tutorials.

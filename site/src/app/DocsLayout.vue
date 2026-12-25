@@ -8,6 +8,7 @@ import { sectionForPath } from "./docs-nav.ts";
 import MobileToc from "./MobileToc.vue";
 import { usePageBehaviors } from "./page-behaviors.ts";
 import MigrationPrompt from "../components/MigrationPrompt.vue";
+import ParityMatrix from "../components/ParityMatrix.vue";
 import Pagination from "./Pagination.vue";
 import SearchButton from "./SearchButton.vue";
 import Sidebar from "./Sidebar.vue";
@@ -99,7 +100,8 @@ usePageBehaviors();
               <p v-if="page.description && !notFound" class="doc-description">{{ page.description }}</p>
             </header>
 
-            <MigrationPrompt v-if="route.path === '/guides/migrate/'" />
+            <MigrationPrompt v-if="route.path === '/guides/migrate-from-arr/'" />
+            <ParityMatrix v-if="route.path === '/docs/feature-parity/'" />
             <div class="markdown-content">
               <RouterView />
             </div>

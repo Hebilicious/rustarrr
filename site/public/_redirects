@@ -2,5 +2,10 @@
 /docs/capabilities/ /reference/ 301
 /docs/configuration/ /reference/configuration/ 301
 /docs/policies/ /docs/parsing-and-scoring/ 301
-/docs/migration/ /guides/migrate/ 301
+/docs/migration/ /guides/migrate-from-arr/ 301
 /reference/scoring/ /docs/parsing-and-scoring/ 301
+/guides/downloading/ /guides/follow-weekly-anime/ 301
+/guides/indexers/ /docs/indexers/ 301
+/guides/subtitles/ /docs/subtitles/ 301
+/guides/agents/ /guides/use-with-ai-agents/ 301
+/guides/migrate/ /guides/migrate-from-arr/ 301

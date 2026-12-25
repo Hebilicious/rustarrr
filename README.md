@@ -42,8 +42,8 @@ One headless app handles movies (Radarr), TV and anime (Sonarr), indexers (Prowl
 
 ## Use the CLI or an AI assistant
 
-[Connect the CLI](https://rustarrr.hebilicious.workers.dev/guides/) and try `rustarrr find "Dune"`. Or [connect Claude or Codex over MCP](https://rustarrr.hebilicious.workers.dev/guides/agents/) and ask, "Which episodes are missing English subtitles?"
+[Connect the CLI](https://rustarrr.hebilicious.workers.dev/guides/) and try `rustarrr find "Dune"`. Or [connect Claude or Codex over MCP](https://rustarrr.hebilicious.workers.dev/guides/use-with-ai-agents/) and ask, "Which episodes are missing English subtitles?"
 
 ## Migrate from Radarr, Sonarr, Prowlarr or Bazarr
 
-[Copy the migration prompt or follow the manual guide](https://rustarrr.hebilicious.workers.dev/guides/migrate/). Preview the import and check title, profile and indexer counts before switching over.
+[Copy the migration prompt or follow the manual guide](https://rustarrr.hebilicious.workers.dev/guides/migrate-from-arr/). Preview the import and check title, profile and indexer counts before switching over.
