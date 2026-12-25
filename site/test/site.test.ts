@@ -114,28 +114,76 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
     assert.match(capsMd, rowRe, `events table has row for ${eventId} with scope ${ev.access}`);
   }
 
-  const configSchema = JSON.parse(
-    await readFile(join(repositoryRoot, "catalog/rustarrr.config.schema.json"), "utf8"),
-  ) as {
+  const [configSchemaRaw, configRs] = await Promise.all([
+    readFile(join(repositoryRoot, "catalog/rustarrr.config.schema.json"), "utf8"),
+    readFile(join(repositoryRoot, "crates/rustarrr-app/src/config.rs"), "utf8"),
+  ]);
+  const configSchema = JSON.parse(configSchemaRaw) as {
     properties: Record<string, { $ref?: string }>;
-    definitions: Record<string, { properties?: Record<string, unknown> }>;
+    definitions: Record<string, { properties?: Record<string, { $ref?: string }> }>;
   };
-  const configMd = await readFile(join(dist, "docs/configuration/index.md"), "utf8");
-  for (const [section, node] of Object.entries(configSchema.properties)) {
-    const defName = node.$ref?.split("/").pop();
-    if (defName === undefined) {
-      assert.match(configMd, new RegExp(`^\\|\\s*\`${escapeRe(section)}\`\\s*\\|`, "m"), `configuration table includes top-level key ${section}`);
-      continue;
-    }
-    assert.match(configMd, new RegExp(`^###\\s+\`\\[${escapeRe(section)}\\]\`\\s*$`, "m"), `configuration page includes section [${section}]`);
-    if (section !== "legacy") {
-      for (const field of Object.keys(configSchema.definitions[defName]?.properties ?? {})) {
-        assert.match(configMd, new RegExp(`^\\|\\s*\`${escapeRe(field)}\`\\s*\\|`, "m"), `configuration section [${section}] includes key ${field}`);
+  const envMap = new Map<string, string>();
+  for (const structMatch of configRs.matchAll(/pub struct (\w+)\s*\{([\s\S]*?)\n\}/g)) {
+    const structName = structMatch[1];
+    const body = structMatch[2] ?? "";
+    if (structName === undefined) continue;
+    for (const fieldMatch of body.matchAll(/#\[setting\(([\s\S]*?)\)\]\s*pub\s+(\w+)\s*:/g)) {
+      const envMatch = /env\s*=\s*"([^"]+)"/.exec(fieldMatch[1] ?? "");
+      if (fieldMatch[2] !== undefined && envMatch?.[1] !== undefined) {
+        envMap.set(`${structName}.${fieldMatch[2]}`, envMatch[1]);
       }
     }
   }
-  for (const envVar of ["RUSTARRR_DB_PATH", "RUSTARRR_SHADOW_MODE", "RUSTARRR_API_TOKEN", "RUSTARRR_REAL_DEBRID_TOKEN", "RADARR_API_KEY"]) {
-    assert.ok(configMd.includes(`\`${envVar}\``), `configuration page maps env var ${envVar}`);
+
+  const configMd = await readFile(join(dist, "docs/configuration/index.md"), "utf8");
+  const sectionsByHeading = new Map<string, string>();
+  const sectionParts = configMd.split(/^### /m);
+  for (const part of sectionParts.slice(1)) {
+    const newline = part.indexOf("\n");
+    const heading = (newline === -1 ? part : part.slice(0, newline)).trim();
+    const body = newline === -1 ? "" : part.slice(newline + 1);
+    sectionsByHeading.set(heading, body);
+  }
+
+  const topLevelBody = sectionsByHeading.get("Top-level keys") ?? "";
+  for (const [section, node] of Object.entries(configSchema.properties)) {
+    const defName = node.$ref?.split("/").pop();
+    if (defName === undefined) {
+      const env = envMap.get(`RustarrrConfig.${section}`) ?? "";
+      assert.match(
+        topLevelBody,
+        new RegExp(`^\\|\\s*\`${escapeRe(section)}\`\\s*\\|\\s*\`${escapeRe(env)}\`\\s*\\|`, "m"),
+        `Top-level keys maps ${section} -> ${env}`,
+      );
+      continue;
+    }
+    const sectionBody = sectionsByHeading.get(`\`[${section}]\``) ?? "";
+    assert.ok(sectionBody.length > 0, `configuration page has section [${section}]`);
+    const defProps = configSchema.definitions[defName]?.properties ?? {};
+    if (section === "legacy") {
+      for (const [nestedKey, nestedNode] of Object.entries(defProps)) {
+        const nestedDef = nestedNode.$ref?.split("/").pop() ?? "";
+        const urlEnv = envMap.get(`${nestedDef}.url`) ?? "";
+        const keyEnv = envMap.get(`${nestedDef}.api_key`) ?? "";
+        assert.match(
+          sectionBody,
+          new RegExp(
+            `^\\|\\s*\`\\[legacy\\.${escapeRe(nestedKey)}\\]\`\\s*\\|[^\\n]*\`${escapeRe(urlEnv)}\`[^\\n]*\`${escapeRe(keyEnv)}\``,
+            "m",
+          ),
+          `[legacy] maps [legacy.${nestedKey}] -> ${urlEnv}, ${keyEnv}`,
+        );
+      }
+      continue;
+    }
+    for (const field of Object.keys(defProps)) {
+      const env = envMap.get(`${defName}.${field}`) ?? "";
+      assert.match(
+        sectionBody,
+        new RegExp(`^\\|\\s*\`${escapeRe(field)}\`\\s*\\|\\s*\`${escapeRe(env)}\`\\s*\\|`, "m"),
+        `[${section}] maps ${field} -> ${env}`,
+      );
+    }
   }
 
   const missing = await fetch(`${workerOrigin}/does-not-exist/`);
@@ -175,6 +223,32 @@ test("every route renders with zero console errors, zero hydration warnings, and
 
   for (const viewport of viewports) {
     const context = await browser!.newContext({ viewport });
+    await context.addInitScript(() => {
+      let maxSession = 0;
+      let sessionValue = 0;
+      let sessionStart = 0;
+      let prevTime = 0;
+      const win = window as unknown as { __rustarrrCls?: () => number; __rustarrrClsReady?: boolean };
+      win.__rustarrrClsReady = false;
+      const observer = new PerformanceObserver((list) => {
+        for (const raw of list.getEntries()) {
+          const entry = raw as PerformanceEntry & { value?: number; hadRecentInput?: boolean };
+          if (entry.hadRecentInput) continue;
+          const val = entry.value ?? 0;
+          if (sessionValue > 0 && entry.startTime - prevTime < 1000 && entry.startTime - sessionStart < 5000) {
+            sessionValue += val;
+          } else {
+            sessionValue = val;
+            sessionStart = entry.startTime;
+          }
+          prevTime = entry.startTime;
+          if (sessionValue > maxSession) maxSession = sessionValue;
+        }
+      });
+      observer.observe({ type: "layout-shift", buffered: true });
+      win.__rustarrrClsReady = true;
+      win.__rustarrrCls = () => maxSession;
+    });
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
@@ -188,19 +262,18 @@ test("every route renders with zero console errors, zero hydration warnings, and
     for (const route of routes) {
       const response = await page.goto(`${workerOrigin}${route}`, { waitUntil: "networkidle" });
       assert.equal(response?.status(), 200, `${route} at ${viewport.width}px returns 200`);
-      const { overflow, cls } = await page.evaluate(() => {
-        let shift = 0;
-        for (const entry of performance.getEntriesByType("layout-shift")) {
-          const layoutShift = entry as PerformanceEntry & { value?: number; hadRecentInput?: boolean };
-          if (!layoutShift.hadRecentInput) shift += layoutShift.value ?? 0;
-        }
+      await page.evaluate(() => document.fonts.ready);
+      const { overflow, cls, clsReady } = await page.evaluate(() => {
+        const win = window as unknown as { __rustarrrCls?: () => number; __rustarrrClsReady?: boolean };
         return {
           overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          cls: shift,
+          cls: win.__rustarrrCls?.() ?? -1,
+          clsReady: win.__rustarrrClsReady === true,
         };
       });
+      assert.equal(clsReady, true, `CLS observer active on ${route}`);
       assert.ok(overflow <= 1, `${route} at ${viewport.width}px has horizontal overflow ${overflow}px`);
-      assert.ok(cls < 0.05, `${route} at ${viewport.width}px has CLS ${cls.toFixed(4)} >= 0.05`);
+      assert.ok(cls >= 0 && cls < 0.05, `${route} at ${viewport.width}px has CLS ${cls.toFixed(4)} >= 0.05`);
     }
 
     assert.deepEqual(errors, [], `zero console/hydration errors at ${viewport.width}px`);
