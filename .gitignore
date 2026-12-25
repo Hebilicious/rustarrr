@@ -2,6 +2,10 @@
 /.tmp/
 /.worktrees/
 /.moon/cache/
+/site/dist/
+/site/.cloudflare/
+/site/.fonts/
+node_modules/
 .DS_Store
 *.swp
 *.swo

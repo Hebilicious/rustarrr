@@ -1,2 +1,10 @@
 rust:
   syncToolchainConfig: false
+
+javascript:
+  inferTasksFromScripts: false
+  packageManager: pnpm
+
+node: {}
+
+pnpm: {}
