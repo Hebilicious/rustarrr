@@ -1,0 +1,41 @@
+{
+  "name": "rustarrr-site",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Documentation website for rustarrr, built with vaporpress.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "fonts": "node scripts/write-fonts.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@fontsource/monaspace-argon": "5.3.1",
+    "@fontsource/monaspace-krypton": "5.3.1",
+    "@fontsource/monaspace-neon": "5.3.1",
+    "@fontsource/monaspace-xenon": "5.3.1",
+    "joki-ui": "0.4.0",
+    "sharp": "0.35.6",
+    "shiki": "4.8.2",
+    "subset-font": "2.10.0",
+    "vaporpress": "0.7.0",
+    "vue": "3.6.0-rc.17",
+    "vue-router": "5.5.1"
+  },
+  "devDependencies": {
+    "@hebilicious/cssforge": "0.13.0",
+    "@hebilicious/cssforge-unplugin": "0.1.6",
+    "@types/node": "26.6.12",
+    "@types/subset-font": "2.3.0",
+    "@vaporpress/cloudflare": "0.7.0",
+    "axe-core": "4.14.1",
+    "cf": "1.0.0-rc.7",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  },
+  "packageManager": "pnpm@12.30.1"
+}

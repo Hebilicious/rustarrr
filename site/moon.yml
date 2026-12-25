@@ -1,0 +1,115 @@
+language: "typescript"
+layer: "application"
+
+project:
+  title: "rustarrr site"
+  description: "Documentation website for rustarrr, built with vaporpress."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+workspace:
+  inheritedTasks:
+    exclude: ["check", "fmt", "lint", "test"]
+
+tasks:
+  install:
+    description: "Install site dependencies with pnpm."
+    command: "pnpm"
+    args: ["install", "--frozen-lockfile"]
+    options:
+      cache: false
+
+  fonts:
+    description: "Subset Monaspace font faces into .fonts/."
+    command: "node"
+    args: ["scripts/write-fonts.ts"]
+    inputs:
+      - "scripts/write-fonts.ts"
+      - "src/lib/fonts.ts"
+      - "src/lib/font-faces.ts"
+      - "package.json"
+    outputs:
+      - ".fonts/**/*"
+
+  dev:
+    deps: ["fonts"]
+    description: "Serve the site locally with live reload."
+    command: "vite"
+    preset: "server"
+
+  build:
+    deps: ["fonts"]
+    description: "Build the static site and Cloudflare Worker bundle into dist/ and .cloudflare/."
+    command: "vite"
+    args: ["build"]
+    inputs:
+      - "src/**/*"
+      - "content/**/*"
+      - "public/**/*"
+      - "patches/**/*"
+      - "vite.config.ts"
+      - "cssforge.config.ts"
+      - "package.json"
+      - "/assets/**/*"
+      - "/catalog/rustarrr.acidcat.json"
+      - "/catalog/rustarrr.config.schema.json"
+      - "/crates/rustarrr-app/src/config.rs"
+      - "/skills/**/*"
+    outputs:
+      - "dist/**/*"
+      - ".cloudflare/output/**/*"
+
+  typecheck:
+    description: "Type-check the site configuration, libraries, scripts, and tests."
+    command: "tsc"
+    args: ["-p", "."]
+    inputs:
+      - "src/**/*.ts"
+      - "scripts/**/*.ts"
+      - "test/**/*.ts"
+      - "cssforge.config.ts"
+      - "vite.config.ts"
+      - "tsconfig.json"
+
+  test:
+    deps: ["build"]
+    description: "Run headless Chromium, accessibility, layout, search, and Worker/MCP verification."
+    command: "node"
+    args: ["--test", "test/site.test.ts"]
+    inputs:
+      - "src/**/*"
+      - "content/**/*"
+      - "test/**/*.ts"
+      - "vite.config.ts"
+      - "cssforge.config.ts"
+      - "/catalog/rustarrr.acidcat.json"
+      - "/catalog/rustarrr.config.schema.json"
+      - "/skills/**/*"
+
+  deploy:
+    deps: ["build"]
+    description: "Deploy the built Worker and assets with cf deploy --prebuilt."
+    command: "cf"
+    args: ["deploy", "--prebuilt"]
+    options:
+      cache: false
+      runInCI: false
+
+  deploy-preview:
+    description: "Deploy a Cloudflare Worker Preview built with CLOUDFLARE_PREVIEW_BUILD=true."
+    command: "cf"
+    args: ["previews", "deploy", "--prebuilt"]
+    options:
+      cache: false
+      runInCI: false
+
+  preview:
+    deps: ["fonts"]
+    description: "Build and deploy a Cloudflare Worker Preview for the current branch."
+    script: "vite build && cf previews deploy --prebuilt"
+    env:
+      CLOUDFLARE_PREVIEW_BUILD: "true"
+    options:
+      cache: false
+      runInCI: false

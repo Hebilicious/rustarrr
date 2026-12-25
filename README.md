@@ -2,6 +2,7 @@
   <img src="assets/banner.png" alt="rustarrr: one headless Rust daemon for your media stack" width="100%" />
 
   <p>
+    <a href="https://rustarrr.hebilicious.workers.dev"><img src="https://img.shields.io/badge/Docs-rustarrr.hebilicious.workers.dev-2ef2a2?labelColor=090d14" alt="Documentation" /></a>
     <a href="https://github.com/Hebilicious/rustarrr/actions/workflows/container.yml"><img src="https://github.com/Hebilicious/rustarrr/actions/workflows/container.yml/badge.svg" alt="Container CI" /></a>
     <a href="https://github.com/Hebilicious/rustarrr/pkgs/container/rustarrr"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%7C%20arm64-0d1420?logo=docker&logoColor=2ef2a2" alt="Multi-arch container" /></a>
     <img src="https://img.shields.io/badge/Rust-1.100-e85d2a?logo=rust&logoColor=white" alt="Rust 1.100" />
@@ -66,6 +67,7 @@ All 30 capabilities (28 over HTTP, MCP, and Cap'n Proto, plus `daemon.serve` and
 
 ## Reference
 
+- Live documentation: [rustarrr.hebilicious.workers.dev](https://rustarrr.hebilicious.workers.dev)
 - Product requirements, architecture, and Pi 5 benchmarks: [PRD.md](PRD.md)
 - AcidCat capability and event catalog: [catalog/rustarrr.acidcat.json](catalog/rustarrr.acidcat.json)
 - Configuration JSON Schema: [catalog/rustarrr.config.schema.json](catalog/rustarrr.config.schema.json)
