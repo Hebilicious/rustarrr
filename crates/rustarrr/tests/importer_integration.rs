@@ -11,9 +11,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use chrono::Utc;
-use rustarrr_app::schema::MigrateImportInput;
-use rustarrr_app::surfaces::TARGET_API;
-use rustarrr_app::{
+use rustarrr::schema::MigrateImportInput;
+use rustarrr::surfaces::TARGET_API;
+use rustarrr::{
     AppContext, AppEndpointConfig, ImportConfig, build_app, run_dry_run_import, run_import,
 };
 use rustarrr_domain::{ExternalIds, MediaKind, Title};

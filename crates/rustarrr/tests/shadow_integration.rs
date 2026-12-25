@@ -10,9 +10,9 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
 use chrono::{NaiveDate, TimeZone, Utc};
-use rustarrr_app::schema::{ShadowDiffFailure, ShadowDiffInput};
-use rustarrr_app::surfaces::TARGET_API;
-use rustarrr_app::{
+use rustarrr::schema::{ShadowDiffFailure, ShadowDiffInput};
+use rustarrr::surfaces::TARGET_API;
+use rustarrr::{
     AppContext, AppEndpointConfig, DivergenceKind, LegacyAction, LegacyDecision, ShadowAppScope,
     ShadowCycleConfig, build_app, run_shadow_cycle,
 };
@@ -1297,14 +1297,10 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
         cycle.by_improvement_reason
     );
 
-    let report = rustarrr_app::shadow::build_shadow_diff_report(
-        &store,
-        Some("shadow-outcome-run"),
-        None,
-        None,
-    )
-    .await
-    .expect("build diff report");
+    let report =
+        rustarrr::shadow::build_shadow_diff_report(&store, Some("shadow-outcome-run"), None, None)
+            .await
+            .expect("build diff report");
     assert_eq!(report.total_divergences, 5);
     assert_eq!(report.total_intentional_improvements, 5);
     assert_eq!(report.total_regressions, 0);
@@ -1443,7 +1439,7 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
         .expect("matching guid/hash candidate must be rejected");
     assert_eq!(
         bad_eval.improvement_reason,
-        Some(rustarrr_app::ImprovementReason::PayloadRejected)
+        Some(rustarrr::ImprovementReason::PayloadRejected)
     );
     let good_eval = cp_cycle
         .evaluations

@@ -7,14 +7,14 @@ use std::time::Duration;
 use acid_cat_core::{Outcome, Session, SubscribeOptions};
 use chrono::Utc;
 use futures::StreamExt;
-use rustarrr_app::bus::subscribe_filtered;
-use rustarrr_app::schema::{
+use rustarrr::bus::subscribe_filtered;
+use rustarrr::schema::{
     DownloadCancelFailure, DownloadCancelInput, DownloadGrabInput, DownloadMagnetInput,
     DownloadProtocol, DownloadState, EpisodeAiredPayload, LibraryAddInput, LibraryImportInput,
     LibraryStatusInput, MediaKind, ProfileSetInput, SubtitleGetInput,
 };
-use rustarrr_app::surfaces::{TARGET_API, TARGET_CLI};
-use rustarrr_app::{AppContext, DomainEvent, StoreEventBus, build_app};
+use rustarrr::surfaces::{TARGET_API, TARGET_CLI};
+use rustarrr::{AppContext, DomainEvent, StoreEventBus, build_app};
 use rustarrr_domain::{
     DownloadItem as DomainDownloadItem, DownloadProtocol as DomainProtocol,
     DownloadRequest as DomainDownloadRequest, DownloadState as DomainDownloadState,
@@ -36,7 +36,7 @@ async fn download_state(ctx: &AppContext, download_id: &str) -> Option<DownloadS
         .await
         .ok()
         .flatten()
-        .map(|dl| rustarrr_app::engines::from_domain_download_state(dl.state))
+        .map(|dl| rustarrr::engines::from_domain_download_state(dl.state))
 }
 
 #[tokio::test]
@@ -210,7 +210,7 @@ async fn subtitle_get_is_idempotent_and_emits_library_ready_only_on_false_to_tru
 
     let sentinel = context
         .publish_event(DomainEvent::LibraryReady(
-            rustarrr_app::schema::LibraryReadyPayload {
+            rustarrr::schema::LibraryReadyPayload {
                 media_file_id: "sentinel-file".to_owned(),
                 title_id: "title-bi".to_owned(),
                 path: "/sentinel".to_owned(),

@@ -55,7 +55,7 @@ tasks:
       - "/catalog/rustarrr.acidcat.json"
       - "/catalog/rustarrr.config.schema.json"
       - "/catalog/feature-parity.json"
-      - "/crates/rustarrr-app/src/config.rs"
+      - "/crates/rustarrr/src/config.rs"
       - "/skills/**/*"
     outputs:
       - "dist/**/*"
@@ -90,7 +90,7 @@ tasks:
       - "/catalog/rustarrr.acidcat.json"
       - "/catalog/rustarrr.config.schema.json"
       - "/catalog/feature-parity.json"
-      - "/crates/rustarrr-app/src/config.rs"
+      - "/crates/rustarrr/src/config.rs"
       - "/skills/**/*"
 
   deploy:

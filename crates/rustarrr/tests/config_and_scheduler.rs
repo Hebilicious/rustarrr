@@ -9,15 +9,15 @@ use axum::{Json, Router, http::StatusCode, routing::get};
 use chrono::{NaiveDate, Utc};
 use futures::StreamExt;
 use proptest::prelude::*;
-use rustarrr_app::config::{DaemonSectionConfig, RedactedUrl, RustarrrConfig, SecretValue};
-use rustarrr_app::importer::{AppEndpointConfig, ImportConfig};
-use rustarrr_app::scheduler::{
+use rustarrr::config::{DaemonSectionConfig, RedactedUrl, RustarrrConfig, SecretValue};
+use rustarrr::importer::{AppEndpointConfig, ImportConfig};
+use rustarrr::scheduler::{
     DaemonScheduler, PeriodicLoopEffect, PeriodicLoopEvent, PeriodicLoopState, RetryEffect,
     RetryEvent, RetryState, RetryTracker, SchedulerIntervals, auto_import_download,
     run_aired_episode_check_once, run_rss_sync_once,
 };
-use rustarrr_app::schema::{LibraryAddInput, LibraryImportInput, MediaKind, ShadowDiffInput};
-use rustarrr_app::{AppContext, DomainEvent};
+use rustarrr::schema::{LibraryAddInput, LibraryImportInput, MediaKind, ShadowDiffInput};
+use rustarrr::{AppContext, DomainEvent};
 use rustarrr_domain::{
     CanonStatus, DownloadItem, DownloadProtocol, DownloadState, Episode, EpisodeMetadata,
     ExternalIds, IndexerRelease, MediaKind as DomainMediaKind, MetadataMatch, MetadataQuery,
@@ -1039,10 +1039,10 @@ async fn autonomous_daemon_auto_imports_single_and_pack_and_drives_auto_subtitle
         .await
         .expect("link movie dl");
     ctx.publish_event(DomainEvent::DownloadCompleted(
-        rustarrr_app::schema::DownloadCompletedPayload {
+        rustarrr::schema::DownloadCompletedPayload {
             download_id: "dl-auto-movie".to_owned(),
             title_id: Some("tmdb:50001".to_owned()),
-            protocol: rustarrr_app::schema::DownloadProtocol::RealDebrid,
+            protocol: rustarrr::schema::DownloadProtocol::RealDebrid,
             output_path: single_src.to_string_lossy().into_owned(),
             total_bytes: 1024,
         },
@@ -1087,10 +1087,10 @@ async fn autonomous_daemon_auto_imports_single_and_pack_and_drives_auto_subtitle
         .await
         .expect("link pack dl");
     ctx.publish_event(DomainEvent::DownloadCompleted(
-        rustarrr_app::schema::DownloadCompletedPayload {
+        rustarrr::schema::DownloadCompletedPayload {
             download_id: "dl-auto-pack".to_owned(),
             title_id: Some("tvdb:60001".to_owned()),
-            protocol: rustarrr_app::schema::DownloadProtocol::BitTorrent,
+            protocol: rustarrr::schema::DownloadProtocol::BitTorrent,
             output_path: pack_dir.to_string_lossy().into_owned(),
             total_bytes: 2048,
         },
@@ -1652,7 +1652,7 @@ async fn daemon_reconciles_pending_subtitles_after_restart_and_prevents_overlapp
         }))
         .await;
     let _ = backoff_ctx
-        .download_releases(rustarrr_app::schema::DownloadReleasesInput {
+        .download_releases(rustarrr::schema::DownloadReleasesInput {
             title_id: "tvdb:82002".to_owned(),
             season: Some(1),
             episode: Some(1),

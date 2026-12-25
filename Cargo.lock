@@ -5434,7 +5434,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustarrr-app"
+name = "rustarrr"
 version = "0.1.0"
 dependencies = [
  "acid-cat-core",

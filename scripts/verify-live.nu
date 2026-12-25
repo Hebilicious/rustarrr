@@ -27,7 +27,7 @@ def main [
 
     if not $skip_build {
         with-env { CARGO_BUILD_JOBS: "2" } {
-            ^moon run --concurrency 1 rustarrr-oracle:build rustarrr-app:build-verify
+            ^moon run --concurrency 1 rustarrr-oracle:build rustarrr:build-verify
         }
     }
 

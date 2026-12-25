@@ -5,10 +5,8 @@ use std::time::Duration;
 use acid_cat_core::cli::run_cli_process;
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{Outcome, Provider};
-use rustarrr_app::surfaces::cli_options;
-use rustarrr_app::{
-    AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema,
-};
+use rustarrr::surfaces::cli_options;
+use rustarrr::{AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema};
 
 async fn run_healthcheck(api_url: &str) -> i32 {
     let client = match HttpClient::new(api_url.trim()) {

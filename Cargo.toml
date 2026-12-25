@@ -10,7 +10,7 @@ members = [
     "crates/rustarrr-download",
     "crates/rustarrr-import",
     "crates/rustarrr-subtitles",
-    "crates/rustarrr-app",
+    "crates/rustarrr",
     "crates/rustarrr-oracle",
 ]
 

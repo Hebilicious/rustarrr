@@ -22,16 +22,16 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::rt::TokioExecutor;
-use rustarrr_app::schema::{
+use rustarrr::schema::{
     DownloadCompletedPayload, DownloadFailedPayload, DownloadProgressedPayload, DownloadProtocol,
     DownloadState, EpisodeAiredPayload, HealthChangedPayload, HealthIssue, HealthSeverity,
     LibraryImportedPayload, LibraryReadyPayload, PolicyDecisionSummary, ReleaseGrabbedPayload,
     RuleScore,
 };
-use rustarrr_app::surfaces::{
+use rustarrr::surfaces::{
     TARGET_API, TARGET_CLI, TARGET_MCP, capnp_server, cli_options, http_surface, mcp_surface,
 };
-use rustarrr_app::{
+use rustarrr::{
     AppContext, AppEndpointConfig, AuthContext, DomainEvent, ImportConfig, SCOPE_ADMIN,
     SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE, StoreEventBus, build_app,
 };

@@ -126,7 +126,7 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
 
   const [configSchemaRaw, configRs] = await Promise.all([
     readFile(join(repositoryRoot, "catalog/rustarrr.config.schema.json"), "utf8"),
-    readFile(join(repositoryRoot, "crates/rustarrr-app/src/config.rs"), "utf8"),
+    readFile(join(repositoryRoot, "crates/rustarrr/src/config.rs"), "utf8"),
   ]);
   const configSchema = JSON.parse(configSchemaRaw) as {
     properties: Record<string, { $ref?: string }>;

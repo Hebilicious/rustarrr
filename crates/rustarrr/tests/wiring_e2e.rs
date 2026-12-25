@@ -11,14 +11,14 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use rustarrr_app::schema::{
+use rustarrr::schema::{
     DownloadCancelInput, DownloadGrabFailure, DownloadGrabInput, DownloadListInput,
     DownloadMagnetInput, DownloadProtocol, DownloadReleasesInput, IndexerSearchInput,
     LibraryAddInput, LibraryImportInput, LibraryRemoveInput, MediaKind, PolicyKind, PolicySetInput,
     ProfileSetInput, SubtitleGetInput, TitleFindInput,
 };
-use rustarrr_app::surfaces::TARGET_API;
-use rustarrr_app::{AppContext, build_app};
+use rustarrr::surfaces::TARGET_API;
+use rustarrr::{AppContext, build_app};
 use rustarrr_domain::{
     CanonStatus as DomainCanonStatus, DownloadClient, DownloadProtocol as DomainProtocol, Episode,
     ExternalIds, IndexerRelease, MediaKind as DomainMediaKind, MetadataMatch, PolicyDecision,
@@ -2142,10 +2142,7 @@ async fn multi_season_packs_native_anime_and_payload_verification_wire_end_to_en
         })
         .await
         .expect("grab returns failed state on InvalidPayload");
-    assert_eq!(
-        malware_grab.state,
-        rustarrr_app::schema::DownloadState::Failed
-    );
+    assert_eq!(malware_grab.state, rustarrr::schema::DownloadState::Failed);
     assert_eq!(
         malware_grab.protocol,
         DownloadProtocol::RealDebrid,
@@ -2161,10 +2158,7 @@ async fn multi_season_packs_native_anime_and_payload_verification_wire_end_to_en
         })
         .await
         .expect("grab returns failed state on season pack mismatch");
-    assert_eq!(
-        bad_pack_grab.state,
-        rustarrr_app::schema::DownloadState::Failed
-    );
+    assert_eq!(bad_pack_grab.state, rustarrr::schema::DownloadState::Failed);
     assert_eq!(bad_pack_grab.protocol, DownloadProtocol::RealDebrid);
     assert_eq!(
         rd_hits.load(Ordering::SeqCst),
@@ -2303,7 +2297,7 @@ async fn directory_import_never_replaces_wrong_episode_when_target_is_zero_byte_
 
 #[tokio::test]
 async fn native_profile_edits_release_provenance_and_embedded_subtitles_affect_policy() {
-    use rustarrr_app::engines::{
+    use rustarrr::engines::{
         ReleaseEvalContext, build_scoring_engine_for_profile, derive_existing_release,
         evaluate_release_for_title_with_context, profile_record_to_effective_profile,
         recorded_release_title_for_media_file,
@@ -2865,7 +2859,7 @@ search:
     assert!(
         matches!(
             backed_off_search,
-            Err(rustarrr_app::schema::IndexerSearchFailure::IndexerUnavailable { ref message })
+            Err(rustarrr::schema::IndexerSearchFailure::IndexerUnavailable { ref message })
                 if message.contains("rate limited")
         ),
         "seeded backoff on slow_a must fail search with persisted error: {backed_off_search:?}"
