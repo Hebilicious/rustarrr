@@ -120,7 +120,7 @@ watch(
             v-model="query"
             class="search-input"
             type="search"
-            placeholder="Search capabilities, config keys, policies..."
+            placeholder="Search guides, commands and settings…"
             enterkeyhint="go"
             maxlength="64"
           />

@@ -189,16 +189,13 @@ importers:
 
   .:
     dependencies:
-      '@fontsource/monaspace-argon':
+      '@fontsource-variable/dm-sans':
         specifier: 5.3.1
         version: 5.3.1
-      '@fontsource/monaspace-krypton':
+      '@fontsource-variable/newsreader':
         specifier: 5.3.1
         version: 5.3.1
       '@fontsource/monaspace-neon':
-        specifier: 5.3.1
-        version: 5.3.1
-      '@fontsource/monaspace-xenon':
         specifier: 5.3.1
         version: 5.3.1
       joki-ui:
@@ -213,6 +210,9 @@ importers:
       subset-font:
         specifier: 2.10.0
         version: 2.10.0
+      three:
+        specifier: 0.188.0
+        version: 0.188.0
       vaporpress:
         specifier: 0.7.0
         version: 0.7.0(@types/node@26.6.12)(rolldown@1.6.0)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))(vue@3.6.0-rc.17(typescript@7.1.2))
@@ -235,6 +235,9 @@ importers:
       '@types/subset-font':
         specifier: 2.3.0
         version: 2.3.0
+      '@types/three':
+        specifier: 0.188.0
+        version: 0.188.0
       '@vaporpress/cloudflare':
         specifier: 0.7.0
         version: 0.7.0(@types/node@26.6.12)(rolldown@1.6.0)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))(vue@3.6.0-rc.17(typescript@7.1.2))
@@ -424,6 +427,9 @@ packages:
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
     engines: {node: '>=12'}
 
+  '@dimforge/rapier3d-compat@0.21.0':
+    resolution: {integrity: sha512-tCl1HPGwOhn5aCQbgqWbOH+Nx/5fnr3IPAnzQuR7zIhC/raqi2yxC6LhvZqjdI2El5hQgY5RDAwDrAjAi2FdPA==}
+
   '@emnapi/core@1.11.1':
     resolution: {integrity: sha512-RSvbQmHzdKzNsLYa/wHrbc3KN4sYLKAdPZxqiM2HATqv/SBk2/ENSHpvXGaLOMcsAyz0poEGqkmmKYG3OWiJEQ==}
 
@@ -592,17 +598,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@fontsource/monaspace-argon@5.3.1':
-    resolution: {integrity: sha512-i0xs5ymN4c3EGiEEyZ7gIehGkEQcJWRgXJx5aCin8EC109fI2kPKY5+/bojWFlvyysLCrempafhGCKMdTss5iQ==}
+  '@fontsource-variable/dm-sans@5.3.1':
+    resolution: {integrity: sha512-0BcrkzE8zG/6tShi1iXIZ2HXRflTtgtKICxRGOOls/+oxrOhDRbDGdmHvRIe4DY6XcDVP6fukIQJGBSmNEygeg==}
 
-  '@fontsource/monaspace-krypton@5.3.1':
-    resolution: {integrity: sha512-oOdXaqX/IIqaWkXDcpU4F5Hz6xW6Ncn1TB8WJef+CPnLs14wqUGfAKXrUG42Iik1vHIc23nqkD5tubk2vQ+XOQ==}
+  '@fontsource-variable/newsreader@5.3.1':
+    resolution: {integrity: sha512-4Q0C5ZKVhL2s6H89ZGsbqdSkA7mc4mcbjw1281TLggSU5ukNrCmF4Ut+4FQmirV/uXzqJ8bw68oe6xRs+tDf3A==}
 
   '@fontsource/monaspace-neon@5.3.1':
     resolution: {integrity: sha512-hAXa4sNc/E7x211xPB1TaOGUn15CTzGH4aLa2Q0KpnjLRHqxZEZHXaXoRthcLAlVCb/gdQcKbcvRdTWhSz2fmw==}
-
-  '@fontsource/monaspace-xenon@5.3.1':
-    resolution: {integrity: sha512-grNbwfmNctqlJSvuiUmPhjmFSlLUM6eu9C/M66vUsQExnvAu+eazmmcWG+YVw4uEnx9fIGPMkJARf5PGuWnkdg==}
 
   '@hebilicious/cssforge-unplugin@0.1.6':
     resolution: {integrity: sha512-FniSx51L9cn8KEnLWQWsl+SFSKhnKY2WSvKOF1+w/9lmSNI07J84BvxMGeYUKYnSrd5vnjYojhHjvzPuVCfetQ==}
@@ -1113,6 +1116,9 @@ packages:
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
 
+  '@tweenjs/tween.js@23.1.3':
+    resolution: {integrity: sha512-vJmvvwFxYuGnF2axRtPYocag6Clbb5YS7kLL+SO/TeVFzHqDIWrNKYtcsPMibjDx9O+bu+psAy9NKfWklassUA==}
+
   '@tybys/wasm-util@0.11.3':
     resolution: {integrity: sha512-XH2aTATkLWMdOSvCl33Ntplqo75WQThGtsY1Qo7Fw7tMVh4HimC06fVYlZnErRZbBUNvmK5caxo3CZJxyHTsiQ==}
 
@@ -1137,11 +1143,20 @@ packages:
   '@types/node@26.6.12':
     resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
+  '@types/stats.js@0.17.4':
+    resolution: {integrity: sha512-jIBvWWShCvlBqBNIZt0KAshWpvSjhkwkEu4ZUcASoAvhmrgAUI2t1dXrjSL4xXVLB4FznPrIsX3nKXFl/Dt4vA==}
+
   '@types/subset-font@2.3.0':
     resolution: {integrity: sha512-+u2CzLEE7ZReuBP0Mfz0tBydVZvWESmZpBbL7sc+J+qB9ImNp1QmOptMe28uXj2aRPDoQhQF3dubXMgwo56gIg==}
 
+  '@types/three@0.188.0':
+    resolution: {integrity: sha512-3X6QHg/isN1e9lCVKr2nrKGTSYQ20j2qRn1YMDOJi1RK2fIpGarD6X6T5+s+o4Tr7Dl6Y4GG6fLKzS70UQTJzw==}
+
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
+
+  '@types/webxr@0.5.24':
+    resolution: {integrity: sha512-h8fgEd/DpoS9CBrjEQXR+dIDraopAEfu4wYVNY2tEPwk60stPWhvZMf4Foo5FakuQ7HFZoa8WceaWFervK2Ovg==}
 
   '@typescript/typescript-aix-ppc64@7.1.2':
     resolution: {integrity: sha512-YsNgZa+GznqU44qLeZgixR7cwSCJO9WHuI0bf7CtPV8Z1knfzy5kIU/I+P5b4BLtNNLyz6OAbDHLzCFN+jJLpg==}
@@ -1508,6 +1523,9 @@ packages:
       picomatch:
         optional: true
 
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
+
   fontverter@2.1.0:
     resolution: {integrity: sha512-UhH5aYymXL1bM8V5CA88V+aUe5Ypxu810AYjepQpdk5mLb8SA3xs+HeSr/vUkhEBL9oLhWCx7ezuge6/mqpT0A==}
 
@@ -1711,6 +1729,9 @@ packages:
 
   mdast-util-to-string@4.0.0:
     resolution: {integrity: sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==}
+
+  meshoptimizer@1.1.1:
+    resolution: {integrity: sha512-oRFNWJRDA/WTrVj7NWvqa5HqE1t9MYDj2VaWirQCzCCrAd2GHrqR/sQezCxiWATPNlKTcRaPRHPJwIRoPBAp5g==}
 
   micromark-core-commonmark@2.0.4:
     resolution: {integrity: sha512-wxEeE8v8XVvOrxn1TZj74qYhAtTQsSqufHVS3uNVyT1MupXxhyaHk8/9xDNPh9BmL77QNDgWTkZ3RsYHB2ry7w==}
@@ -1945,6 +1966,9 @@ packages:
   supports-color@10.2.2:
     resolution: {integrity: sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==}
     engines: {node: '>=18'}
+
+  three@0.188.0:
+    resolution: {integrity: sha512-GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==}
 
   tinyglobby@0.2.17:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
@@ -2343,6 +2367,8 @@ snapshots:
     dependencies:
       '@jridgewell/trace-mapping': 0.3.9
 
+  '@dimforge/rapier3d-compat@0.21.0': {}
+
   '@emnapi/core@1.11.1':
     dependencies:
       '@emnapi/wasi-threads': 1.2.2
@@ -2442,13 +2468,11 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@fontsource/monaspace-argon@5.3.1': {}
+  '@fontsource-variable/dm-sans@5.3.1': {}
 
-  '@fontsource/monaspace-krypton@5.3.1': {}
+  '@fontsource-variable/newsreader@5.3.1': {}
 
   '@fontsource/monaspace-neon@5.3.1': {}
-
-  '@fontsource/monaspace-xenon@5.3.1': {}
 
   '@hebilicious/cssforge-unplugin@0.1.6(esbuild@0.28.2)(rolldown@1.6.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))':
     dependencies:
@@ -2825,6 +2849,8 @@ snapshots:
 
   '@speed-highlight/core@1.2.24': {}
 
+  '@tweenjs/tween.js@23.1.3': {}
+
   '@tybys/wasm-util@0.11.3':
     optional: true
 
@@ -2852,11 +2878,24 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/stats.js@0.17.4': {}
+
   '@types/subset-font@2.3.0':
     dependencies:
       '@types/node': 26.6.12
 
+  '@types/three@0.188.0':
+    dependencies:
+      '@dimforge/rapier3d-compat': 0.21.0
+      '@tweenjs/tween.js': 23.1.3
+      '@types/stats.js': 0.17.4
+      '@types/webxr': 0.5.24
+      fflate: 0.8.4
+      meshoptimizer: 1.1.1
+
   '@types/unist@3.0.3': {}
+
+  '@types/webxr@0.5.24': {}
 
   '@typescript/typescript-aix-ppc64@7.1.2':
     optional: true
@@ -3270,6 +3309,8 @@ snapshots:
     optionalDependencies:
       picomatch: 4.0.7
 
+  fflate@0.8.4: {}
+
   fontverter@2.1.0:
     dependencies:
       wawoff2: 2.0.1
@@ -3591,6 +3632,8 @@ snapshots:
   mdast-util-to-string@4.0.0:
     dependencies:
       '@types/mdast': 4.0.4
+
+  meshoptimizer@1.1.1: {}
 
   micromark-core-commonmark@2.0.4:
     dependencies:
@@ -3977,6 +4020,8 @@ snapshots:
       p-limit: 3.1.0
 
   supports-color@10.2.2: {}
+
+  three@0.188.0: {}
 
   tinyglobby@0.2.17:
     dependencies:

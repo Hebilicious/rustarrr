@@ -2,21 +2,8 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import subsetFont from "subset-font";
-import { routeFaces } from "./font-faces.ts";
-import type { Face } from "./font-faces.ts";
 
 type CodeRange = readonly [number, number];
-
-export const faces: readonly Face[] = [
-  { family: "Monaspace Xenon", weight: 400 },
-  { family: "Monaspace Xenon", weight: 700 },
-  { family: "Monaspace Argon", weight: 400 },
-  { family: "Monaspace Argon", weight: 500 },
-  { family: "Monaspace Krypton", weight: 400 },
-  { family: "Monaspace Krypton", weight: 500 },
-  { family: "Monaspace Neon", weight: 400 },
-  { family: "Monaspace Neon", weight: 500 },
-];
 
 export const coreRanges: readonly CodeRange[] = [
   [0x0000, 0x007f],
@@ -57,44 +44,34 @@ const coreText = (): string =>
     .map((codePoint) => String.fromCodePoint(codePoint))
     .join("");
 
-const slug = (face: Face): string => face.family.toLowerCase().replaceAll(" ", "-");
+const mono = "monaspace-neon-400";
 
-export const fontFile = (face: Face, part: "core" | "rest"): string => `${slug(face)}-${face.weight}-${part}.woff2`;
-
-const fontFace = (face: Face, part: "core" | "rest", ranges: readonly CodeRange[]): string => `@font-face {
-  font-family: "${face.family}";
+const fontFace = (part: "core" | "rest", ranges: readonly CodeRange[]): string => `@font-face {
+  font-family: "Monaspace Neon";
   font-style: normal;
   font-display: swap;
-  font-weight: ${face.weight};
-  src: url("./${fontFile(face, part)}") format("woff2");
+  font-weight: 400;
+  src: url("./${mono}-${part}.woff2") format("woff2");
   unicode-range: ${unicodeRange(ranges)};
 }
 `;
 
-export const fontFaceCss = (): string =>
-  faces.map((face) => fontFace(face, "core", coreRanges) + fontFace(face, "rest", complement(coreRanges))).join("");
-
-const source = (face: Face): string =>
-  fileURLToPath(import.meta.resolve(`@fontsource/${slug(face)}/files/${slug(face)}-latin-${face.weight}-normal.woff2`));
-
 export const writeFonts = async (directory: string): Promise<void> => {
   await mkdir(directory, { recursive: true });
-  const text = coreText();
-  const options = { targetFormat: "woff2" as const, keepFeatures: ["calt", "liga", "clig", "kern", "ccmp", "locl", "mark", "mkmk", "rlig"] };
-  await Promise.all(
-    faces.map(async (face) => {
-      const core = await subsetFont(await readFile(source(face)), text, options);
-      await writeFile(join(directory, fontFile(face, "core")), core);
-      await copyFile(source(face), join(directory, fontFile(face, "rest")));
-    }),
-  );
-  await writeFile(join(directory, "fonts.css"), fontFaceCss());
+  const source = fileURLToPath(import.meta.resolve("@fontsource/monaspace-neon/files/monaspace-neon-latin-400-normal.woff2"));
+  const options = {
+    targetFormat: "woff2" as const,
+    keepFeatures: ["calt", "liga", "clig", "kern", "ccmp", "locl", "mark", "mkmk", "rlig"],
+  };
+  const core = await subsetFont(await readFile(source), coreText(), options);
+  await writeFile(join(directory, `${mono}-core.woff2`), core);
+  await copyFile(source, join(directory, `${mono}-rest.woff2`));
+  await writeFile(join(directory, "fonts.css"), fontFace("core", coreRanges) + fontFace("rest", complement(coreRanges)));
 };
 
 export const fontPreloadHtml = (page: "home" | "docs", assets: readonly string[]): string =>
-  routeFaces[page]
-    .map((face) => {
-      const stem = fontFile(face, "core").replace(/\.woff2$/, "");
+  ["dm-sans-latin-wght-normal", ...(page === "home" ? ["newsreader-latin-wght-italic"] : []), `${mono}-core`]
+    .map((stem) => {
       const href = assets.find((asset) => {
         const name = asset.split("/").pop() ?? "";
         return asset.endsWith(".woff2") && (name.startsWith(`${stem}-`) || name.startsWith(`${stem}.`));

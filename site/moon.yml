@@ -27,7 +27,6 @@ tasks:
     inputs:
       - "scripts/write-fonts.ts"
       - "src/lib/fonts.ts"
-      - "src/lib/font-faces.ts"
       - "package.json"
     outputs:
       - ".fonts/**/*"
@@ -82,11 +81,13 @@ tasks:
       - "$CLOUDFLARE_PREVIEW_BUILD"
       - "src/**/*"
       - "content/**/*"
+      - "public/**/*"
       - "test/**/*.ts"
       - "vite.config.ts"
       - "cssforge.config.ts"
       - "/catalog/rustarrr.acidcat.json"
       - "/catalog/rustarrr.config.schema.json"
+      - "/crates/rustarrr-app/src/config.rs"
       - "/skills/**/*"
 
   deploy:

@@ -13,14 +13,14 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@fontsource/monaspace-argon": "5.3.1",
-    "@fontsource/monaspace-krypton": "5.3.1",
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource-variable/newsreader": "5.3.1",
     "@fontsource/monaspace-neon": "5.3.1",
-    "@fontsource/monaspace-xenon": "5.3.1",
     "joki-ui": "0.4.0",
     "sharp": "0.35.6",
     "shiki": "4.8.2",
     "subset-font": "2.10.0",
+    "three": "0.188.0",
     "vaporpress": "0.7.0",
     "vue": "3.6.0-rc.17",
     "vue-router": "5.5.1"
@@ -30,6 +30,7 @@
     "@hebilicious/cssforge-unplugin": "0.1.6",
     "@types/node": "26.6.12",
     "@types/subset-font": "2.3.0",
+    "@types/three": "0.188.0",
     "@vaporpress/cloudflare": "0.7.0",
     "axe-core": "4.14.1",
     "cf": "1.0.0-rc.7",

@@ -48,25 +48,7 @@ const formatType = (node: SchemaNode): string => {
   return node.type ?? "object";
 };
 
-const formatDefault = (node: SchemaNode): string => {
-  if (node.default === undefined) return "none";
-  return `\`${JSON.stringify(node.default)}\``;
-};
-
 const escapeCell = (text: string): string => text.replaceAll("|", "\\|");
-
-const sectionOrder = [
-  "database",
-  "import",
-  "jellyfin",
-  "metadata",
-  "indexers",
-  "downloads",
-  "subtitles",
-  "streams",
-  "daemon",
-  "legacy",
-] as const;
 
 export const renderConfigurationMarkdown = async (repositoryRoot: string): Promise<string> => {
   const [schemaRaw, configRs] = await Promise.all([
@@ -77,27 +59,24 @@ export const renderConfigurationMarkdown = async (repositoryRoot: string): Promi
   const schema = JSON.parse(schemaRaw) as ConfigSchema;
   const envMap = parseEnvMap(configRs);
 
-  const lines: string[] = [
-    "Every key below is generated at build time from [`catalog/rustarrr.config.schema.json`](https://github.com/Hebilicious/rustarrr/blob/main/catalog/rustarrr.config.schema.json) and `crates/rustarrr-app/src/config.rs`.",
-    "",
-    "### Top-level keys",
-    "",
-    "| Key | Environment variable | Type | Default | Description |",
-    "| --- | --- | --- | --- | --- |",
-  ];
+  const lines: string[] = ["### Top-level keys", ""];
+  const settings = (name: string, properties: Readonly<Record<string, SchemaNode>>) => {
+    lines.push("| Key | Environment variable | Description |", "| --- | --- | --- |");
+    for (const [key, node] of Object.entries(properties)) {
+      if (node.$ref) continue;
+      const env = envMap.get(`${name}.${key}`);
+      const description = escapeCell(node.description ?? "");
+      const fallback = node.default === undefined ? "" : `, default \`${JSON.stringify(node.default)}\``;
+      lines.push(
+        `| \`${key}\` | ${env ? `\`${env}\`` : "none"} | ${description}<br>${formatType(node)}${fallback} |`,
+      );
+    }
+    lines.push("");
+  };
 
-  for (const key of ["shadow_mode", "api_token"]) {
-    const prop = schema.properties[key];
-    if (prop === undefined) continue;
-    const env = envMap.get(`RustarrrConfig.${key}`);
-    lines.push(
-      `| \`${key}\` | ${env === undefined ? "none" : `\`${env}\``} | ${formatType(prop)} | ${formatDefault(prop)} | ${escapeCell(prop.description ?? "")} |`,
-    );
-  }
+  settings("RustarrrConfig", schema.properties);
 
-  lines.push("");
-
-  for (const section of sectionOrder) {
+  for (const section of Object.keys(schema.properties)) {
     const ref = schema.properties[section]?.$ref;
     const defName = ref?.split("/").pop();
     const def = defName === undefined ? undefined : schema.definitions[defName];
@@ -123,16 +102,7 @@ export const renderConfigurationMarkdown = async (repositoryRoot: string): Promi
       continue;
     }
 
-    lines.push("| Key | Environment variable | Type | Default | Description |");
-    lines.push("| --- | --- | --- | --- | --- |");
-
-    for (const [propKey, propNode] of Object.entries(def.properties)) {
-      const env = envMap.get(`${defName}.${propKey}`);
-      lines.push(
-        `| \`${propKey}\` | ${env === undefined ? "none" : `\`${env}\``} | ${formatType(propNode)} | ${formatDefault(propNode)} | ${escapeCell(propNode.description ?? "")} |`,
-      );
-    }
-    lines.push("");
+    settings(defName, def.properties);
   }
 
   return lines.join("\n");

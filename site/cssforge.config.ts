@@ -51,14 +51,14 @@ export default defineConfig({
       value: {
         family: {
           value: {
-            display: '"Monaspace Xenon", monospace',
-            sans: '"Monaspace Argon", monospace',
-            label: '"Monaspace Krypton", monospace',
+            display: '"DM Sans Variable", sans-serif',
+            sans: '"DM Sans Variable", sans-serif',
+            label: '"DM Sans Variable", sans-serif',
             mono: '"Monaspace Neon", monospace',
           },
         },
         tracking: {
-          value: { tight: "-0.025em", normal: "0", label: "0.18em", wide: "0.24em" },
+          value: { tight: "-0.045em", normal: "0", label: "0.13em", wide: "0.24em" },
         },
       },
     },
@@ -79,12 +79,12 @@ export default defineConfig({
       value: {
         ink: {
           value: {
-            950: { hex: "#05080d" },
-            925: { hex: "#070a10" },
-            900: { hex: "#090d14" },
-            800: { hex: "#0f1622" },
-            700: { hex: "#162030" },
-            600: { hex: "#233044" },
+            950: { hex: "#0b0b0b" },
+            925: { hex: "#101010" },
+            900: { hex: "#101010" },
+            800: { hex: "#191918" },
+            700: { hex: "#242423" },
+            600: { hex: "#373633" },
           },
         },
         copper: {
@@ -98,10 +98,10 @@ export default defineConfig({
         },
         brass: {
           value: {
-            200: { hex: "#f4e1a8" },
-            300: { hex: "#e5c470" },
-            400: { hex: "#d4a64a" },
-            600: { hex: "#9b762e" },
+            200: { hex: "#f7f3e9" },
+            300: { hex: "#ff946b" },
+            400: { hex: "#ef6937" },
+            600: { hex: "#ff946b" },
             800: { hex: "#4c3916" },
             950: { hex: "#231a0a" },
           },
@@ -123,10 +123,10 @@ export default defineConfig({
         },
         slate: {
           value: {
-            100: { hex: "#eef3f8" },
-            300: { hex: "#c7d3e0" },
-            400: { hex: "#9fb0c4" },
-            500: { hex: "#7c8fa6" },
+            100: { hex: "#f7f3e9" },
+            300: { hex: "#d5d2cb" },
+            400: { hex: "#b3b0a9" },
+            500: { hex: "#a29e96" },
           },
         },
       },

@@ -7,6 +7,7 @@ import { useActiveHeading } from "./active-heading.ts";
 import { docsNav } from "./docs-nav.ts";
 import MobileToc from "./MobileToc.vue";
 import { usePageBehaviors } from "./page-behaviors.ts";
+import MigrationPrompt from "../components/MigrationPrompt.vue";
 import Pagination from "./Pagination.vue";
 import SearchButton from "./SearchButton.vue";
 import Sidebar from "./Sidebar.vue";
@@ -52,6 +53,7 @@ usePageBehaviors();
     :data-has-sidebar="!notFound ? '' : undefined"
     :data-has-toc="hasToc ? '' : undefined"
     :data-menu-open="menuOpen ? '' : undefined"
+    @keydown.esc="menuOpen = false"
   >
     <a class="skip-link" href="#_top">Skip to content</a>
 
@@ -77,24 +79,25 @@ usePageBehaviors();
       </button>
     </header>
 
-    <aside v-if="!notFound" id="docs-sidebar" class="sidebar-pane" aria-label="Documentation">
+    <aside v-if="!notFound" id="docs-sidebar" class="sidebar-pane" aria-label="Documentation" @click="menuOpen = false">
       <div class="sidebar-content">
         <Sidebar />
       </div>
     </aside>
 
-    <div :key="route.path" class="main-frame">
+    <div :key="route.path" class="main-frame" @click="menuOpen = false">
       <div class="main-row">
         <main class="main-pane" :data-search="notFound ? undefined : ''">
           <MobileToc v-if="hasToc" :headers="headers" :active="active" />
 
           <article class="doc-article">
             <header class="doc-head">
-              <p v-if="!notFound" class="doc-eyebrow">rustarrr documentation</p>
+              <p v-if="!notFound" class="doc-eyebrow">{{ route.path.startsWith("/guides/") ? "Guides" : "Reference" }}</p>
               <h1 id="_top">{{ title }}</h1>
               <p v-if="page.description && !notFound" class="doc-description">{{ page.description }}</p>
             </header>
 
+            <MigrationPrompt v-if="route.path === '/guides/migrate/'" />
             <div class="markdown-content">
               <RouterView />
             </div>

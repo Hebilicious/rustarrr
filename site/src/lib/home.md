@@ -1,17 +1,7 @@
-`rustarrr` replaces Radarr, Sonarr, Prowlarr, Bazarr, rdt-client, and Seerr with one headless Rust daemon. It stores library state and lineage in embedded SurrealDB 4.1 (`surrealkv://`), evaluates release scoring in Rego (`regorus`), and serves one AcidCat catalog over CLI, MCP, HTTP, and Cap'n Proto. Jellyfin stays the player.
+Download movies, follow shows and get subtitles for anime with rustarrr. Use the CLI or connect an AI assistant over MCP.
 
-## Measured on Raspberry Pi 5
-
-- **64.3 MiB** live daemon RSS (`65.3 MiB` peak `VmHWM` during a 6-indexer shadow sync in `5.27 s`) compared to ~940 MiB across 5 legacy `*arr` apps excluding PostgreSQL.
-- **<= 0.53 s** warm start to listening.
-- **0.60 MB/day** kernel block-I/O writes in a 5-day `store_bench` run on a 30-day seeded database (`36.62 MiB` idle RSS).
-- **29 capabilities** (27 remote over CLI, MCP, HTTP, and Cap'n Proto plus `daemon.serve` and `daemon.mcp` on the CLI) and **8 `LIVE SELECT` events**.
-
-## Start with Docker
-
-```sh
-docker run --rm -p 8080:8080 \
-  -v rustarrr-data:/data \
-  -e RUSTARRR_API_TOKEN=change-me \
-  ghcr.io/hebilicious/rustarrr:latest
-```
+- [Get started](/guides/) with Docker or build from source.
+- [Migrate your library](/guides/migrate/) from Radarr, Sonarr, Prowlarr and Bazarr.
+- [Find releases or stream a title](/guides/downloading/).
+- [Connect Claude or Codex](/guides/agents/).
+- [Look up a command](/reference/).
