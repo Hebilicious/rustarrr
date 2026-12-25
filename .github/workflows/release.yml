@@ -127,7 +127,8 @@ jobs:
         run: |
           set -euo pipefail
           proto trust .prototools
-          proto install --yes --quiet rust moon
+          proto install --yes --quiet rust
+          proto install --yes --quiet moon
           if ! cargo --version >/dev/null 2>&1; then
             rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
             rustup toolchain uninstall "$rust_version" || true
