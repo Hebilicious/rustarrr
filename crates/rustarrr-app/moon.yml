@@ -41,3 +41,12 @@ tasks:
       - "/skills/rustarrr/**/*"
     options:
       cache: false
+  build-release:
+    command: "cargo build --locked --release --package rustarrr-app --bin rustarrr"
+    inputs:
+      - "@globs(sources)"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+      - "/skills/rustarrr/**/*"
+    options:
+      cache: false

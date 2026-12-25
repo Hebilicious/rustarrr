@@ -4,6 +4,7 @@ packages {
   ["rustarrr"] {
     paths {
       "crates/*/src/**"
+      "crates/*/schema/**"
       "crates/*/examples/**"
       "crates/*/Cargo.toml"
       "Cargo.toml"
@@ -45,13 +46,16 @@ packages {
   ["tooling"] = module.toolingPackage(new Listing {
     ".github/**"
     ".agents/**"
+    ".claude/**"
     ".moon/**"
+    ".dockerignore"
     ".gitignore"
     ".prototools"
     "crates/*/tests/**"
     "crates/*/fixtures/**"
     "crates/*/moon.yml"
     "catalog/feature-parity.json"
+    "deploy/**"
     "site/**"
     "scripts/**"
     "assets/**"

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and upload (e.g. v0.2.0)"
+        description: "Existing release tag to build and upload (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -41,16 +41,46 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
+
+      - name: Verify release tag and workspace version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${tag}" >&2
+            exit 1
+          fi
+          tag_commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+          head_commit="$(git rev-parse HEAD)"
+          if [ "$tag_commit" != "$head_commit" ]; then
+            echo "Checked out commit (${head_commit}) does not match tag ${tag} (${tag_commit})" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          workspace_version="$(awk '/^\[workspace\.package\]/{in_section=1;next} /^\[/{in_section=0} in_section && /^version *=/{gsub(/^version *= *|"/,""); print; exit}' Cargo.toml)"
+          if [ "$workspace_version" != "$version" ]; then
+            echo "Cargo.toml [workspace.package].version (${workspace_version}) does not match tag version (${version})" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          CROSS: ${{ matrix.cross }}
         run: |
           set -euo pipefail
           sudo apt-get update
-          if [ "${{ matrix.cross }}" = "true" ]; then
+          if [ "$CROSS" = "true" ]; then
             sudo apt-get install -y --no-install-recommends \
               cmake pkg-config gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
             {
@@ -77,56 +107,47 @@ jobs:
           path: ~/.rustup
           key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('.prototools') }}
 
-      - name: Install Rust via proto
+      - name: Install Rust and Moon via proto
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           proto trust .prototools
-          proto install --yes --quiet rust
+          proto install --yes --quiet rust moon
           if ! cargo --version >/dev/null 2>&1; then
             rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
             rustup toolchain uninstall "$rust_version" || true
-            rustup toolchain install "$rust_version" --profile minimal --target "${{ matrix.target }}"
+            rustup toolchain install "$rust_version" --profile minimal --target "$TARGET"
           else
-            rustup target add "${{ matrix.target }}"
+            rustup target add "$TARGET"
           fi
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-${{ matrix.target }}
 
-      - name: Resolve release version
-        id: meta
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          tag="${INPUT_TAG:-$REF_NAME}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-].+)?$ ]]; then
-            echo "Invalid release tag: ${tag}" >&2
-            exit 1
-          fi
-          version="${tag#v}"
-          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
       - name: Build rustarrr release binary
         shell: bash
-        run: cargo build --locked --release --package rustarrr-app --bin rustarrr --target "${{ matrix.target }}"
+        env:
+          TARGET: ${{ matrix.target }}
+        run: moon run rustarrr-app:build-release -- --target "$TARGET"
 
       - name: Package release archive
         shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ASSET: ${{ matrix.asset }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           mkdir -p dist stage
-          archive="rustarrr-v${{ steps.meta.outputs.version }}-${{ matrix.asset }}.tar.gz"
-          cp "target/${{ matrix.target }}/release/rustarrr" stage/rustarrr
+          archive="rustarrr-v${VERSION}-${ASSET}.tar.gz"
+          cp "target/${TARGET}/release/rustarrr" stage/rustarrr
           chmod +x stage/rustarrr
           tar -C stage -czf "dist/${archive}" rustarrr
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.asset }}
           path: dist/*
@@ -141,10 +162,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
 
-      - name: Resolve release tag
+      - name: Verify release tag and workspace version
         id: meta
         shell: bash
         env:
@@ -153,15 +174,26 @@ jobs:
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$REF_NAME}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-].+)?$ ]]; then
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid release tag: ${tag}" >&2
             exit 1
           fi
+          tag_commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+          head_commit="$(git rev-parse HEAD)"
+          if [ "$tag_commit" != "$head_commit" ]; then
+            echo "Checked out commit (${head_commit}) does not match tag ${tag} (${tag_commit})" >&2
+            exit 1
+          fi
           version="${tag#v}"
-          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          workspace_version="$(awk '/^\[workspace\.package\]/{in_section=1;next} /^\[/{in_section=0} in_section && /^version *=/{gsub(/^version *= *|"/,""); print; exit}' Cargo.toml)"
+          if [ "$workspace_version" != "$version" ]; then
+            echo "Cargo.toml [workspace.package].version (${workspace_version}) does not match tag version (${version})" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           pattern: dist-*
@@ -227,5 +259,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber dist/*
           else
-            gh release create "$TAG" --title "rustarrr $TAG" --generate-notes dist/*
+            gh release create "$TAG" --verify-tag --title "rustarrr $TAG" --generate-notes dist/*
           fi
