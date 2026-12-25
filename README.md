@@ -48,7 +48,7 @@ Pass `--config rustarrr.toml` (or `RUSTARRR_CONFIG`) for layered TOML, YAML, or 
 
 ## One catalog, four interfaces
 
-All 30 capabilities (28 over HTTP, MCP, and Cap'n Proto, plus `daemon.serve` and `daemon.mcp` on the CLI) and 8 events live in [catalog/rustarrr.acidcat.json](catalog/rustarrr.acidcat.json). Every interface shares the same validation, typed errors, and access scopes (`media.read`, `media.write`, `admin`).
+All 29 capabilities (27 over HTTP, MCP, and Cap'n Proto, plus `daemon.serve` and `daemon.mcp` on the CLI) and 8 events live in [catalog/rustarrr.acidcat.json](catalog/rustarrr.acidcat.json). Every interface shares the same validation, typed errors, and access scopes (`media.read`, `media.write`, `admin`).
 
 | Interface | Example (`title.find`) | Notes |
 | --- | --- | --- |

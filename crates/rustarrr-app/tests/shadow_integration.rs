@@ -10,6 +10,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
 use chrono::{NaiveDate, TimeZone, Utc};
+use rustarrr_app::schema::{ShadowDiffFailure, ShadowDiffInput};
 use rustarrr_app::surfaces::TARGET_API;
 use rustarrr_app::{
     AppContext, AppEndpointConfig, DivergenceKind, LegacyAction, LegacyDecision, ShadowAppScope,
@@ -26,7 +27,7 @@ use rustarrr_policy::{
 use rustarrr_store::{
     ProfileRecord, RulePackRecord, ShadowDivergenceRecord, ShadowRunRecord, Store,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -888,17 +889,9 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
         .output()
         .expect("run rustarrr CLI against RUSTARRR_DB_PATH");
     assert!(
-        cli_output.status.success(),
-        "rustarrr shadow diff with RUSTARRR_DB_PATH failed: {}",
-        String::from_utf8_lossy(&cli_output.stderr)
+        !cli_output.status.success(),
+        "shadow.diff must not be exposed on the public CLI"
     );
-    let cli_json: Value = serde_json::from_slice(&cli_output.stdout).expect("parse CLI json");
-    assert_eq!(cli_json["totalRuns"], json!(1));
-    assert_eq!(cli_json["totalEvaluated"], json!(7));
-    assert_eq!(cli_json["totalFeedEvaluated"], json!(5));
-    assert_eq!(cli_json["totalHistoryReplayEvaluated"], json!(2));
-    assert_eq!(cli_json["totalFeedIndexersOk"], json!(1));
-    assert_eq!(cli_json["totalFeedIndexersFailed"], json!(1));
 
     let reopened = Arc::new(
         Store::connect_surrealkv(&db_path)
@@ -926,74 +919,92 @@ async fn shadow_mode_evaluates_feeds_aired_guard_and_policy_with_zero_grabs_and_
             .await
             .expect("app context"),
     );
-    let session = Session::open(&app, TARGET_API, ctx);
+    let session = Session::open(&app, TARGET_API, Arc::clone(&ctx));
     let cancel = CancellationToken::new();
-
-    let diff_outcome = session
-        .invoke(
-            "shadow.diff",
-            json!({ "runId": "shadow-test-run-1" }),
-            &cancel,
-        )
-        .await;
-    match diff_outcome {
-        Outcome::Value(val) => {
-            assert_eq!(val["totalRuns"], json!(1));
-            assert_eq!(val["totalEvaluated"], json!(7));
-            assert_eq!(val["totalMatches"], json!(3));
-            assert_eq!(val["totalDivergences"], json!(4));
-            assert_eq!(val["totalFeedEvaluated"], json!(5));
-            assert_eq!(val["totalHistoryReplayEvaluated"], json!(2));
-            assert_eq!(val["totalFeedIndexersOk"], json!(1));
-            assert_eq!(val["totalFeedIndexersFailed"], json!(1));
-            assert_eq!(val["byKind"]["aired_guard_rejected"], json!(1));
-            assert_eq!(val["byKind"]["legacy_grabbed_rustarrr_rejected"], json!(1));
-            assert_eq!(
-                val["byKind"]["rustarrr_accepted_legacy_not_grabbed"],
-                json!(2)
-            );
-            assert_eq!(val["divergences"].as_array().unwrap().len(), 4);
-        }
-        other => panic!("expected shadow.diff Outcome::Value, got {other:?}"),
-    }
-
-    let filtered_paginated = session
-        .invoke(
-            "shadow.diff",
-            json!({ "runId": "shadow-test-run-1", "app": "sonarr", "limit": 1 }),
-            &cancel,
-        )
-        .await;
-    match filtered_paginated {
-        Outcome::Value(val) => {
-            assert_eq!(val["totalRuns"], json!(1));
-            assert_eq!(val["totalEvaluated"], json!(5));
-            assert_eq!(val["totalMatches"], json!(2));
-            assert_eq!(val["totalDivergences"], json!(3));
-            assert_eq!(val["byKind"]["aired_guard_rejected"], json!(1));
-            assert_eq!(val["byKind"]["legacy_grabbed_rustarrr_rejected"], json!(1));
-            assert_eq!(
-                val["byKind"]["rustarrr_accepted_legacy_not_grabbed"],
-                json!(1)
-            );
-            assert_eq!(
-                val["divergences"].as_array().unwrap().len(),
-                1,
-                "limit must paginate returned divergences without distorting filtered totals or byKind"
-            );
-            assert_eq!(val["divergences"][0]["app"], json!("sonarr"));
-        }
-        other => panic!("expected filtered shadow.diff Outcome::Value, got {other:?}"),
-    }
-
-    let missing_outcome = session
-        .invoke("shadow.diff", json!({ "runId": "no-such-run" }), &cancel)
-        .await;
+    let hidden_outcome = session.invoke("shadow.diff", json!({}), &cancel).await;
     assert!(
-        matches!(missing_outcome, Outcome::Failure(ref v) if v["_tag"] == "RunNotFound"),
-        "expected tagged RunNotFound failure, got {missing_outcome:?}"
+        matches!(hidden_outcome, Outcome::CallFailure(_)),
+        "shadow.diff must not be exposed on the public catalog, got {hidden_outcome:?}"
     );
     session.close();
+
+    let val = ctx
+        .shadow_diff(ShadowDiffInput {
+            run_id: Some("shadow-test-run-1".to_owned()),
+            app: None,
+            limit: None,
+        })
+        .await
+        .expect("internal shadow_diff query");
+    assert_eq!(val.total_runs, 1);
+    assert_eq!(val.total_evaluated, 7);
+    assert_eq!(val.total_matches, 3);
+    assert_eq!(val.total_divergences, 4);
+    assert_eq!(val.total_feed_evaluated, 5);
+    assert_eq!(val.total_history_replay_evaluated, 2);
+    assert_eq!(val.total_feed_indexers_ok, 1);
+    assert_eq!(val.total_feed_indexers_failed, 1);
+    assert_eq!(val.by_kind.get("aired_guard_rejected").copied(), Some(1));
+    assert_eq!(
+        val.by_kind.get("legacy_grabbed_rustarrr_rejected").copied(),
+        Some(1)
+    );
+    assert_eq!(
+        val.by_kind
+            .get("rustarrr_accepted_legacy_not_grabbed")
+            .copied(),
+        Some(2)
+    );
+    assert_eq!(val.divergences.len(), 4);
+
+    let filtered = ctx
+        .shadow_diff(ShadowDiffInput {
+            run_id: Some("shadow-test-run-1".to_owned()),
+            app: Some("sonarr".to_owned()),
+            limit: Some(1),
+        })
+        .await
+        .expect("filtered internal shadow_diff query");
+    assert_eq!(filtered.total_runs, 1);
+    assert_eq!(filtered.total_evaluated, 5);
+    assert_eq!(filtered.total_matches, 2);
+    assert_eq!(filtered.total_divergences, 3);
+    assert_eq!(
+        filtered.by_kind.get("aired_guard_rejected").copied(),
+        Some(1)
+    );
+    assert_eq!(
+        filtered
+            .by_kind
+            .get("legacy_grabbed_rustarrr_rejected")
+            .copied(),
+        Some(1)
+    );
+    assert_eq!(
+        filtered
+            .by_kind
+            .get("rustarrr_accepted_legacy_not_grabbed")
+            .copied(),
+        Some(1)
+    );
+    assert_eq!(
+        filtered.divergences.len(),
+        1,
+        "limit must paginate returned divergences without distorting filtered totals or byKind"
+    );
+    assert_eq!(filtered.divergences[0].app, "sonarr");
+
+    let missing_outcome = ctx
+        .shadow_diff(ShadowDiffInput {
+            run_id: Some("no-such-run".to_owned()),
+            app: None,
+            limit: None,
+        })
+        .await;
+    assert!(
+        matches!(missing_outcome, Err(ShadowDiffFailure::RunNotFound { .. })),
+        "expected RunNotFound failure, got {missing_outcome:?}"
+    );
 
     for h in [h_torz, h_fail_torz, h_radarr, h_sonarr] {
         h.abort();

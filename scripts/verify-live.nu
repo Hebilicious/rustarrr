@@ -344,15 +344,11 @@ def run-parity-phase [oracle_bin: string, helper_bin: string, sandbox: string, i
 
 def run-shadow-phase [rustarrr_bin: string, helper_bin: string, import_db: string] {
     let live = (run-json $helper_bin ["shadow-live", $import_db])
-    let diff = (with-env (isolated-env $import_db { RUSTARRR_SHADOW_MODE: "true" }) {
-        run-json $rustarrr_bin ["call", "shadow.diff", ({ runId: $live.runId } | to json -r)]
-    })
     let ok = (
         ($live.grabsIssued == 0)
         and ($live.feedIndexersOk > 0)
         and ($live.feedIndexersFailed == 0)
-        and ($diff.totalRuns == 1)
-        and ($diff.totalEvaluated == $live.totalEvaluated)
+        and ($live.totalRuns == 1)
     )
     {
         phase: "shadow",
@@ -369,7 +365,7 @@ def run-shadow-phase [rustarrr_bin: string, helper_bin: string, import_db: strin
             totalRegressions: $live.totalRegressions,
             byKind: $live.byKind,
             byImprovementReason: $live.byImprovementReason,
-            shadowDiffPersistedRuns: $diff.totalRuns,
+            shadowDiffPersistedRuns: $live.totalRuns,
         }
     }
 }

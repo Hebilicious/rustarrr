@@ -485,6 +485,7 @@ async fn cmd_shadow_live(db_path: &Path) -> Result<(), String> {
     let out = json!({
         "configuredTorznabIndexers": configured_torznab,
         "runId": cycle.run.id,
+        "totalRuns": diff.runs.len(),
         "grabsIssued": cycle.run.summary.get("grabs_issued").cloned().unwrap_or(json!(0)),
         "totalEvaluated": diff.total_evaluated,
         "totalMatches": diff.total_matches,
