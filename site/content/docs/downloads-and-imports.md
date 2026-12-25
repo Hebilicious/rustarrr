@@ -32,7 +32,7 @@ Removing a title with `rustarrr library remove --titleId ID --deleteFiles` coord
 3. The matching Jellyfin library item (when Jellyfin is configured)
 4. Database records and lineage edges
 
-If an external step fails partway through, the command returns a `PartialDelete` error detailing which targets succeeded and which failed so you can fix the cause and retry safely.
+If a cleanup step fails partway through, the command returns a `CleanupFailed` error with the failing stage and message so you can resolve the cause and retry.
 
 ## Instant cached streams
 

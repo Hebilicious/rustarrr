@@ -47,7 +47,7 @@
         {
           "feature": "4-place deletion (DB, disk, media server, active transfer)",
           "status": "improved",
-          "details": "Single library remove --deleteFiles command coordinates cancelling active downloads, deleting files on disk, removing the Jellyfin item, and deleting DB lineage, returning PartialDelete with per-target status on failure for safe retry."
+          "details": "Single library remove --deleteFiles command coordinates cancelling active downloads, deleting files on disk, removing the Jellyfin item, and deleting DB lineage, returning CleanupFailed with the failing stage and message if a step fails."
         },
         {
           "feature": "Plex / Emby native notifications",

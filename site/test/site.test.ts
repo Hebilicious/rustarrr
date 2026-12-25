@@ -210,7 +210,10 @@ test("site files, per-page markdown, and build-time catalog/config generation ar
   const scoringHtml = await readFile(join(dist, "docs/parsing-and-scoring/index.html"), "utf8");
   const regoMatch = /data-language="rego"[\s\S]*?<pre[^>]*><code>([\s\S]*?)<\/code><\/pre>/.exec(scoringHtml);
   assert.ok(regoMatch?.[1], "parsing-and-scoring renders a rego code block");
-  assert.match(regoMatch[1], /style="color:#[0-9A-Fa-f]{6}/, "rego code block renders highlighted token spans");
+  const keywordColor = /<span style="color:(#[0-9A-Fa-f]{6});?">package<\/span>/.exec(regoMatch[1])?.[1];
+  const identColor = /<span style="color:(#[0-9A-Fa-f]{6});?">\s*rustarrr\.rules<\/span>/.exec(regoMatch[1])?.[1];
+  assert.ok(keywordColor && identColor, "rego block styles both keywords and identifiers");
+  assert.notEqual(keywordColor, identColor, "rego keyword color differs from ordinary identifier text");
 
   const redirects = await readFile(join(dist, "_redirects"), "utf8");
   for (const [from, to] of [
@@ -357,9 +360,11 @@ test("visitors can explore a download, ask an agent, find a stream and search th
   const topNavHrefs = await page.locator("#primary a").evaluateAll((els) =>
     els.map((el) => el.getAttribute("href") ?? ""),
   );
-  assert.deepEqual(topNavHrefs.slice(0, 3), ["/docs/", "/guides/", "/reference/"]);
-  assert.equal(topNavHrefs.length, 4);
-  assert.match(topNavHrefs[3] ?? "", /^https:\/\/github\.com\//);
+  const internalNav = new Set(topNavHrefs.filter((href) => href.startsWith("/")));
+  const externalNav = topNavHrefs.filter((href) => !href.startsWith("/"));
+  assert.deepEqual(internalNav, new Set(["/docs/", "/guides/", "/reference/"]));
+  assert.equal(externalNav.length, 1);
+  assert.match(externalNav[0] ?? "", /^https:\/\/github\.com\//);
 
   await page.waitForFunction(() => {
     const imgs = Array.from(document.querySelectorAll<HTMLImageElement>(".still-art"));
