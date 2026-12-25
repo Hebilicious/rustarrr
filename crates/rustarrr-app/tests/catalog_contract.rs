@@ -11,7 +11,7 @@ use rustarrr_app::{
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-const PUBLIC_CAPABILITIES: [&str; 28] = [
+const PUBLIC_CAPABILITIES: [&str; 27] = [
     "title.find",
     "title.get",
     "library.add",
@@ -39,7 +39,6 @@ const PUBLIC_CAPABILITIES: [&str; 28] = [
     "policy.set",
     "health.get",
     "migrate.import",
-    "shadow.diff",
 ];
 
 const CLI_ONLY_CAPABILITIES: [&str; 2] = ["daemon.serve", "daemon.mcp"];

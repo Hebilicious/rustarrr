@@ -357,23 +357,6 @@ fn assert_capability_output(surface: &str, id: &str, assert_key: &str, value: &V
             "{surface} migrate.import must import real mock history: {value}"
         );
     }
-    if id == "shadow.diff" {
-        assert_eq!(
-            value["totalRuns"],
-            json!(1),
-            "{surface} shadow.diff must read seeded SurrealDB shadow run: {value}"
-        );
-        assert_eq!(
-            value["totalDivergences"],
-            json!(1),
-            "{surface} shadow.diff must report seeded divergence: {value}"
-        );
-        assert_eq!(
-            value["divergences"].as_array().map(Vec::len),
-            Some(1),
-            "{surface} shadow.diff must return persisted divergence record: {value}"
-        );
-    }
 }
 
 async fn context_with_test_tokens() -> (Arc<AppContext>, Arc<StoreEventBus>, TempDir, String) {
@@ -554,11 +537,6 @@ fn capability_cases(import_src: &str) -> Vec<CapabilityCase> {
             id: "migrate.import",
             input: json!({ "dryRun": true }),
             assert_key: "zeroLoss",
-        },
-        CapabilityCase {
-            id: "shadow.diff",
-            input: json!({}),
-            assert_key: "totalRuns",
         },
     ]
 }

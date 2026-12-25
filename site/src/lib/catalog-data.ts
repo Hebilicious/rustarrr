@@ -145,11 +145,6 @@ const showcaseTemplates: readonly ShowcaseTemplate[] = [
     args: { titleId: "imdb:tt1160419" },
   },
   {
-    id: "shadow.diff",
-    cli: "rustarrr shadow diff --app sonarr --limit 25",
-    args: { app: "sonarr", limit: 25 },
-  },
-  {
     id: "migrate.import",
     cli: "rustarrr --config rustarrr.toml migrate import --dryRun",
     args: { dryRun: true },

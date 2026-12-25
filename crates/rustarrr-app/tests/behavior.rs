@@ -673,7 +673,6 @@ async fn shadow_mode_forbids_grabs_and_media_writes_while_allowing_reads() {
     for (cap, input) in [
         ("health.get", json!({})),
         ("library.list", json!({})),
-        ("shadow.diff", json!({})),
         ("download.releases", json!({ "titleId": "title-1" })),
     ] {
         let outcome = session.invoke(cap, input, &cancel).await;

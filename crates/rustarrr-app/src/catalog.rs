@@ -24,12 +24,12 @@ use crate::schema::{
     LibraryStatusFailure, LibraryStatusInput, LibraryStatusOutput, MigrateImportFailure,
     MigrateImportInput, MigrateImportOutput, PolicyListFailure, PolicyListOutput, PolicySetFailure,
     PolicySetInput, PolicySetOutput, ProfileListFailure, ProfileListOutput, ProfileSetFailure,
-    ProfileSetInput, ProfileSetOutput, ReleaseGrabbedPayload, ShadowDiffFailure, ShadowDiffInput,
-    ShadowDiffOutput, StreamFindFailure, StreamFindInput, StreamFindOutput, SubtitleCheckFailure,
-    SubtitleCheckInput, SubtitleCheckOutput, SubtitleFindFailure, SubtitleFindInput,
-    SubtitleFindOutput, SubtitleGetFailure, SubtitleGetInput, SubtitleGetOutput,
-    SubtitleSyncFailure, SubtitleSyncInput, SubtitleSyncOutput, TitleEventFilter, TitleFindFailure,
-    TitleFindInput, TitleFindOutput, TitleGetFailure, TitleGetInput, TitleGetOutput,
+    ProfileSetInput, ProfileSetOutput, ReleaseGrabbedPayload, StreamFindFailure, StreamFindInput,
+    StreamFindOutput, SubtitleCheckFailure, SubtitleCheckInput, SubtitleCheckOutput,
+    SubtitleFindFailure, SubtitleFindInput, SubtitleFindOutput, SubtitleGetFailure,
+    SubtitleGetInput, SubtitleGetOutput, SubtitleSyncFailure, SubtitleSyncInput,
+    SubtitleSyncOutput, TitleEventFilter, TitleFindFailure, TitleFindInput, TitleFindOutput,
+    TitleGetFailure, TitleGetInput, TitleGetOutput,
 };
 use crate::state::{AppContext, SCOPE_ADMIN, SCOPE_MEDIA_READ, SCOPE_MEDIA_WRITE};
 use crate::surfaces::{TARGET_API, TARGET_CLI, TARGET_MCP, run_daemon_serve, run_mcp_stdio};
@@ -549,23 +549,6 @@ fn build_app_with_provider(
     .failures::<MigrateImportFailure>()
     .run(|input, call| async move { call.context().migrate_import(input).await });
 
-    let shadow_diff = Capability::new(
-        "shadow.diff",
-        "Inspect shadow-mode evaluation runs and recorded decision divergences between rustarrr and legacy apps.",
-    )
-    .audience(PUBLIC_TARGETS)
-    .access(SCOPE_MEDIA_READ)
-    .read_only()
-    .input::<ShadowDiffInput>()
-    .output::<ShadowDiffOutput>()
-    .failures::<ShadowDiffFailure>()
-    .run(|input, call| async move {
-        match call.context().shadow_diff(input).await {
-            Ok(output) => Ok(output),
-            Err(failure) => fail(failure),
-        }
-    });
-
     let daemon_serve = Capability::new(
         "daemon.serve",
         "Serve the HTTP, MCP, and optional Cap'n Proto surfaces until cancelled, closing open subscriptions cleanly on shutdown.",
@@ -897,7 +880,6 @@ fn build_app_with_provider(
         .capability(maybe_forward_cap(policy_set, &remote))
         .capability(maybe_forward_cap(health_get, &remote))
         .capability(maybe_forward_cap(migrate_import, &remote))
-        .capability(maybe_forward_cap(shadow_diff, &remote))
         .capability(daemon_serve)
         .capability(daemon_mcp)
         .event(maybe_forward_event(release_grabbed, &remote))
