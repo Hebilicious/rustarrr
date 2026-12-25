@@ -1,0 +1,85 @@
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.6.7#/Kazix.pkl"
+
+packages {
+  ["rustarrr"] {
+    paths {
+      "crates/*/src/**"
+      "crates/*/examples/**"
+      "crates/*/Cargo.toml"
+      "Cargo.toml"
+      "Cargo.lock"
+      "catalog/rustarrr.acidcat.json"
+      "catalog/rustarrr.config.schema.json"
+      "skills/**"
+      "Dockerfile"
+    }
+    changelog = "CHANGELOG.md"
+    version {
+      files {
+        new TomlVersionFile {
+          path = "Cargo.toml"
+          table = "workspace.package"
+          key = "version"
+        }
+        for (crate in List(
+          "rustarrr-domain",
+          "rustarrr-parse",
+          "rustarrr-policy",
+          "rustarrr-store",
+          "rustarrr-indexers",
+          "rustarrr-meta",
+          "rustarrr-download",
+          "rustarrr-import",
+          "rustarrr-subtitles",
+          "rustarrr-app",
+          "rustarrr-oracle"
+        )) {
+          new CargoLockVersionFile {
+            path = "Cargo.lock"
+            `package` = crate
+          }
+        }
+      }
+    }
+  }
+  ["tooling"] = module.toolingPackage(new Listing {
+    ".github/**"
+    ".agents/**"
+    ".moon/**"
+    ".gitignore"
+    ".prototools"
+    "crates/*/tests/**"
+    "crates/*/fixtures/**"
+    "crates/*/moon.yml"
+    "catalog/feature-parity.json"
+    "site/**"
+    "scripts/**"
+    "assets/**"
+    "kazix.pkl"
+    "moon.yml"
+    "*.md"
+  })
+}
+
+release {
+  `package` = "rustarrr"
+  mode = "deterministic"
+  source = "notes-or-commits"
+  tag = "v{version}"
+}
+
+branchCheck {
+  prComment = true
+}
+
+app {
+  webhookReleasePr = true
+  oidcToken = true
+  allowedRefs {
+    "refs/tags/v*"
+    "refs/heads/main"
+  }
+  allowedWorkflows {
+    ".github/workflows/release.yml"
+  }
+}
