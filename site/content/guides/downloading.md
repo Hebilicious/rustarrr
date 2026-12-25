@@ -16,7 +16,7 @@ rustarrr library add --titleId ID --kind movie --name "Dune" --year 2021
 rustarrr download releases --titleId ID --includeRejected
 ```
 
-Check each release's size and [score](/reference/scoring/). Copy its `releaseGuid` in place of `GUID` to start the download.
+Check each release's size and [score](/docs/parsing-and-scoring/). Copy its `releaseGuid` in place of `GUID` to start the download.
 
 ```sh
 rustarrr download grab --titleId ID --releaseGuid GUID

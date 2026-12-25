@@ -4,7 +4,7 @@ import { useRoute } from "vue-router";
 import { RouterView, usePage } from "vaporpress/client";
 import { repositoryUrl } from "../lib/social.ts";
 import { useActiveHeading } from "./active-heading.ts";
-import { docsNav } from "./docs-nav.ts";
+import { sectionForPath } from "./docs-nav.ts";
 import MobileToc from "./MobileToc.vue";
 import { usePageBehaviors } from "./page-behaviors.ts";
 import MigrationPrompt from "../components/MigrationPrompt.vue";
@@ -23,10 +23,12 @@ const headers = computed(() => tocTree(page.value.headings));
 const hasToc = computed(() => !notFound.value && headers.value.length > 0);
 const title = computed(() => (notFound.value ? "404" : page.value.title));
 
-const position = computed(() => docsNav.findIndex((item) => item.href === route.path));
-const previous = computed(() => (position.value > 0 ? docsNav[position.value - 1] : undefined));
+const activeSection = computed(() => sectionForPath(route.path));
+const sectionPages = computed(() => activeSection.value.pages);
+const position = computed(() => sectionPages.value.findIndex((item) => item.href === route.path));
+const previous = computed(() => (position.value > 0 ? sectionPages.value[position.value - 1] : undefined));
 const next = computed(() =>
-  position.value >= 0 && position.value < docsNav.length - 1 ? docsNav[position.value + 1] : undefined,
+  position.value >= 0 && position.value < sectionPages.value.length - 1 ? sectionPages.value[position.value + 1] : undefined,
 );
 
 const editUrl = computed(() =>
@@ -92,7 +94,7 @@ usePageBehaviors();
 
           <article class="doc-article">
             <header class="doc-head">
-              <p v-if="!notFound" class="doc-eyebrow">{{ route.path.startsWith("/guides/") ? "Guides" : "Reference" }}</p>
+              <p v-if="!notFound" class="doc-eyebrow">{{ activeSection.title }}</p>
               <h1 id="_top">{{ title }}</h1>
               <p v-if="page.description && !notFound" class="doc-description">{{ page.description }}</p>
             </header>

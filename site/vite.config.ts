@@ -11,6 +11,7 @@ import { renderConfigurationMarkdown } from "./src/lib/config-schema-data.ts";
 import { fontPreloadHtml } from "./src/lib/fonts.ts";
 import { writeOgCards } from "./src/lib/og-cards.ts";
 import type { OgPageMeta } from "./src/lib/og-cards.ts";
+import { renderParityMarkdown } from "./src/lib/parity-data.ts";
 import { siteUrl } from "./src/lib/social.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -18,10 +19,12 @@ const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const outDir = fileURLToPath(new URL("dist", import.meta.url));
 const capabilitiesFile = fileURLToPath(new URL("content/reference/index.md", import.meta.url));
 const configurationFile = fileURLToPath(new URL("content/reference/configuration.md", import.meta.url));
+const parityFile = fileURLToPath(new URL("content/docs/feature-parity.md", import.meta.url));
 
-const [capabilitiesBody, configurationBody, skills, searchInputScript] = await Promise.all([
+const [capabilitiesBody, configurationBody, parityBody, skills, searchInputScript] = await Promise.all([
   renderCapabilitiesMarkdown(repositoryRoot),
   renderConfigurationMarkdown(repositoryRoot),
+  renderParityMarkdown(repositoryRoot),
   readSkills(new URL("../skills/", import.meta.url)),
   inlineScript(fileURLToPath(new URL("src/app/page-input.ts", import.meta.url))),
 ]);
@@ -60,6 +63,9 @@ export default defineConfig({
           if (file === configurationFile) {
             return source.replace("<!-- GENERATED:CONFIGURATION -->", configurationBody);
           }
+          if (file === parityFile) {
+            return source.replace("<!-- GENERATED:PARITY -->", parityBody);
+          }
           return source;
         },
         slugify: headingSlug,
@@ -85,14 +91,14 @@ export default defineConfig({
           strict: true,
           image: "src/lib/social-image.ts",
           cards: false,
-          llmsSections: { "/guides/": "Guides", "/reference/": "Reference" },
+          llmsSections: { "/docs/": "Docs", "/guides/": "Guides", "/reference/": "Reference" },
         }),
         acidcat({
           name: "rustarrr-docs",
           version: "0.1.0",
           skills,
           serviceDocs: {
-            site: "/guides/",
+            site: "/docs/",
             http: "/reference/",
             mcp: "/reference/",
           },

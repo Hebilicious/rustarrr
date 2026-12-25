@@ -39,4 +39,4 @@ rustarrr indexer test --indexerId ID
 rustarrr indexer search --query "Big Buck Bunny"
 ```
 
-After repeated failures rustarrr backs off automatically. Check `rustarrr health` for the cause. If the raw search works, [check rejected releases](/reference/scoring/) before changing trackers.
+After repeated failures rustarrr backs off automatically. Check `rustarrr health` for the cause. If the raw search works, [check rejected releases](/docs/parsing-and-scoring/) before changing trackers.

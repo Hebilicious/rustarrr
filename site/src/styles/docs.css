@@ -43,7 +43,7 @@
 .sidebar-list a:hover, .mobile-repo:hover { background: #ffffff09; color: var(--paper) }
 .sidebar-list a[aria-current] { color: #ff956a; background: #ef69371a; font-weight: 620 }
 .sidebar-list a[aria-current] svg { color: inherit }
-.mobile-repo { display: none }
+.mobile-repo, .mobile-sections { display: none }
 .docs-shell[data-has-sidebar] .main-frame { padding-left: var(--sidebar-width) }
 .main-row { display: grid; grid-template-columns: minmax(0,1fr) }
 .main-pane { min-width: 0 }
@@ -80,6 +80,9 @@
 }
 @media (max-width: 630px) {
   .docs-shell[data-has-sidebar] .primary-menu { display: none }
+  .mobile-sections { display: flex; gap: 6px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--line) }
+  .mobile-sections a { flex: 1; text-align: center; padding: 8px 10px; border-radius: 6px; font-size: 13px; font-weight: 560; color: #c2bfb8; background: #ffffff08 }
+  .mobile-sections a[aria-current] { color: #ff956a; background: #ef69371a; font-weight: 640 }
   .mobile-repo { display: flex; margin-top: 14px }
 }
 .markdown-content { color: #d4d1ca; font-size: 16.5px; line-height: 1.68; letter-spacing: -.006em }

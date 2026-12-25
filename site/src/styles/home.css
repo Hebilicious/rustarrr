@@ -63,7 +63,10 @@
 .choices button:hover, .choices button[aria-pressed=true] { color: var(--paper) }
 .choices button[aria-pressed=true] :is(small, span), .choices button:hover span { color: #ff8456; opacity: 1 }
 .sample { overflow: hidden; border-radius: 14px; background: #1b1b1a; box-shadow: 0 16px 55px #0004 }
-.still { display: flex; justify-content: space-between; padding: 24px; height: clamp(230px, 20vw, 320px); background: #482b1e center / cover; font-size: 11px; letter-spacing: .17em; font-weight: 700; text-transform: uppercase; text-shadow: 0 1px 6px black }
+.still { position: relative; isolation: isolate; overflow: hidden; display: flex; justify-content: space-between; padding: 24px; height: clamp(230px, 20vw, 320px); background: #221712; font-size: 11px; letter-spacing: .17em; font-weight: 700; text-transform: uppercase; text-shadow: 0 1px 6px black }
+.still > span { position: relative; z-index: 1 }
+.still-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .18s ease; pointer-events: none }
+.still-art.active { opacity: 1 }
 .example-text { padding: 16px 28px 26px; color: var(--muted); line-height: 1.5; font-size: 16px }
 .example-line { display: flex; align-items: center; gap: 12px; justify-content: space-between; min-height: 63px; color: var(--paper); margin-bottom: 10px }
 .example-line code { font-size: 14px; overflow-wrap: anywhere }

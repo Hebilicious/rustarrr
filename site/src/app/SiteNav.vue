@@ -5,12 +5,12 @@ import { repositoryUrl } from "../lib/social.ts";
 import Mark from "./Mark.vue";
 
 const links = [
+  { href: "/docs/", label: "Docs" },
   { href: "/guides/", label: "Guides" },
-  { href: "/guides/migrate/", label: "Migrate" },
   { href: "/reference/", label: "Reference" },
 ];
 const route = useRoute();
-const current = computed(() => links.findLast((item) => route.path.startsWith(item.href))?.href);
+const current = computed(() => links.find((item) => route.path.startsWith(item.href))?.href);
 const open = ref(false);
 watch(() => route.path, () => { open.value = false; });
 </script>

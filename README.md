@@ -38,7 +38,7 @@ cargo run --release --bin rustarrr -- serve --host 127.0.0.1 --port 8080
 
 ## What it replaces
 
-One headless app handles movies (Radarr), TV and anime (Sonarr), indexers (Prowlarr), subtitles (Bazarr) and Real-Debrid downloads (rdt-client).
+One headless app handles movies (Radarr), TV and anime (Sonarr), indexers (Prowlarr), subtitles (Bazarr) and Real-Debrid downloads (rdt-client). See the [feature parity matrix](https://rustarrr.hebilicious.workers.dev/docs/feature-parity/) for details.
 
 ## Use the CLI or an AI assistant
 

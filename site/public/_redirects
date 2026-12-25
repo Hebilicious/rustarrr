@@ -1,6 +1,6 @@
-/docs/                 /guides/                  301
-/docs/quick-start/      /guides/                  301
-/docs/capabilities/     /reference/               301
-/docs/configuration/    /reference/configuration/ 301
-/docs/policies/         /reference/scoring/       301
-/docs/migration/        /guides/migrate/          301
+/docs/quick-start/ /guides/ 301
+/docs/capabilities/ /reference/ 301
+/docs/configuration/ /reference/configuration/ 301
+/docs/policies/ /docs/parsing-and-scoring/ 301
+/docs/migration/ /guides/migrate/ 301
+/reference/scoring/ /docs/parsing-and-scoring/ 301
