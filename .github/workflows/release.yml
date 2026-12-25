@@ -1,0 +1,250 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and upload (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Verify release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - name: Verify release tag and workspace version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${tag}" >&2
+            exit 1
+          fi
+          tag_commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+          head_commit="$(git rev-parse HEAD)"
+          if [ "$tag_commit" != "$head_commit" ]; then
+            echo "Checked out commit (${head_commit}) does not match tag ${tag} (${tag_commit})" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          workspace_version="$(awk '/^\[workspace\.package\]/{in_section=1;next} /^\[/{in_section=0} in_section && /^version *=/{gsub(/^version *= *|"/,""); print; exit}' Cargo.toml)"
+          if [ "$workspace_version" != "$version" ]; then
+            echo "Cargo.toml [workspace.package].version (${workspace_version}) does not match tag version (${version})" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.asset }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: linux-x86_64
+            cross: false
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            asset: linux-aarch64
+            cross: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: macos-aarch64
+            cross: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CROSS: ${{ matrix.cross }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          if [ "$CROSS" = "true" ]; then
+            sudo apt-get install -y --no-install-recommends \
+              cmake pkg-config gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
+            {
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
+              echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc"
+              echo "CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++"
+              echo "AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar"
+              echo "PKG_CONFIG_ALLOW_CROSS=1"
+            } >> "$GITHUB_ENV"
+          else
+            sudo apt-get install -y --no-install-recommends cmake pkg-config
+          fi
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        env:
+          PROTO_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          auto-install: false
+          cache: true
+          cache-version: release-v1-${{ matrix.asset }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('.prototools') }}
+
+      - name: Install Rust and Moon via proto
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          proto trust .prototools
+          proto install --yes --quiet rust moon
+          if ! cargo --version >/dev/null 2>&1; then
+            rust_version="$(sed -n 's/^rust = "\([^"]*\)"/\1/p' .prototools)"
+            rustup toolchain uninstall "$rust_version" || true
+            rustup toolchain install "$rust_version" --profile minimal --target "$TARGET"
+          else
+            rustup target add "$TARGET"
+          fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build rustarrr release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: moon run rustarrr-app:build-release -- --target "$TARGET"
+
+      - name: Package release archive
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ASSET: ${{ matrix.asset }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          archive="rustarrr-v${VERSION}-${ASSET}.tar.gz"
+          cp "target/${TARGET}/release/rustarrr" stage/rustarrr
+          chmod +x stage/rustarrr
+          tar -C stage -czf "dist/${archive}" rustarrr
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.asset }}
+          path: dist/*
+
+  publish:
+    name: Publish release assets
+    needs:
+      - prepare
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp artifacts/rustarrr-* dist/
+          (cd dist && sha256sum rustarrr-* > SHA256SUMS.txt)
+
+      - name: Exchange OIDC JWT for kazix-app token
+        id: app
+        shell: bash
+        env:
+          OIDC_URL: https://kazix-app.hebilicious.workers.dev
+          OIDC_AUDIENCE: kazix-app
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "id-token: write permission is required for kazix-app OIDC token exchange" >&2
+            exit 1
+          fi
+          case "$ACTIONS_ID_TOKEN_REQUEST_URL" in
+            *\?*) sep="&" ;;
+            *) sep="?" ;;
+          esac
+          oidc_jwt="$(
+            curl -fsSL \
+              -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}" \
+              | jq -r '.value // empty'
+          )"
+          if [ -z "$oidc_jwt" ]; then
+            echo "Failed to acquire GitHub Actions OIDC token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${oidc_jwt}"
+          minted="$(
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer ${oidc_jwt}" \
+              -H "Content-Type: application/json" \
+              -d "{\"repository\":\"${GITHUB_REPOSITORY}\"}" \
+              "${OIDC_URL%/}/token" \
+              | jq -r '.token // empty'
+          )"
+          if [ -z "$minted" ]; then
+            echo "kazix-app /token exchange returned no token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${minted}"
+          echo "token=${minted}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload GitHub Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+          else
+            gh release create "$TAG" --verify-tag --title "rustarrr $TAG" --generate-notes dist/*
+          fi
