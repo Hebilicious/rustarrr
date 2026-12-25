@@ -234,7 +234,7 @@ done
 
 Measured on the deployed ARM64 container (`ghcr.io/hebilicious/rustarrr:sha-873e8f5`) running in shadow mode on a Raspberry Pi 5 against an imported embedded `surrealkv://` database:
 
-- **Warm startup:** `0.53 s` from container `startedAt` (`10:48:28Z`) to listening log (`10:48:28.527Z`, down from `4.1–5.1 s` prior to `RARR-34` migration skipping and concurrent indexer hydration; target `< 2 s`).
+- **Warm startup:** `<= 0.53 s` (upper bound from whole-second container `startedAt` `10:48:28Z` to listening log `10:48:28.527Z`, down from `4.1–5.1 s` prior to `RARR-34` migration skipping and concurrent indexer hydration; target `< 2 s`).
 - **Memory (`/proc/<pid>/status`):** `64.3 MiB` (`65,876 kB`) idle `VmRSS` (target `< 80 MiB`) and `65.3 MiB` (`66,868 kB`) peak `VmHWM` after a live `shadow.diff` cycle (target `< 200 MiB`).
 - **Live feed sync:** `5.27 s` across 6 enabled indexers (`0` errors; target `< 60 s`).
 

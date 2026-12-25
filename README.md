@@ -23,7 +23,7 @@ Jellyfin stays the player. `rustarrr` has no web UI and does not transcode or re
 | Idle memory | ~940 MiB | `64.3 MiB` live RSS (`36.6 MiB` `store_bench`) |
 | Client interfaces | 4 REST dialects + polling | CLI, MCP, HTTP, Cap'n Proto + `LIVE SELECT` events |
 
-On the same Raspberry Pi 5, `rustarrr` reaches listening in `0.53 s` on warm start, peaks at `65.3 MiB` `VmHWM` during a live 6-indexer shadow sync (`5.27 s`), and writes `0.60 MB/day` in the 30-day `store_bench` run. See [PRD.md](PRD.md#live-daemon-measurements-arm64-pi-5-shadow-mode) for the setup and commands.
+On the same Raspberry Pi 5, `rustarrr` reaches listening in `<= 0.53 s` on warm start, peaks at `65.3 MiB` `VmHWM` during a live 6-indexer shadow sync (`5.27 s`), and writes `0.60 MB/day` in a 5-day `store_bench` run on a database seeded with 30 days of history. See [PRD.md](PRD.md#live-daemon-measurements-arm64-pi-5-shadow-mode) for the live daemon measurements and [PRD.md](PRD.md#storage-benchmark-arm64-pi-5) for the `store_bench` setup and commands.
 
 ## Quick start
 
