@@ -675,7 +675,7 @@ pub async fn run_shadow_cycle(
             MediaTarget::Episode { id } => ("episode".to_owned(), Some(id.clone())),
         };
 
-        let (typed_aired_guard_rejections, aired_guard_is_genuine_unaired) =
+        let (aired_guard_rejections, aired_guard_is_genuine_unaired) =
             if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
                 let meta = build_title_metadata(title, title_episodes, started_at.date_naive());
                 let anime_map = AnimeEpisodeMap::from_title(&meta);
@@ -688,15 +688,16 @@ pub async fn run_shadow_cycle(
                         &anime_map,
                         started_at.date_naive(),
                     );
-                    (guard.rejections, is_genuine)
+                    let formatted = guard
+                        .rejections
+                        .into_iter()
+                        .map(|r| format!("aired_guard: {r}"))
+                        .collect();
+                    (formatted, is_genuine)
                 }
             } else {
                 (Vec::new(), false)
             };
-        let aired_guard_rejections: Vec<String> = typed_aired_guard_rejections
-            .iter()
-            .map(|r| format!("aired_guard: {r}"))
-            .collect();
 
         let (profile_key, effective_profile) =
             resolve_effective_profile(title, &profiles_by_id, &profiles);
@@ -1294,9 +1295,7 @@ fn is_genuine_unaired_guard_rejection(
             ..
         } => {
             let referenced = if *is_absolute {
-                anime_map
-                    .scene_absolute_to_tvdb(*season, *requested_episode)
-                    .or_else(|| anime_map.scene_absolute_to_tvdb(None, *requested_episode))
+                anime_map.scene_absolute_to_tvdb(*season, *requested_episode)
             } else {
                 season.and_then(|s| anime_map.scene_seasonal_to_tvdb(s, *requested_episode))
             };

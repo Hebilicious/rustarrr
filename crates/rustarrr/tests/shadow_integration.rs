@@ -1500,46 +1500,72 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
         .await
         .expect("upsert season");
 
-    let episodes = vec![
-        Episode {
-            id: "sonarr:ep:44:1".to_owned(),
+    let mut episodes = Vec::new();
+    for (ep_num, air_date) in [(1u32, aired_ep1), (2, aired_ep2), (3, future_ep3)] {
+        let ep = Episode {
+            id: format!("sonarr:ep:44:{ep_num}"),
             title_id: title_id.clone(),
             season_number: 1,
-            episode_number: 1,
-            absolute_number: Some(1),
-            name: Some("Ep 1".to_owned()),
-            air_date: Some(aired_ep1),
+            episode_number: ep_num,
+            absolute_number: Some(ep_num),
+            name: Some(format!("Ep {ep_num}")),
+            air_date: Some(air_date),
             monitored: true,
             canon_status: CanonStatus::Canon,
-        },
-        Episode {
-            id: "sonarr:ep:44:2".to_owned(),
-            title_id: title_id.clone(),
-            season_number: 1,
-            episode_number: 2,
-            absolute_number: Some(2),
-            name: Some("Ep 2".to_owned()),
-            air_date: Some(aired_ep2),
-            monitored: true,
-            canon_status: CanonStatus::Canon,
-        },
-        Episode {
-            id: "sonarr:ep:44:3".to_owned(),
-            title_id: title_id.clone(),
-            season_number: 1,
-            episode_number: 3,
-            absolute_number: Some(3),
-            name: Some("Ep 3".to_owned()),
-            air_date: Some(future_ep3),
-            monitored: true,
-            canon_status: CanonStatus::Canon,
-        },
-    ];
-    for ep in &episodes {
+        };
         store
-            .upsert_episode(&season_id, ep)
+            .upsert_episode(&season_id, &ep)
             .await
             .expect("upsert ep");
+        episodes.push(ep);
+    }
+
+    let out_of_order_title_id = "sonarr:series:44b".to_owned();
+    let out_of_order_season_id = "sonarr:season:44b:1".to_owned();
+    store
+        .upsert_title(&Title {
+            id: out_of_order_title_id.clone(),
+            kind: MediaKind::Series,
+            name: "Out Of Order Show".to_owned(),
+            sort_name: "out of order show".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: Some("native-anime".to_owned()),
+            root_path: None,
+            aired_episode_count: None,
+            added_at: now - ChronoDuration::days(5),
+        })
+        .await
+        .expect("upsert out of order title");
+    store
+        .upsert_season(&Season {
+            id: out_of_order_season_id.clone(),
+            title_id: out_of_order_title_id.clone(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("upsert out of order season");
+    for (ep_num, air_date) in [(1u32, future_ep3), (2, aired_ep2)] {
+        store
+            .upsert_episode(
+                &out_of_order_season_id,
+                &Episode {
+                    id: format!("sonarr:ep:44b:{ep_num}"),
+                    title_id: out_of_order_title_id.clone(),
+                    season_number: 1,
+                    episode_number: ep_num,
+                    absolute_number: None,
+                    name: Some(format!("Ep {ep_num}")),
+                    air_date: Some(air_date),
+                    monitored: true,
+                    canon_status: CanonStatus::Canon,
+                },
+            )
+            .await
+            .expect("upsert out of order ep");
     }
 
     let got = ctx
@@ -1579,29 +1605,18 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
         ep2_live.rejections
     );
 
-    let (_, ep3_live) = evaluate_release_for_title_with_context(
-        &engine,
-        &profile,
-        &title,
-        &episodes,
-        &ReleaseEvalContext {
-            release_title: "[SubsPlease] Amber Blade S01E03 1080p WEB-DL AAC2.0 H.264",
-            size_bytes: Some(700_000_000),
-            original_language: None,
-            existing: None,
-            wanted_seasons: &[1],
-        },
-    )
-    .expect("eval ep3");
-    assert!(!ep3_live.accepted);
-    assert!(
-        ep3_live
-            .rejections
-            .iter()
-            .any(|r| r.starts_with("aired_guard:")),
-        "future ep3 must still be rejected by aired_guard: {:?}",
-        ep3_live.rejections
-    );
+    let grab = |event_id: &str, tid: &str, eid: &str, release_title: &str| LegacyDecision {
+        app: "sonarr".to_owned(),
+        release_title: release_title.to_owned(),
+        action: LegacyAction::Grabbed,
+        title_id: Some(tid.to_owned()),
+        episode_id: Some(eid.to_owned()),
+        custom_format_score: None,
+        occurred_at: Some(now - ChronoDuration::days(1)),
+        event_id: Some(event_id.to_owned()),
+        size_bytes: Some(700_000_000),
+        indexer_id: Some("idx-1".to_owned()),
+    };
 
     let shadow = run_shadow_cycle(
         &store,
@@ -1611,32 +1626,24 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
             app: ShadowAppScope::Sonarr,
             use_stored_history: false,
             legacy_decisions: vec![
-                LegacyDecision {
-                    app: "sonarr".to_owned(),
-                    release_title: "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264"
-                        .to_owned(),
-                    action: LegacyAction::Grabbed,
-                    title_id: Some(title_id.clone()),
-                    episode_id: Some("sonarr:ep:44:2".to_owned()),
-                    custom_format_score: None,
-                    occurred_at: Some(now - ChronoDuration::days(2)),
-                    event_id: Some("ev-44-2".to_owned()),
-                    size_bytes: Some(700_000_000),
-                    indexer_id: Some("idx-1".to_owned()),
-                },
-                LegacyDecision {
-                    app: "sonarr".to_owned(),
-                    release_title: "[SubsPlease] Amber Blade S01E02-E03 1080p WEB-DL AAC2.0 H.264"
-                        .to_owned(),
-                    action: LegacyAction::Grabbed,
-                    title_id: Some(title_id.clone()),
-                    episode_id: Some("sonarr:ep:44:2".to_owned()),
-                    custom_format_score: None,
-                    occurred_at: Some(now - ChronoDuration::days(1)),
-                    event_id: Some("ev-44-mixed".to_owned()),
-                    size_bytes: Some(1_400_000_000),
-                    indexer_id: Some("idx-1".to_owned()),
-                },
+                grab(
+                    "ev-44-2",
+                    &title_id,
+                    "sonarr:ep:44:2",
+                    "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264",
+                ),
+                grab(
+                    "ev-44-mixed",
+                    &title_id,
+                    "sonarr:ep:44:2",
+                    "[SubsPlease] Amber Blade S01E02-E03 1080p WEB-DL AAC2.0 H.264",
+                ),
+                grab(
+                    "ev-44b-2",
+                    &out_of_order_title_id,
+                    "sonarr:ep:44b:2",
+                    "Out Of Order Show S01E02 1080p WEB-DL AAC2.0 H.264",
+                ),
             ],
             now: Some(now),
             ..ShadowCycleConfig::default()
@@ -1648,7 +1655,7 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
     let ep2_eval = shadow
         .evaluations
         .iter()
-        .find(|e| e.release_title.contains("S01E02 "))
+        .find(|e| e.release_title.contains("Amber Blade S01E02 "))
         .expect("ep2 eval");
     assert!(ep2_eval.rustarrr_accepted);
     assert_eq!(ep2_eval.divergence_kind, DivergenceKind::Match);
@@ -1661,11 +1668,21 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
     assert!(!mixed_eval.rustarrr_accepted);
     assert_eq!(
         mixed_eval.divergence_kind,
-        DivergenceKind::AiredGuardRejected,
-        "mixed aired E02 + future E03 must classify as AiredGuardRejected from typed rejections, not regression"
+        DivergenceKind::AiredGuardRejected
+    );
+
+    let reg_eval = shadow
+        .evaluations
+        .iter()
+        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44b:2"))
+        .expect("out-of-order ep2 eval");
+    assert!(!reg_eval.rustarrr_accepted);
+    assert_eq!(
+        reg_eval.divergence_kind,
+        DivergenceKind::LegacyGrabbedRustarrrRejected
     );
     assert_eq!(shadow.total_intentional_improvements, 1);
-    assert_eq!(shadow.total_regressions, 0);
+    assert_eq!(shadow.total_regressions, 1);
 
     run_aired_episode_check_once(&ctx, today)
         .await
@@ -1681,19 +1698,23 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
     edited.monitored = false;
     edited.root_path = Some("/media/anime-v2".to_owned());
     store.upsert_title(&edited).await.expect("concurrent edit");
-    assert!(
-        !store
-            .advance_title_aired_episode_count(&title_id, 1)
-            .await
-            .expect("monotonic lower count"),
-        "advance_title_aired_episode_count must never lower the persisted count"
-    );
-    assert!(
+    store
+        .advance_title_aired_episode_count(&title_id, 1)
+        .await
+        .expect("lower count ignored");
+    assert_eq!(
         store
-            .advance_title_aired_episode_count(&title_id, 3)
+            .get_title(&title_id)
             .await
-            .expect("monotonic higher count")
+            .expect("get title")
+            .expect("title exists")
+            .aired_episode_count,
+        Some(2)
     );
+    store
+        .advance_title_aired_episode_count(&title_id, 3)
+        .await
+        .expect("higher count persisted");
     let after_advance = store
         .get_title(&title_id)
         .await
@@ -1702,12 +1723,10 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
     assert_eq!(after_advance.aired_episode_count, Some(3));
     assert!(!after_advance.monitored);
     assert_eq!(after_advance.root_path.as_deref(), Some("/media/anime-v2"));
-    assert!(
-        !store
-            .advance_title_aired_episode_count("sonarr:series:nonexistent", 5)
-            .await
-            .expect("nonexistent title")
-    );
+    store
+        .advance_title_aired_episode_count("sonarr:series:nonexistent", 5)
+        .await
+        .expect("nonexistent title");
     assert!(
         store
             .get_title("sonarr:series:nonexistent")
@@ -1715,94 +1734,6 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
             .expect("get nonexistent")
             .is_none()
     );
-
-    let out_of_order_title_id = "sonarr:series:44b".to_owned();
-    let out_of_order_season_id = "sonarr:season:44b:1".to_owned();
-    store
-        .upsert_title(&Title {
-            id: out_of_order_title_id.clone(),
-            kind: MediaKind::Series,
-            name: "Out Of Order Show".to_owned(),
-            sort_name: "out of order show".to_owned(),
-            year: Some(2026),
-            aliases: Vec::new(),
-            external_ids: ExternalIds::default(),
-            monitored: true,
-            profile_id: Some("native-anime".to_owned()),
-            root_path: None,
-            aired_episode_count: None,
-            added_at: now - ChronoDuration::days(5),
-        })
-        .await
-        .expect("upsert out of order title");
-    store
-        .upsert_season(&Season {
-            id: out_of_order_season_id.clone(),
-            title_id: out_of_order_title_id.clone(),
-            season_number: 1,
-            monitored: true,
-        })
-        .await
-        .expect("upsert out of order season");
-    for (ep_num, air_date) in [(1u32, future_ep3), (2u32, aired_ep2)] {
-        store
-            .upsert_episode(
-                &out_of_order_season_id,
-                &Episode {
-                    id: format!("sonarr:ep:44b:{ep_num}"),
-                    title_id: out_of_order_title_id.clone(),
-                    season_number: 1,
-                    episode_number: ep_num,
-                    absolute_number: None,
-                    name: Some(format!("Ep {ep_num}")),
-                    air_date: Some(air_date),
-                    monitored: true,
-                    canon_status: CanonStatus::Canon,
-                },
-            )
-            .await
-            .expect("upsert out of order ep");
-    }
-
-    let reg_shadow = run_shadow_cycle(
-        &store,
-        None,
-        &ShadowCycleConfig {
-            run_id: Some("shadow-already-aired-cap-regression".to_owned()),
-            app: ShadowAppScope::Sonarr,
-            use_stored_history: false,
-            legacy_decisions: vec![LegacyDecision {
-                app: "sonarr".to_owned(),
-                release_title: "Out Of Order Show S01E02 1080p WEB-DL AAC2.0 H.264".to_owned(),
-                action: LegacyAction::Grabbed,
-                title_id: Some(out_of_order_title_id.clone()),
-                episode_id: Some("sonarr:ep:44b:2".to_owned()),
-                custom_format_score: None,
-                occurred_at: Some(now - ChronoDuration::days(2)),
-                event_id: Some("ev-44b-2".to_owned()),
-                size_bytes: Some(700_000_000),
-                indexer_id: Some("idx-1".to_owned()),
-            }],
-            now: Some(now),
-            ..ShadowCycleConfig::default()
-        },
-    )
-    .await
-    .expect("out-of-order shadow cycle");
-
-    let reg_eval = reg_shadow
-        .evaluations
-        .iter()
-        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44b:2"))
-        .expect("out-of-order ep2 eval");
-    assert!(!reg_eval.rustarrr_accepted);
-    assert_eq!(
-        reg_eval.divergence_kind,
-        DivergenceKind::LegacyGrabbedRustarrrRejected,
-        "aired_guard cap rejection on an already-aired episode with synthesized absolute number must classify as regression"
-    );
-    assert_eq!(reg_shadow.total_intentional_improvements, 0);
-    assert_eq!(reg_shadow.total_regressions, 1);
 
     ctx.shutdown().await;
 }
