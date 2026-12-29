@@ -664,6 +664,13 @@ pub async fn run_shadow_cycle(
             None
         };
 
+        if candidate.source == CandidateSource::Feed
+            && legacy.is_none_or(|d| d.action != LegacyAction::Grabbed)
+            && matched_episode.is_some_and(|ep| !ep.monitored)
+        {
+            continue;
+        }
+
         let target = match matched_episode {
             Some(ep) => MediaTarget::Episode { id: ep.id.clone() },
             None => MediaTarget::Title {

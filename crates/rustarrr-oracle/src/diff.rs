@@ -67,6 +67,7 @@ pub enum IntentionalDeviationKind {
     BrDiskResolutionPreservation,
     SubtitleLanguageExclusion,
     JapaneseAudioCodeDetection,
+    ExplicitSeasonDashEpisode,
 }
 
 impl IntentionalDeviationKind {
@@ -79,6 +80,7 @@ impl IntentionalDeviationKind {
             Self::BrDiskResolutionPreservation => "br_disk_resolution_preservation",
             Self::SubtitleLanguageExclusion => "subtitle_language_exclusion",
             Self::JapaneseAudioCodeDetection => "japanese_audio_code_detection",
+            Self::ExplicitSeasonDashEpisode => "explicit_season_dash_episode",
         }
     }
 
@@ -105,6 +107,9 @@ impl IntentionalDeviationKind {
             Self::JapaneseAudioCodeDetection => {
                 "Delimited Japanese audio codes (jpn/jap/ja) outside subtitle tags emit Japanese instead of legacy *arr omission."
             }
+            Self::ExplicitSeasonDashEpisode => {
+                "Explicit ordinal or named season markers before anime dash episodes (such as '2nd Season - 13' or 'S2 - 04') emit seasonal coordinates with a clean title instead of legacy Sonarr absolute numbering."
+            }
         }
     }
 
@@ -120,6 +125,9 @@ impl IntentionalDeviationKind {
             | Self::SubtitleLanguageExclusion
             | Self::JapaneseAudioCodeDetection => {
                 "RARR-28: 4K/UHD resolution, movie BR-DISK resolution preservation, and audio/subtitle language separation"
+            }
+            Self::ExplicitSeasonDashEpisode => {
+                "RARR-46: explicit ordinal/named anime season extraction before dash episodes"
             }
         }
     }
@@ -475,6 +483,18 @@ fn compare_fields(
             && actual.seasons.len() == usize::try_from(end - start + 1).unwrap_or(0)
             && actual.seasons.iter().copied().eq(start..=end)
     });
+    let explicit_season_dash = detect_explicit_season_dash_in_title(raw_title);
+    let is_explicit_season_dash_deviation = explicit_season_dash.is_some_and(|season| {
+        expected.season.is_none()
+            && expected.episodes.is_empty()
+            && !expected.absolute_episodes.is_empty()
+            && actual.season == Some(season)
+            && actual.absolute_episodes.is_empty()
+            && sorted_u32(&actual.episodes) == sorted_u32(&expected.absolute_episodes)
+            && (eq_ci_trimmed(&expected.title, &actual.title)
+                || split_trailing_explicit_season(&expected.title)
+                    .is_some_and(|(stripped, _)| eq_ci_trimmed(stripped, &actual.title)))
+    });
 
     if !eq_ci_trimmed(&expected.title, &actual.title) {
         let category = if actual.title.trim().is_empty() && !expected.title.trim().is_empty() {
@@ -489,6 +509,8 @@ fn compare_fields(
                 .is_some_and(|stripped| eq_ci_trimmed(stripped, &actual.title))
         {
             Some(IntentionalDeviationKind::MultiSeasonPackClassification)
+        } else if is_explicit_season_dash_deviation {
+            Some(IntentionalDeviationKind::ExplicitSeasonDashEpisode)
         } else {
             None
         };
@@ -527,7 +549,8 @@ fn compare_fields(
             category: category.to_owned(),
             expected: fmt_opt(expected.season),
             actual: fmt_opt(actual.season),
-            intentional_deviation: None,
+            intentional_deviation: is_explicit_season_dash_deviation
+                .then_some(IntentionalDeviationKind::ExplicitSeasonDashEpisode),
         });
     }
 
@@ -544,6 +567,8 @@ fn compare_fields(
             && multi_season_range.is_some_and(|(_, end)| exp_eps == [end])
         {
             Some(IntentionalDeviationKind::MultiSeasonPackClassification)
+        } else if is_explicit_season_dash_deviation {
+            Some(IntentionalDeviationKind::ExplicitSeasonDashEpisode)
         } else {
             None
         };
@@ -569,7 +594,8 @@ fn compare_fields(
             category: category.to_owned(),
             expected: format!("{exp_abs:?}"),
             actual: format!("{act_abs:?}"),
-            intentional_deviation: None,
+            intentional_deviation: is_explicit_season_dash_deviation
+                .then_some(IntentionalDeviationKind::ExplicitSeasonDashEpisode),
         });
     }
 
@@ -932,6 +958,87 @@ fn oracle_lang_name(tok: &str) -> Option<&'static str> {
         "turkish" | "tur" => Some("turkish"),
         _ => None,
     }
+}
+
+fn split_trailing_explicit_season(s: &str) -> Option<(&str, u32)> {
+    let trimmed = s.trim();
+    if let Some(before) = strip_trailing_legacy_season_fragment(trimmed) {
+        let num_end = if before.len() >= 2
+            && matches!(
+                &before.as_bytes()[before.len() - 2..],
+                [b's' | b'S', b't' | b'T']
+                    | [b'n' | b'N', b'd' | b'D']
+                    | [b'r' | b'R', b'd' | b'D']
+                    | [b't' | b'T', b'h' | b'H']
+            ) {
+            before.len() - 2
+        } else {
+            before.len()
+        };
+        let without_digits = before[..num_end].trim_end_matches(|c: char| c.is_ascii_digit());
+        if without_digits.len() < num_end
+            && let Ok(season) = before[without_digits.len()..num_end].parse::<u32>()
+            && season > 0
+        {
+            let prefix = without_digits.trim_end_matches([' ', '-', '.', '_', '(']);
+            if !prefix.is_empty() {
+                return Some((prefix, season));
+            }
+        }
+    }
+    let last_word_start = trimmed
+        .rfind([' ', '.', '_', '-', '(', '['])
+        .map_or(0, |idx| idx + 1);
+    let last_word = &trimmed[last_word_start..];
+    if last_word.len() >= 2
+        && last_word.as_bytes()[0].eq_ignore_ascii_case(&b's')
+        && let Ok(season) = last_word[1..].parse::<u32>()
+        && season > 0
+    {
+        let prefix = trimmed[..last_word_start].trim_end_matches([' ', '-', '.', '_', '(', '[']);
+        if !prefix.is_empty() {
+            return Some((prefix, season));
+        }
+    }
+    if let Ok(season) = last_word.parse::<u32>()
+        && season > 0
+    {
+        let before_num = trimmed[..last_word_start].trim_end_matches([' ', '.', '_', '-']);
+        if let Some(prefix) = strip_trailing_legacy_season_fragment(before_num) {
+            return Some((prefix, season));
+        }
+    }
+    None
+}
+
+fn detect_explicit_season_dash_in_title(raw_title: &str) -> Option<u32> {
+    for (dash, _) in raw_title.match_indices('-') {
+        let after = &raw_title[dash + 1..];
+        let trimmed_after = after.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if trimmed_after.len() == after.len() {
+            continue;
+        }
+        let digit_len = trimmed_after
+            .bytes()
+            .take(4)
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digit_len == 0
+            || trimmed_after
+                .as_bytes()
+                .get(digit_len)
+                .is_some_and(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        if let Ok(ep) = trimmed_after[..digit_len].parse::<u32>()
+            && !(1900..=2099).contains(&ep)
+            && let Some((_, season)) = split_trailing_explicit_season(&raw_title[..dash])
+        {
+            return Some(season);
+        }
+    }
+    None
 }
 
 fn strip_trailing_legacy_season_fragment(title: &str) -> Option<&str> {

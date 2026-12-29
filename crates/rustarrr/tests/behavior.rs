@@ -509,6 +509,43 @@ async fn daemon_readiness_watch_notifies_late_waiters_and_clears_on_shutdown() {
         String::from_utf8_lossy(&health_ok.stderr)
     );
 
+    context
+        .store()
+        .upsert_indexer(&rustarrr_store::IndexerRecord {
+            id: "idx-degraded-liveness".to_owned(),
+            name: "Degraded Indexer".to_owned(),
+            definition: "torznab".to_owned(),
+            enabled: true,
+            priority: 25,
+            settings: json!({ "url": "http://127.0.0.1:1/api" }),
+            backoff_until: Some(chrono::Utc::now() + chrono::Duration::minutes(10)),
+            last_error: Some("HTTP 405".to_owned()),
+        })
+        .await
+        .expect("seed backed-off indexer");
+
+    let degraded_health = context.health_get().await.expect("degraded health_get");
+    assert!(
+        !degraded_health.healthy,
+        "health.get must still report healthy=false when an indexer is backed off"
+    );
+
+    let health_degraded = tokio::time::timeout(
+        HANG_GUARD,
+        tokio::process::Command::new(bin)
+            .args(["--healthcheck", &format!("{url}/api")])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("--healthcheck degraded timeout")
+    .expect("run --healthcheck against live daemon with backed-off indexer");
+    assert!(
+        health_degraded.status.success(),
+        "--healthcheck must stay green when only an external indexer is backed off: {}",
+        String::from_utf8_lossy(&health_degraded.stderr)
+    );
+
     trigger.cancel();
 
     let outcome = tokio::time::timeout(HANG_GUARD, task)
