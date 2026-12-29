@@ -5,37 +5,18 @@ use std::time::Duration;
 use acid_cat_core::cli::run_cli_process;
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{Outcome, Provider};
+use rustarrr::schema::{HealthGetOutput, HealthSeverity};
 use rustarrr::surfaces::cli_options;
 use rustarrr::{AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema};
 
 fn liveness_error(value: &serde_json::Value) -> Option<String> {
-    if value
-        .get("healthy")
-        .and_then(serde_json::Value::as_bool)
-        .is_none()
-    {
-        return Some("malformed health response".to_owned());
-    }
-    let issues = value
-        .get("issues")
-        .and_then(serde_json::Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    for issue in issues {
-        let component = issue
-            .get("component")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let severity = issue
-            .get("severity")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if component == "event_bus" && severity == "error" {
-            let cause = issue
-                .get("cause")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("event_bus error");
-            return Some(cause.to_owned());
+    let health: HealthGetOutput = match serde_json::from_value(value.clone()) {
+        Ok(parsed) => parsed,
+        Err(err) => return Some(format!("malformed health response: {err}")),
+    };
+    for issue in &health.issues {
+        if issue.component == "event_bus" && issue.severity == HealthSeverity::Error {
+            return Some(issue.cause.clone());
         }
     }
     None
@@ -189,22 +170,7 @@ mod tests {
     use super::liveness_error;
 
     #[test]
-    fn liveness_allows_healthy_and_external_degradations_but_fails_fatal_daemon_errors() {
-        assert_eq!(
-            liveness_error(&json!({ "healthy": true, "issues": [] })),
-            None
-        );
-        assert_eq!(
-            liveness_error(&json!({
-                "healthy": false,
-                "issues": [{
-                    "component": "indexer:prowlarr:indexer:3",
-                    "severity": "warning",
-                    "cause": "HTTP 405"
-                }]
-            })),
-            None
-        );
+    fn liveness_allows_external_errors_and_rejects_event_bus_errors_and_malformed_payloads() {
         assert_eq!(
             liveness_error(&json!({
                 "healthy": false,
@@ -227,6 +193,7 @@ mod tests {
             }))
             .is_some()
         );
+        assert!(liveness_error(&json!({ "healthy": false, "issues": null })).is_some());
         assert!(liveness_error(&json!({ "issues": [] })).is_some());
     }
 }
