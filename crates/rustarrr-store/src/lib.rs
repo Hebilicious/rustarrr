@@ -383,6 +383,27 @@ impl Store {
         .into_domain()
     }
 
+    pub async fn advance_title_aired_episode_count(
+        &self,
+        title_id: &str,
+        aired_episode_count: u32,
+    ) -> StoreResult<bool> {
+        let mut response = self
+            .db
+            .query(
+                "UPDATE type::record('title', $id) \
+                 SET aired_episode_count = $aired_episode_count \
+                 WHERE aired_episode_count IS NONE OR aired_episode_count < $aired_episode_count \
+                 RETURN AFTER",
+            )
+            .bind(("id", title_id.to_owned()))
+            .bind(("aired_episode_count", i64::from(aired_episode_count)))
+            .await?
+            .check()?;
+        let rows: Vec<TitleRow> = response.take(0)?;
+        Ok(!rows.is_empty())
+    }
+
     pub async fn get_title(&self, id: &str) -> StoreResult<Option<Title>> {
         let mut response = self
             .db

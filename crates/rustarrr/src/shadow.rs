@@ -8,7 +8,7 @@ use rustarrr_domain::{
 };
 use rustarrr_download::{DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, inspect_torrent_bytes};
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
-use rustarrr_meta::evaluate_aired_guard;
+use rustarrr_meta::{AiredGuardRejection, evaluate_aired_guard};
 use rustarrr_parse::parse_release;
 use rustarrr_policy::{AppDialect, QualityProfile, QualityProfileItem, ReleaseEvaluationInput};
 use rustarrr_store::{
@@ -675,22 +675,27 @@ pub async fn run_shadow_cycle(
             MediaTarget::Episode { id } => ("episode".to_owned(), Some(id.clone())),
         };
 
-        let aired_guard_rejections: Vec<String> =
+        let typed_aired_guard_rejections: Vec<AiredGuardRejection> =
             if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
                 let meta = build_title_metadata(title, title_episodes, started_at.date_naive());
                 let guard = evaluate_aired_guard(&parsed, &meta, None, started_at);
                 if guard.allowed {
                     Vec::new()
                 } else {
-                    guard
-                        .rejections
-                        .into_iter()
-                        .map(|r| format!("aired_guard: {r}"))
-                        .collect()
+                    guard.rejections
                 }
             } else {
                 Vec::new()
             };
+        let aired_guard_rejections: Vec<String> = typed_aired_guard_rejections
+            .iter()
+            .map(|r| format!("aired_guard: {r}"))
+            .collect();
+        let aired_guard_is_genuine_unaired = is_genuine_unaired_guard_rejection(
+            &typed_aired_guard_rejections,
+            title_episodes,
+            started_at.date_naive(),
+        );
 
         let (profile_key, effective_profile) =
             resolve_effective_profile(title, &profiles_by_id, &profiles);
@@ -888,9 +893,7 @@ pub async fn run_shadow_cycle(
                 kind: title.kind,
                 final_accepted,
                 policy_accepted: policy_decision.accepted,
-                aired_guard_rejected: !aired_guard_rejections.is_empty(),
-                aired_guard_episode_already_aired: matched_episode
-                    .is_some_and(|ep| ep.air_date.is_some_and(|d| d <= started_at.date_naive())),
+                aired_guard_is_genuine_unaired,
                 payload_rejected: !payload_rejections.is_empty(),
                 mediaprobe_changed_decision,
                 policy_rejections: &policy_decision.rejections,
@@ -1273,13 +1276,45 @@ fn is_honest_anime_source_rejection(
         && rejections[0] == "quality_not_allowed"
 }
 
+fn is_genuine_unaired_guard_rejection(
+    rejections: &[AiredGuardRejection],
+    episodes: &[Episode],
+    today: chrono::NaiveDate,
+) -> bool {
+    rejections.iter().any(|rej| match rej {
+        AiredGuardRejection::EpisodeNotYetAired { .. }
+        | AiredGuardRejection::EpisodeMissingAirDate { .. }
+        | AiredGuardRejection::SeasonNotFullyAired { .. }
+        | AiredGuardRejection::SeasonNotFound { .. } => true,
+        AiredGuardRejection::EpisodeExceedsAiredCount {
+            season,
+            requested_episode,
+            is_absolute,
+            ..
+        } => {
+            let referenced = if *is_absolute {
+                episodes.iter().find(|ep| {
+                    ep.absolute_number == Some(*requested_episode)
+                        && season.is_none_or(|s| ep.season_number == s)
+                })
+            } else {
+                season.and_then(|s| {
+                    episodes
+                        .iter()
+                        .find(|ep| ep.season_number == s && ep.episode_number == *requested_episode)
+                })
+            };
+            !referenced.is_some_and(|ep| ep.air_date.is_some_and(|d| d <= today))
+        }
+    })
+}
+
 struct DivergenceObservation<'a> {
     parsed: &'a ParsedRelease,
     kind: MediaKind,
     final_accepted: bool,
     policy_accepted: bool,
-    aired_guard_rejected: bool,
-    aired_guard_episode_already_aired: bool,
+    aired_guard_is_genuine_unaired: bool,
     payload_rejected: bool,
     mediaprobe_changed_decision: bool,
     policy_rejections: &'a [String],
@@ -1307,10 +1342,7 @@ fn classify_divergence(
                     DivergenceKind::IntentionalImprovement,
                     Some(ImprovementReason::PayloadRejected),
                 )
-            } else if obs.policy_accepted
-                && obs.aired_guard_rejected
-                && !obs.aired_guard_episode_already_aired
-            {
+            } else if obs.policy_accepted && obs.aired_guard_is_genuine_unaired {
                 (
                     DivergenceKind::AiredGuardRejected,
                     Some(ImprovementReason::AiredGuardRejected),
@@ -1545,50 +1577,4 @@ fn normalize_title_name(raw: &str) -> String {
 
 fn normalize_release_key(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn aired_guard_rejection_on_already_aired_episode_is_regression_not_improvement() {
-        let parsed = parse_release(
-            "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264",
-            MediaKind::Anime,
-        );
-        let (kind, reason) = classify_divergence(&DivergenceObservation {
-            parsed: &parsed,
-            kind: MediaKind::Anime,
-            final_accepted: false,
-            policy_accepted: true,
-            aired_guard_rejected: true,
-            aired_guard_episode_already_aired: true,
-            payload_rejected: false,
-            mediaprobe_changed_decision: false,
-            policy_rejections: &[],
-            score: 100,
-            legacy_action: LegacyAction::Grabbed,
-            legacy_cf_score: Some(100),
-        });
-        assert_eq!(kind, DivergenceKind::LegacyGrabbedRustarrrRejected);
-        assert_eq!(reason, None);
-
-        let (future_kind, future_reason) = classify_divergence(&DivergenceObservation {
-            parsed: &parsed,
-            kind: MediaKind::Anime,
-            final_accepted: false,
-            policy_accepted: true,
-            aired_guard_rejected: true,
-            aired_guard_episode_already_aired: false,
-            payload_rejected: false,
-            mediaprobe_changed_decision: false,
-            policy_rejections: &[],
-            score: 100,
-            legacy_action: LegacyAction::Grabbed,
-            legacy_cf_score: Some(100),
-        });
-        assert_eq!(future_kind, DivergenceKind::AiredGuardRejected);
-        assert_eq!(future_reason, Some(ImprovementReason::AiredGuardRejected));
-    }
 }

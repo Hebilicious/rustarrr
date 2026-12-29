@@ -1453,7 +1453,7 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
 
 #[tokio::test]
 async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_scheduler() {
-    use chrono::NaiveDate;
+    use chrono::Duration as ChronoDuration;
     use rustarrr::engines::{
         ReleaseEvalContext, build_scoring_engine_for_profile,
         evaluate_release_for_title_with_context, profile_record_to_effective_profile,
@@ -1469,7 +1469,11 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
 
     let title_id = "sonarr:series:44".to_owned();
     let season_id = "sonarr:season:44:1".to_owned();
-    let now = Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap();
+    let now = Utc::now();
+    let today = now.date_naive();
+    let aired_ep1 = today - ChronoDuration::days(10);
+    let aired_ep2 = today - ChronoDuration::days(3);
+    let future_ep3 = today + ChronoDuration::days(7);
 
     let title = Title {
         id: title_id.clone(),
@@ -1481,9 +1485,9 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
         external_ids: ExternalIds::default(),
         monitored: true,
         profile_id: Some("native-anime".to_owned()),
-        root_path: None,
+        root_path: Some("/media/anime".to_owned()),
         aired_episode_count: Some(1),
-        added_at: Utc.with_ymd_and_hms(2026, 12, 24, 0, 0, 0).unwrap(),
+        added_at: now - ChronoDuration::days(5),
     };
     store.upsert_title(&title).await.expect("upsert title");
     store
@@ -1504,7 +1508,7 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
             episode_number: 1,
             absolute_number: Some(1),
             name: Some("Ep 1".to_owned()),
-            air_date: NaiveDate::from_ymd_opt(2026, 12, 20),
+            air_date: Some(aired_ep1),
             monitored: true,
             canon_status: CanonStatus::Canon,
         },
@@ -1515,7 +1519,7 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
             episode_number: 2,
             absolute_number: Some(2),
             name: Some("Ep 2".to_owned()),
-            air_date: NaiveDate::from_ymd_opt(2026, 12, 26),
+            air_date: Some(aired_ep2),
             monitored: true,
             canon_status: CanonStatus::Canon,
         },
@@ -1526,7 +1530,7 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
             episode_number: 3,
             absolute_number: Some(3),
             name: Some("Ep 3".to_owned()),
-            air_date: NaiveDate::from_ymd_opt(2099, 1, 3),
+            air_date: Some(future_ep3),
             monitored: true,
             canon_status: CanonStatus::Canon,
         },
@@ -1615,22 +1619,22 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
                     title_id: Some(title_id.clone()),
                     episode_id: Some("sonarr:ep:44:2".to_owned()),
                     custom_format_score: None,
-                    occurred_at: Some(Utc.with_ymd_and_hms(2026, 12, 26, 16, 0, 0).unwrap()),
+                    occurred_at: Some(now - ChronoDuration::days(2)),
                     event_id: Some("ev-44-2".to_owned()),
                     size_bytes: Some(700_000_000),
                     indexer_id: Some("idx-1".to_owned()),
                 },
                 LegacyDecision {
                     app: "sonarr".to_owned(),
-                    release_title: "[SubsPlease] Amber Blade S01E03 1080p WEB-DL AAC2.0 H.264"
+                    release_title: "[SubsPlease] Amber Blade S01E02-E03 1080p WEB-DL AAC2.0 H.264"
                         .to_owned(),
                     action: LegacyAction::Grabbed,
                     title_id: Some(title_id.clone()),
-                    episode_id: Some("sonarr:ep:44:3".to_owned()),
+                    episode_id: Some("sonarr:ep:44:2".to_owned()),
                     custom_format_score: None,
-                    occurred_at: Some(Utc.with_ymd_and_hms(2026, 12, 28, 16, 0, 0).unwrap()),
-                    event_id: Some("ev-44-3".to_owned()),
-                    size_bytes: Some(700_000_000),
+                    occurred_at: Some(now - ChronoDuration::days(1)),
+                    event_id: Some("ev-44-mixed".to_owned()),
+                    size_bytes: Some(1_400_000_000),
                     indexer_id: Some("idx-1".to_owned()),
                 },
             ],
@@ -1644,22 +1648,26 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
     let ep2_eval = shadow
         .evaluations
         .iter()
-        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44:2"))
+        .find(|e| e.release_title.contains("S01E02 "))
         .expect("ep2 eval");
     assert!(ep2_eval.rustarrr_accepted);
     assert_eq!(ep2_eval.divergence_kind, DivergenceKind::Match);
 
-    let ep3_eval = shadow
+    let mixed_eval = shadow
         .evaluations
         .iter()
-        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44:3"))
-        .expect("ep3 eval");
-    assert!(!ep3_eval.rustarrr_accepted);
-    assert_eq!(ep3_eval.divergence_kind, DivergenceKind::AiredGuardRejected);
+        .find(|e| e.release_title.contains("S01E02-E03"))
+        .expect("mixed E02-E03 eval");
+    assert!(!mixed_eval.rustarrr_accepted);
+    assert_eq!(
+        mixed_eval.divergence_kind,
+        DivergenceKind::AiredGuardRejected,
+        "mixed aired E02 + future E03 must classify as AiredGuardRejected from typed rejections, not regression"
+    );
     assert_eq!(shadow.total_intentional_improvements, 1);
     assert_eq!(shadow.total_regressions, 0);
 
-    run_aired_episode_check_once(&ctx, NaiveDate::from_ymd_opt(2026, 12, 29).unwrap())
+    run_aired_episode_check_once(&ctx, today)
         .await
         .expect("aired check");
     let persisted = store
@@ -1668,6 +1676,45 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
         .expect("get title")
         .expect("title exists");
     assert_eq!(persisted.aired_episode_count, Some(2));
+
+    let mut edited = persisted.clone();
+    edited.monitored = false;
+    edited.root_path = Some("/media/anime-v2".to_owned());
+    store.upsert_title(&edited).await.expect("concurrent edit");
+    assert!(
+        !store
+            .advance_title_aired_episode_count(&title_id, 1)
+            .await
+            .expect("monotonic lower count"),
+        "advance_title_aired_episode_count must never lower the persisted count"
+    );
+    assert!(
+        store
+            .advance_title_aired_episode_count(&title_id, 3)
+            .await
+            .expect("monotonic higher count")
+    );
+    let after_advance = store
+        .get_title(&title_id)
+        .await
+        .expect("get title after advance")
+        .expect("title exists");
+    assert_eq!(after_advance.aired_episode_count, Some(3));
+    assert!(!after_advance.monitored);
+    assert_eq!(after_advance.root_path.as_deref(), Some("/media/anime-v2"));
+    assert!(
+        !store
+            .advance_title_aired_episode_count("sonarr:series:nonexistent", 5)
+            .await
+            .expect("nonexistent title")
+    );
+    assert!(
+        store
+            .get_title("sonarr:series:nonexistent")
+            .await
+            .expect("get nonexistent")
+            .is_none()
+    );
 
     ctx.shutdown().await;
 }

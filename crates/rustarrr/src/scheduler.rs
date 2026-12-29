@@ -890,7 +890,7 @@ pub async fn run_aired_episode_check_once(
 
     let mut outcome = AiredCheckOutcome::default();
 
-    for mut title in titles {
+    for title in titles {
         if !title.monitored
             || !matches!(title.kind, DomainMediaKind::Series | DomainMediaKind::Anime)
         {
@@ -901,11 +901,11 @@ pub async fn run_aired_episode_check_once(
             .list_episodes_for_title(&title.id)
             .await
             .map_err(|err| err.to_string())?;
-        let refreshed_aired = effective_aired_episode_count(&title, &episodes, today);
-        if refreshed_aired.is_some_and(|n| n > title.aired_episode_count.unwrap_or(0)) {
-            title.aired_episode_count = refreshed_aired;
+        if let Some(refreshed_aired) = effective_aired_episode_count(&title, &episodes, today)
+            && refreshed_aired > title.aired_episode_count.unwrap_or(0)
+        {
             ctx.store()
-                .upsert_title(&title)
+                .advance_title_aired_episode_count(&title.id, refreshed_aired)
                 .await
                 .map_err(|err| err.to_string())?;
         }
