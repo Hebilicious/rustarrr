@@ -10,6 +10,9 @@ use rustarrr::surfaces::cli_options;
 use rustarrr::{AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema};
 
 fn liveness_error(value: &serde_json::Value) -> Option<String> {
+    if !value.is_object() {
+        return Some("malformed health response: expected JSON object".to_owned());
+    }
     let health: HealthGetOutput = match serde_json::from_value(value.clone()) {
         Ok(parsed) => parsed,
         Err(err) => return Some(format!("malformed health response: {err}")),
@@ -195,5 +198,6 @@ mod tests {
         );
         assert!(liveness_error(&json!({ "healthy": false, "issues": null })).is_some());
         assert!(liveness_error(&json!({ "issues": [] })).is_some());
+        assert!(liveness_error(&json!([false, []])).is_some());
     }
 }
