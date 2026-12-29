@@ -1716,5 +1716,93 @@ async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_sch
             .is_none()
     );
 
+    let out_of_order_title_id = "sonarr:series:44b".to_owned();
+    let out_of_order_season_id = "sonarr:season:44b:1".to_owned();
+    store
+        .upsert_title(&Title {
+            id: out_of_order_title_id.clone(),
+            kind: MediaKind::Series,
+            name: "Out Of Order Show".to_owned(),
+            sort_name: "out of order show".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: Some("native-anime".to_owned()),
+            root_path: None,
+            aired_episode_count: None,
+            added_at: now - ChronoDuration::days(5),
+        })
+        .await
+        .expect("upsert out of order title");
+    store
+        .upsert_season(&Season {
+            id: out_of_order_season_id.clone(),
+            title_id: out_of_order_title_id.clone(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("upsert out of order season");
+    for (ep_num, air_date) in [(1u32, future_ep3), (2u32, aired_ep2)] {
+        store
+            .upsert_episode(
+                &out_of_order_season_id,
+                &Episode {
+                    id: format!("sonarr:ep:44b:{ep_num}"),
+                    title_id: out_of_order_title_id.clone(),
+                    season_number: 1,
+                    episode_number: ep_num,
+                    absolute_number: None,
+                    name: Some(format!("Ep {ep_num}")),
+                    air_date: Some(air_date),
+                    monitored: true,
+                    canon_status: CanonStatus::Canon,
+                },
+            )
+            .await
+            .expect("upsert out of order ep");
+    }
+
+    let reg_shadow = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-already-aired-cap-regression".to_owned()),
+            app: ShadowAppScope::Sonarr,
+            use_stored_history: false,
+            legacy_decisions: vec![LegacyDecision {
+                app: "sonarr".to_owned(),
+                release_title: "Out Of Order Show S01E02 1080p WEB-DL AAC2.0 H.264".to_owned(),
+                action: LegacyAction::Grabbed,
+                title_id: Some(out_of_order_title_id.clone()),
+                episode_id: Some("sonarr:ep:44b:2".to_owned()),
+                custom_format_score: None,
+                occurred_at: Some(now - ChronoDuration::days(2)),
+                event_id: Some("ev-44b-2".to_owned()),
+                size_bytes: Some(700_000_000),
+                indexer_id: Some("idx-1".to_owned()),
+            }],
+            now: Some(now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("out-of-order shadow cycle");
+
+    let reg_eval = reg_shadow
+        .evaluations
+        .iter()
+        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44b:2"))
+        .expect("out-of-order ep2 eval");
+    assert!(!reg_eval.rustarrr_accepted);
+    assert_eq!(
+        reg_eval.divergence_kind,
+        DivergenceKind::LegacyGrabbedRustarrrRejected,
+        "aired_guard cap rejection on an already-aired episode with synthesized absolute number must classify as regression"
+    );
+    assert_eq!(reg_shadow.total_intentional_improvements, 0);
+    assert_eq!(reg_shadow.total_regressions, 1);
+
     ctx.shutdown().await;
 }

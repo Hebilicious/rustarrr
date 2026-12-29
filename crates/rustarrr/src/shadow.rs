@@ -8,7 +8,7 @@ use rustarrr_domain::{
 };
 use rustarrr_download::{DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, inspect_torrent_bytes};
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
-use rustarrr_meta::{AiredGuardRejection, evaluate_aired_guard};
+use rustarrr_meta::{AiredGuardRejection, AnimeEpisodeMap, evaluate_aired_guard};
 use rustarrr_parse::parse_release;
 use rustarrr_policy::{AppDialect, QualityProfile, QualityProfileItem, ReleaseEvaluationInput};
 use rustarrr_store::{
@@ -675,27 +675,28 @@ pub async fn run_shadow_cycle(
             MediaTarget::Episode { id } => ("episode".to_owned(), Some(id.clone())),
         };
 
-        let typed_aired_guard_rejections: Vec<AiredGuardRejection> =
+        let (typed_aired_guard_rejections, aired_guard_is_genuine_unaired) =
             if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
                 let meta = build_title_metadata(title, title_episodes, started_at.date_naive());
-                let guard = evaluate_aired_guard(&parsed, &meta, None, started_at);
+                let anime_map = AnimeEpisodeMap::from_title(&meta);
+                let guard = evaluate_aired_guard(&parsed, &meta, Some(&anime_map), started_at);
                 if guard.allowed {
-                    Vec::new()
+                    (Vec::new(), false)
                 } else {
-                    guard.rejections
+                    let is_genuine = is_genuine_unaired_guard_rejection(
+                        &guard.rejections,
+                        &anime_map,
+                        started_at.date_naive(),
+                    );
+                    (guard.rejections, is_genuine)
                 }
             } else {
-                Vec::new()
+                (Vec::new(), false)
             };
         let aired_guard_rejections: Vec<String> = typed_aired_guard_rejections
             .iter()
             .map(|r| format!("aired_guard: {r}"))
             .collect();
-        let aired_guard_is_genuine_unaired = is_genuine_unaired_guard_rejection(
-            &typed_aired_guard_rejections,
-            title_episodes,
-            started_at.date_naive(),
-        );
 
         let (profile_key, effective_profile) =
             resolve_effective_profile(title, &profiles_by_id, &profiles);
@@ -1278,7 +1279,7 @@ fn is_honest_anime_source_rejection(
 
 fn is_genuine_unaired_guard_rejection(
     rejections: &[AiredGuardRejection],
-    episodes: &[Episode],
+    anime_map: &AnimeEpisodeMap,
     today: chrono::NaiveDate,
 ) -> bool {
     rejections.iter().any(|rej| match rej {
@@ -1293,16 +1294,11 @@ fn is_genuine_unaired_guard_rejection(
             ..
         } => {
             let referenced = if *is_absolute {
-                episodes.iter().find(|ep| {
-                    ep.absolute_number == Some(*requested_episode)
-                        && season.is_none_or(|s| ep.season_number == s)
-                })
+                anime_map
+                    .scene_absolute_to_tvdb(*season, *requested_episode)
+                    .or_else(|| anime_map.scene_absolute_to_tvdb(None, *requested_episode))
             } else {
-                season.and_then(|s| {
-                    episodes
-                        .iter()
-                        .find(|ep| ep.season_number == s && ep.episode_number == *requested_episode)
-                })
+                season.and_then(|s| anime_map.scene_seasonal_to_tvdb(s, *requested_episode))
             };
             !referenced.is_some_and(|ep| ep.air_date.is_some_and(|d| d <= today))
         }
