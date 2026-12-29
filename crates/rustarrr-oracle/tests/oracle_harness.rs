@@ -606,6 +606,18 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
     unicode_case.expected.quality.resolution = rustarrr_domain::Resolution::Fhd1080;
     ordinal_cases.push(unicode_case);
 
+    let mut bracket_s2 = ordinal_cases[0].clone();
+    bracket_s2.id = "synthetic-bracket-s2-dash".to_owned();
+    bracket_s2.raw_title = "[Group] Show (S2 - 05 [1080p].mkv".to_owned();
+    bracket_s2.expected.title = "Show".to_owned();
+    bracket_s2.expected.season = None;
+    bracket_s2.expected.episodes = Vec::new();
+    bracket_s2.expected.absolute_episodes = vec![5];
+    bracket_s2.expected.release_group = Some("Group".to_owned());
+    bracket_s2.expected.quality.source = QualitySource::Unknown;
+    bracket_s2.expected.quality.resolution = rustarrr_domain::Resolution::Fhd1080;
+    ordinal_cases.push(bracket_s2);
+
     let ordinal_subset = rustarrr_oracle::schema::ParseCorpusFixture {
         provenance: sonarr.provenance.clone(),
         cases: ordinal_cases,
@@ -619,9 +631,9 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
     assert!(
         ordinal_report.intentional_deviations.iter().any(|b| {
             b.kind == rustarrr_oracle::diff::IntentionalDeviationKind::ExplicitSeasonDashEpisode
-                && b.count >= 4
+                && b.count >= 5
         }),
-        "all 4 ordinal season dash fixtures must classify as ExplicitSeasonDashEpisode: {:?}",
+        "all 5 ordinal/named season dash fixtures must classify as ExplicitSeasonDashEpisode: {:?}",
         ordinal_report.intentional_deviations
     );
 }

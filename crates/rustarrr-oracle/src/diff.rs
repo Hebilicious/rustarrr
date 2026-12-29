@@ -986,14 +986,16 @@ fn split_trailing_explicit_season(s: &str) -> Option<(&str, u32)> {
             }
         }
     }
-    let last_word_start = trimmed.rfind([' ', '.', '_', '-']).map_or(0, |idx| idx + 1);
+    let last_word_start = trimmed
+        .rfind([' ', '.', '_', '-', '(', '['])
+        .map_or(0, |idx| idx + 1);
     let last_word = &trimmed[last_word_start..];
     if last_word.len() >= 2
         && last_word.as_bytes()[0].eq_ignore_ascii_case(&b's')
         && let Ok(season) = last_word[1..].parse::<u32>()
         && season > 0
     {
-        let prefix = trimmed[..last_word_start].trim_end_matches([' ', '-', '.', '_']);
+        let prefix = trimmed[..last_word_start].trim_end_matches([' ', '-', '.', '_', '(', '[']);
         if !prefix.is_empty() {
             return Some((prefix, season));
         }
