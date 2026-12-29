@@ -8,6 +8,39 @@ use acid_cat_core::{Outcome, Provider};
 use rustarrr::surfaces::cli_options;
 use rustarrr::{AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema};
 
+fn liveness_error(value: &serde_json::Value) -> Option<String> {
+    if value
+        .get("healthy")
+        .and_then(serde_json::Value::as_bool)
+        .is_none()
+    {
+        return Some("malformed health response".to_owned());
+    }
+    let issues = value
+        .get("issues")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for issue in issues {
+        let component = issue
+            .get("component")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let severity = issue
+            .get("severity")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if component == "event_bus" && severity == "error" {
+            let cause = issue
+                .get("cause")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("event_bus error");
+            return Some(cause.to_owned());
+        }
+    }
+    None
+}
+
 async fn run_healthcheck(api_url: &str) -> i32 {
     let client = match HttpClient::new(api_url.trim()) {
         Ok(client) => client,
@@ -22,11 +55,13 @@ async fn run_healthcheck(api_url: &str) -> i32 {
     )
     .await;
     match result {
-        Ok(Outcome::Value(value)) if value.get("healthy") == Some(&serde_json::json!(true)) => 0,
-        Ok(Outcome::Value(value)) => {
-            eprintln!("healthcheck unhealthy: {value}");
-            1
-        }
+        Ok(Outcome::Value(value)) => match liveness_error(&value) {
+            None => 0,
+            Some(reason) => {
+                eprintln!("healthcheck unhealthy ({reason}): {value}");
+                1
+            }
+        },
         Ok(other) => {
             eprintln!("healthcheck failed: {other:?}");
             1
@@ -145,4 +180,53 @@ async fn main() {
     );
     let code = run_cli_process(app, context, cli_options(), cli_args).await;
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::liveness_error;
+
+    #[test]
+    fn liveness_allows_healthy_and_external_degradations_but_fails_fatal_daemon_errors() {
+        assert_eq!(
+            liveness_error(&json!({ "healthy": true, "issues": [] })),
+            None
+        );
+        assert_eq!(
+            liveness_error(&json!({
+                "healthy": false,
+                "issues": [{
+                    "component": "indexer:prowlarr:indexer:3",
+                    "severity": "warning",
+                    "cause": "HTTP 405"
+                }]
+            })),
+            None
+        );
+        assert_eq!(
+            liveness_error(&json!({
+                "healthy": false,
+                "issues": [{
+                    "component": "indexer:prowlarr:indexer:3",
+                    "severity": "error",
+                    "cause": "circuit tripped after repeated HTTP 405"
+                }]
+            })),
+            None
+        );
+        assert!(
+            liveness_error(&json!({
+                "healthy": false,
+                "issues": [{
+                    "component": "event_bus",
+                    "severity": "error",
+                    "cause": "SurrealDB LIVE SELECT event pump stopped unexpectedly"
+                }]
+            }))
+            .is_some()
+        );
+        assert!(liveness_error(&json!({ "issues": [] })).is_some());
+    }
 }
