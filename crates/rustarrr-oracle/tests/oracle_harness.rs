@@ -581,7 +581,7 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
         "truncated multi-season title must be reported as a title regression"
     );
 
-    let ordinal_cases: Vec<_> = sonarr
+    let mut ordinal_cases: Vec<_> = sonarr
         .cases
         .iter()
         .filter(|c| {
@@ -594,6 +594,18 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
         3,
         "expected all 3 ordinal season dash fixtures in sonarr_parse_corpus.json"
     );
+    let mut unicode_case = ordinal_cases[0].clone();
+    unicode_case.id = "synthetic-unicode-ordinal-season".to_owned();
+    unicode_case.raw_title = "[Group] 作品 2nd Season - 05 [1080p].mkv".to_owned();
+    unicode_case.expected.title = "作品2nd Season".to_owned();
+    unicode_case.expected.season = None;
+    unicode_case.expected.episodes = Vec::new();
+    unicode_case.expected.absolute_episodes = vec![5];
+    unicode_case.expected.release_group = Some("Group".to_owned());
+    unicode_case.expected.quality.source = QualitySource::Unknown;
+    unicode_case.expected.quality.resolution = rustarrr_domain::Resolution::Fhd1080;
+    ordinal_cases.push(unicode_case);
+
     let ordinal_subset = rustarrr_oracle::schema::ParseCorpusFixture {
         provenance: sonarr.provenance.clone(),
         cases: ordinal_cases,
@@ -607,29 +619,9 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
     assert!(
         ordinal_report.intentional_deviations.iter().any(|b| {
             b.kind == rustarrr_oracle::diff::IntentionalDeviationKind::ExplicitSeasonDashEpisode
+                && b.count >= 4
         }),
-        "ordinal season dash fixtures must classify as ExplicitSeasonDashEpisode: {:?}",
+        "all 4 ordinal season dash fixtures must classify as ExplicitSeasonDashEpisode: {:?}",
         ordinal_report.intentional_deviations
-    );
-
-    let mut unicode_case = ordinal_subset.cases[0].clone();
-    unicode_case.id = "synthetic-unicode-ordinal-season".to_owned();
-    unicode_case.raw_title = "[Group] 作品 2nd Season - 05 [1080p].mkv".to_owned();
-    unicode_case.expected.title = "作品2nd Season".to_owned();
-    unicode_case.expected.season = None;
-    unicode_case.expected.episodes = Vec::new();
-    unicode_case.expected.absolute_episodes = vec![5];
-    let unicode_fixture = rustarrr_oracle::schema::ParseCorpusFixture {
-        provenance: sonarr.provenance.clone(),
-        cases: vec![unicode_case],
-    };
-    let unicode_report = diff_corpus(&unicode_fixture, 15, 3, rustarrr_parse::parse_release);
-    assert_eq!(unicode_report.total_cases, 1);
-    assert!(
-        unicode_report.intentional_deviations.iter().any(|b| {
-            b.kind == rustarrr_oracle::diff::IntentionalDeviationKind::ExplicitSeasonDashEpisode
-        }),
-        "Unicode legacy expected title must exercise strip_trailing_explicit_season_marker without panic: {:?}",
-        unicode_report.intentional_deviations
     );
 }

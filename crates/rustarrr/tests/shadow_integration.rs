@@ -1453,8 +1453,6 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
 
 #[tokio::test]
 async fn shadow_maps_ordinal_season_dash_and_skips_unmonitored_feed_episodes() {
-    use chrono::NaiveDate;
-
     let store = Arc::new(Store::connect_memory().await.expect("store"));
     let ctx = AppContext::from_store(Arc::clone(&store), false)
         .await
@@ -1482,54 +1480,52 @@ async fn shadow_maps_ordinal_season_dash_and_skips_unmonitored_feed_episodes() {
         .await
         .expect("upsert title");
 
-    for s in 1..=2u32 {
+    for (s, abs, monitored, date) in [
+        (1u32, 2u32, false, NaiveDate::from_ymd_opt(2020, 1, 15)),
+        (2u32, 14u32, true, NaiveDate::from_ymd_opt(2026, 12, 26)),
+    ] {
         let sid = format!("sonarr:season:46:{s}");
         store
             .upsert_season(&Season {
                 id: sid.clone(),
                 title_id: title_id.clone(),
                 season_number: s,
-                monitored: s == 2,
+                monitored,
             })
             .await
             .expect("upsert season");
+        store
+            .upsert_episode(
+                &sid,
+                &Episode {
+                    id: format!("sonarr:ep:46:s{s:02}e02"),
+                    title_id: title_id.clone(),
+                    season_number: s,
+                    episode_number: 2,
+                    absolute_number: Some(abs),
+                    name: Some(format!("S{s:02}E02")),
+                    air_date: date,
+                    monitored,
+                    canon_status: CanonStatus::Canon,
+                },
+            )
+            .await
+            .expect("upsert episode");
     }
 
-    store
-        .upsert_episode(
-            "sonarr:season:46:1",
-            &Episode {
-                id: "sonarr:ep:46:s01e02".to_owned(),
-                title_id: title_id.clone(),
-                season_number: 1,
-                episode_number: 2,
-                absolute_number: Some(2),
-                name: Some("Old S01E02".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2020, 1, 15),
-                monitored: false,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("upsert s01e02");
-
-    store
-        .upsert_episode(
-            "sonarr:season:46:2",
-            &Episode {
-                id: "sonarr:ep:46:s02e02".to_owned(),
-                title_id: title_id.clone(),
-                season_number: 2,
-                episode_number: 2,
-                absolute_number: Some(14),
-                name: Some("New S02E02".to_owned()),
-                air_date: NaiveDate::from_ymd_opt(2026, 12, 26),
-                monitored: true,
-                canon_status: CanonStatus::Canon,
-            },
-        )
-        .await
-        .expect("upsert s02e02");
+    let feed = |guid: &str, title: &str, hash: &str, size_bytes: u64| IndexerRelease {
+        guid: guid.to_owned(),
+        indexer_id: "idx-nyaa".to_owned(),
+        title: title.to_owned(),
+        download_url: None,
+        magnet_uri: None,
+        info_hash: Some(hash.to_owned()),
+        size_bytes: Some(size_bytes),
+        seeders: Some(20),
+        leechers: Some(1),
+        published_at: Some(now),
+        categories: vec![5070],
+    };
 
     let cycle = run_shadow_cycle(
         &store,
@@ -1539,48 +1535,24 @@ async fn shadow_maps_ordinal_season_dash_and_skips_unmonitored_feed_episodes() {
             app: ShadowAppScope::Sonarr,
             use_stored_history: false,
             feed_releases: vec![
-                IndexerRelease {
-                    guid: "feed-s02e02".to_owned(),
-                    indexer_id: "idx-nyaa".to_owned(),
-                    title: "[Erai-raws] Crimson Knight 2nd Season - 02 [1080p CR WEBRip HEVC AAC][MultiSub][04E0A5C9]"
-                        .to_owned(),
-                    download_url: None,
-                    magnet_uri: None,
-                    info_hash: Some("a1b2c3d4".to_owned()),
-                    size_bytes: Some(750_000_000),
-                    seeders: Some(40),
-                    leechers: Some(2),
-                    published_at: Some(now),
-                    categories: vec![5070],
-                },
-                IndexerRelease {
-                    guid: "feed-unmonitored-s01e02".to_owned(),
-                    indexer_id: "idx-nyaa".to_owned(),
-                    title: "[SubsPlease] Crimson Knight S01E02 1080p WEB-DL AAC2.0 H.264"
-                        .to_owned(),
-                    download_url: None,
-                    magnet_uri: None,
-                    info_hash: Some("e5f60708".to_owned()),
-                    size_bytes: Some(750_000_000),
-                    seeders: Some(10),
-                    leechers: Some(1),
-                    published_at: Some(now),
-                    categories: vec![5070],
-                },
-                IndexerRelease {
-                    guid: "feed-unmonitored-rejected-s01e02".to_owned(),
-                    indexer_id: "idx-nyaa".to_owned(),
-                    title: "[ToonsHub] Crimson Knight S01E02 1080p WEB-DL AAC2.0 H.264"
-                        .to_owned(),
-                    download_url: None,
-                    magnet_uri: None,
-                    info_hash: Some("09101112".to_owned()),
-                    size_bytes: Some(760_000_000),
-                    seeders: Some(8),
-                    leechers: Some(1),
-                    published_at: Some(now),
-                    categories: vec![5070],
-                },
+                feed(
+                    "feed-s02e02",
+                    "[Erai-raws] Crimson Knight 2nd Season - 02 [1080p CR WEBRip HEVC AAC][MultiSub][04E0A5C9]",
+                    "a1b2c3d4",
+                    750_000_000,
+                ),
+                feed(
+                    "feed-unmonitored-s01e02",
+                    "[SubsPlease] Crimson Knight S01E02 1080p WEB-DL AAC2.0 H.264",
+                    "e5f60708",
+                    750_000_000,
+                ),
+                feed(
+                    "feed-unmonitored-rejected-s01e02",
+                    "[ToonsHub] Crimson Knight S01E02 1080p WEB-DL AAC2.0 H.264",
+                    "09101112",
+                    760_000_000,
+                ),
             ],
             legacy_decisions: vec![LegacyDecision {
                 app: "sonarr".to_owned(),
