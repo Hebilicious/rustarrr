@@ -624,3 +624,51 @@ proptest! {
         prop_assert_eq!(parsed.languages, vec![audio_lang.to_owned()]);
     }
 }
+
+#[test]
+fn parses_ordinal_and_named_anime_season_dash_episodes() {
+    let bc = parse_release(
+        "[Erai-raws] Black Clover 2nd Season - 13 [1080p CR WEBRip HEVC AAC][MultiSub][04E0A5C9]",
+        MediaKind::Anime,
+    );
+    assert_eq!(bc.title, "Black Clover");
+    assert_eq!(bc.season, Some(2));
+    assert_eq!(bc.seasons, vec![2]);
+    assert_eq!(bc.episodes, vec![13]);
+    assert!(bc.absolute_episodes.is_empty());
+    assert_eq!(bc.release_type, ReleaseType::SingleEpisode);
+    assert_eq!(bc.release_group.as_deref(), Some("Erai-raws"));
+
+    let s2_v2 = parse_release(
+        "[SubsPlease] Frieren S2 - 04v2 (1080p) [ABCD1234].mkv",
+        MediaKind::Anime,
+    );
+    assert_eq!(s2_v2.title, "Frieren");
+    assert_eq!(s2_v2.season, Some(2));
+    assert_eq!(s2_v2.episodes, vec![4]);
+    assert!(s2_v2.absolute_episodes.is_empty());
+    assert!(s2_v2.quality.proper, "v2 anime release must mark proper");
+
+    let multi = parse_release(
+        "[Group] Show Name Season 2 - 01-02 (1080p)",
+        MediaKind::Anime,
+    );
+    assert_eq!(multi.title, "Show Name");
+    assert_eq!(multi.season, Some(2));
+    assert_eq!(multi.episodes, vec![1, 2]);
+    assert_eq!(multi.release_type, ReleaseType::MultiEpisode);
+    assert_eq!(
+        parse_release("Show 2nd Season - 01-120 [1080p]", MediaKind::Anime)
+            .episodes
+            .len(),
+        120
+    );
+
+    let pack = parse_release("Show.Name.S02.1080p.WEB-DL-GRP", MediaKind::Series);
+    assert_eq!(pack.release_type, ReleaseType::SeasonPack);
+    assert_eq!(pack.seasons, vec![2]);
+
+    let multi_pack = parse_release("Show.Name.S01-S02.1080p.BluRay-GRP", MediaKind::Series);
+    assert_eq!(multi_pack.release_type, ReleaseType::SeasonPack);
+    assert_eq!(multi_pack.seasons, vec![1, 2]);
+}

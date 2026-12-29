@@ -580,4 +580,60 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
             .any(|b| b.field == DiffField::Title && b.category == "title_mismatch"),
         "truncated multi-season title must be reported as a title regression"
     );
+
+    let mut ordinal_cases: Vec<_> = sonarr
+        .cases
+        .iter()
+        .filter(|c| {
+            c.raw_title.contains("2nd Season - 12") || c.raw_title.contains("3rd Season - 12")
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        ordinal_cases.len(),
+        3,
+        "expected all 3 ordinal season dash fixtures in sonarr_parse_corpus.json"
+    );
+    let mut unicode_case = ordinal_cases[0].clone();
+    unicode_case.id = "synthetic-unicode-ordinal-season".to_owned();
+    unicode_case.raw_title = "[Group] 作品 2nd Season - 05 [1080p].mkv".to_owned();
+    unicode_case.expected.title = "作品2nd Season".to_owned();
+    unicode_case.expected.season = None;
+    unicode_case.expected.episodes = Vec::new();
+    unicode_case.expected.absolute_episodes = vec![5];
+    unicode_case.expected.release_group = Some("Group".to_owned());
+    unicode_case.expected.quality.source = QualitySource::Unknown;
+    unicode_case.expected.quality.resolution = rustarrr_domain::Resolution::Fhd1080;
+    ordinal_cases.push(unicode_case);
+
+    let mut bracket_s2 = ordinal_cases[0].clone();
+    bracket_s2.id = "synthetic-bracket-s2-dash".to_owned();
+    bracket_s2.raw_title = "[Group] Show (S2 - 05 [1080p].mkv".to_owned();
+    bracket_s2.expected.title = "Show".to_owned();
+    bracket_s2.expected.season = None;
+    bracket_s2.expected.episodes = Vec::new();
+    bracket_s2.expected.absolute_episodes = vec![5];
+    bracket_s2.expected.release_group = Some("Group".to_owned());
+    bracket_s2.expected.quality.source = QualitySource::Unknown;
+    bracket_s2.expected.quality.resolution = rustarrr_domain::Resolution::Fhd1080;
+    ordinal_cases.push(bracket_s2);
+
+    let ordinal_subset = rustarrr_oracle::schema::ParseCorpusFixture {
+        provenance: sonarr.provenance.clone(),
+        cases: ordinal_cases,
+    };
+    let ordinal_report = diff_corpus(&ordinal_subset, 15, 3, rustarrr_parse::parse_release);
+    assert_eq!(
+        ordinal_report.regression_cases, 0,
+        "ordinal season dash fixtures must have zero regressions: {:?}",
+        ordinal_report.top_mismatches
+    );
+    assert!(
+        ordinal_report.intentional_deviations.iter().any(|b| {
+            b.kind == rustarrr_oracle::diff::IntentionalDeviationKind::ExplicitSeasonDashEpisode
+                && b.count >= 5
+        }),
+        "all 5 ordinal/named season dash fixtures must classify as ExplicitSeasonDashEpisode: {:?}",
+        ordinal_report.intentional_deviations
+    );
 }
