@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rustarrr_domain::{
-    Episode, EpisodeMetadata, IndexerRelease, MediaKind, ParsedRelease, PolicyDecision,
-    QualitySource, ReleaseType, Resolution, RuleScore, Season, Title, TitleMetadata,
+    Episode, IndexerRelease, MediaKind, ParsedRelease, PolicyDecision, QualitySource, ReleaseType,
+    Resolution, RuleScore, Season, Title,
 };
 use rustarrr_download::{DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, inspect_torrent_bytes};
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
-use rustarrr_meta::evaluate_aired_guard;
+use rustarrr_meta::{AiredGuardRejection, AnimeEpisodeMap, evaluate_aired_guard};
 use rustarrr_parse::parse_release;
 use rustarrr_policy::{AppDialect, QualityProfile, QualityProfileItem, ReleaseEvaluationInput};
 use rustarrr_store::{
@@ -24,10 +24,11 @@ use url::Url;
 
 use crate::engines::{
     DerivedExistingRelease, EffectiveQualityProfile,
-    build_scoring_engine as build_app_scoring_engine, build_unified_scoring_engine,
-    compute_wanted_seasons, derive_existing_release, derive_existing_release_filename_only,
-    payload_expectation_for_release, profile_record_to_effective_profile,
-    recorded_release_title_for_media_file, select_existing_media_file_for_release,
+    build_scoring_engine as build_app_scoring_engine, build_title_metadata,
+    build_unified_scoring_engine, compute_wanted_seasons, derive_existing_release,
+    derive_existing_release_filename_only, payload_expectation_for_release,
+    profile_record_to_effective_profile, recorded_release_title_for_media_file,
+    select_existing_media_file_for_release,
 };
 use crate::importer::{
     AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex, redact_inline_urls,
@@ -681,21 +682,28 @@ pub async fn run_shadow_cycle(
             MediaTarget::Episode { id } => ("episode".to_owned(), Some(id.clone())),
         };
 
-        let aired_guard_rejections: Vec<String> =
+        let (aired_guard_rejections, aired_guard_is_genuine_unaired) =
             if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
-                let meta = build_title_metadata(title, title_episodes);
-                let guard = evaluate_aired_guard(&parsed, &meta, None, started_at);
+                let meta = build_title_metadata(title, title_episodes, started_at.date_naive());
+                let anime_map = AnimeEpisodeMap::from_title(&meta);
+                let guard = evaluate_aired_guard(&parsed, &meta, Some(&anime_map), started_at);
                 if guard.allowed {
-                    Vec::new()
+                    (Vec::new(), false)
                 } else {
-                    guard
+                    let is_genuine = is_genuine_unaired_guard_rejection(
+                        &guard.rejections,
+                        &anime_map,
+                        started_at.date_naive(),
+                    );
+                    let formatted = guard
                         .rejections
                         .into_iter()
                         .map(|r| format!("aired_guard: {r}"))
-                        .collect()
+                        .collect();
+                    (formatted, is_genuine)
                 }
             } else {
-                Vec::new()
+                (Vec::new(), false)
             };
 
         let (profile_key, effective_profile) =
@@ -894,7 +902,7 @@ pub async fn run_shadow_cycle(
                 kind: title.kind,
                 final_accepted,
                 policy_accepted: policy_decision.accepted,
-                aired_guard_rejected: !aired_guard_rejections.is_empty(),
+                aired_guard_is_genuine_unaired,
                 payload_rejected: !payload_rejections.is_empty(),
                 mediaprobe_changed_decision,
                 policy_rejections: &policy_decision.rejections,
@@ -1277,12 +1285,38 @@ fn is_honest_anime_source_rejection(
         && rejections[0] == "quality_not_allowed"
 }
 
+fn is_genuine_unaired_guard_rejection(
+    rejections: &[AiredGuardRejection],
+    anime_map: &AnimeEpisodeMap,
+    today: chrono::NaiveDate,
+) -> bool {
+    rejections.iter().any(|rej| match rej {
+        AiredGuardRejection::EpisodeNotYetAired { .. }
+        | AiredGuardRejection::EpisodeMissingAirDate { .. }
+        | AiredGuardRejection::SeasonNotFullyAired { .. }
+        | AiredGuardRejection::SeasonNotFound { .. } => true,
+        AiredGuardRejection::EpisodeExceedsAiredCount {
+            season,
+            requested_episode,
+            is_absolute,
+            ..
+        } => {
+            let referenced = if *is_absolute {
+                anime_map.scene_absolute_to_tvdb(*season, *requested_episode)
+            } else {
+                season.and_then(|s| anime_map.scene_seasonal_to_tvdb(s, *requested_episode))
+            };
+            !referenced.is_some_and(|ep| ep.air_date.is_some_and(|d| d <= today))
+        }
+    })
+}
+
 struct DivergenceObservation<'a> {
     parsed: &'a ParsedRelease,
     kind: MediaKind,
     final_accepted: bool,
     policy_accepted: bool,
-    aired_guard_rejected: bool,
+    aired_guard_is_genuine_unaired: bool,
     payload_rejected: bool,
     mediaprobe_changed_decision: bool,
     policy_rejections: &'a [String],
@@ -1310,7 +1344,7 @@ fn classify_divergence(
                     DivergenceKind::IntentionalImprovement,
                     Some(ImprovementReason::PayloadRejected),
                 )
-            } else if obs.policy_accepted && obs.aired_guard_rejected {
+            } else if obs.policy_accepted && obs.aired_guard_is_genuine_unaired {
                 (
                     DivergenceKind::AiredGuardRejected,
                     Some(ImprovementReason::AiredGuardRejected),
@@ -1458,28 +1492,6 @@ fn default_permissive_profile(
             QualityProfileItem::leaf("Bluray-2160p Remux", true),
         ],
         format_scores: BTreeMap::new(),
-    }
-}
-
-fn build_title_metadata(title: &Title, episodes: &[Episode]) -> TitleMetadata {
-    TitleMetadata {
-        kind: title.kind,
-        name: title.name.clone(),
-        year: title.year,
-        aliases: title.aliases.clone(),
-        external_ids: title.external_ids.clone(),
-        aired_episode_count: title.aired_episode_count,
-        episodes: episodes
-            .iter()
-            .map(|ep| EpisodeMetadata {
-                season_number: ep.season_number,
-                episode_number: ep.episode_number,
-                absolute_number: ep.absolute_number,
-                name: ep.name.clone(),
-                air_date: ep.air_date,
-                canon_status: ep.canon_status,
-            })
-            .collect(),
     }
 }
 

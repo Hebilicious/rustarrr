@@ -1588,3 +1588,290 @@ async fn shadow_maps_ordinal_season_dash_and_skips_unmonitored_feed_episodes() {
 
     ctx.shutdown().await;
 }
+
+#[tokio::test]
+async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_scheduler() {
+    use chrono::Duration as ChronoDuration;
+    use rustarrr::engines::{
+        ReleaseEvalContext, build_scoring_engine_for_profile,
+        evaluate_release_for_title_with_context, profile_record_to_effective_profile,
+    };
+    use rustarrr::scheduler::run_aired_episode_check_once;
+    use rustarrr::schema::TitleGetInput;
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx");
+    ctx.seed_native_defaults().await.expect("seed native");
+
+    let title_id = "sonarr:series:44".to_owned();
+    let season_id = "sonarr:season:44:1".to_owned();
+    let now = Utc::now();
+    let today = now.date_naive();
+    let aired_ep1 = today - ChronoDuration::days(10);
+    let aired_ep2 = today - ChronoDuration::days(3);
+    let future_ep3 = today + ChronoDuration::days(7);
+
+    let title = Title {
+        id: title_id.clone(),
+        kind: MediaKind::Anime,
+        name: "Amber Blade".to_owned(),
+        sort_name: "amber blade".to_owned(),
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        monitored: true,
+        profile_id: Some("native-anime".to_owned()),
+        root_path: Some("/media/anime".to_owned()),
+        aired_episode_count: Some(1),
+        added_at: now - ChronoDuration::days(5),
+    };
+    store.upsert_title(&title).await.expect("upsert title");
+    store
+        .upsert_season(&Season {
+            id: season_id.clone(),
+            title_id: title_id.clone(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("upsert season");
+
+    let mut episodes = Vec::new();
+    for (ep_num, air_date) in [(1u32, aired_ep1), (2, aired_ep2), (3, future_ep3)] {
+        let ep = Episode {
+            id: format!("sonarr:ep:44:{ep_num}"),
+            title_id: title_id.clone(),
+            season_number: 1,
+            episode_number: ep_num,
+            absolute_number: Some(ep_num),
+            name: Some(format!("Ep {ep_num}")),
+            air_date: Some(air_date),
+            monitored: true,
+            canon_status: CanonStatus::Canon,
+        };
+        store
+            .upsert_episode(&season_id, &ep)
+            .await
+            .expect("upsert ep");
+        episodes.push(ep);
+    }
+
+    let out_of_order_title_id = "sonarr:series:44b".to_owned();
+    let out_of_order_season_id = "sonarr:season:44b:1".to_owned();
+    store
+        .upsert_title(&Title {
+            id: out_of_order_title_id.clone(),
+            kind: MediaKind::Series,
+            name: "Out Of Order Show".to_owned(),
+            sort_name: "out of order show".to_owned(),
+            year: Some(2026),
+            aliases: Vec::new(),
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: Some("native-anime".to_owned()),
+            root_path: None,
+            aired_episode_count: None,
+            added_at: now - ChronoDuration::days(5),
+        })
+        .await
+        .expect("upsert out of order title");
+    store
+        .upsert_season(&Season {
+            id: out_of_order_season_id.clone(),
+            title_id: out_of_order_title_id.clone(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("upsert out of order season");
+    for (ep_num, air_date) in [(1u32, future_ep3), (2, aired_ep2)] {
+        store
+            .upsert_episode(
+                &out_of_order_season_id,
+                &Episode {
+                    id: format!("sonarr:ep:44b:{ep_num}"),
+                    title_id: out_of_order_title_id.clone(),
+                    season_number: 1,
+                    episode_number: ep_num,
+                    absolute_number: None,
+                    name: Some(format!("Ep {ep_num}")),
+                    air_date: Some(air_date),
+                    monitored: true,
+                    canon_status: CanonStatus::Canon,
+                },
+            )
+            .await
+            .expect("upsert out of order ep");
+    }
+
+    let got = ctx
+        .title_get(TitleGetInput {
+            title_id: title_id.clone(),
+        })
+        .await
+        .expect("title_get");
+    assert_eq!(got.aired_episode_count, Some(2));
+
+    let profiles = store.list_profiles().await.expect("profiles");
+    let rule_packs = store.list_rule_packs().await.expect("rule_packs");
+    let profile_rec = profiles
+        .iter()
+        .find(|p| p.id == "native-anime")
+        .expect("native-anime profile");
+    let profile = profile_record_to_effective_profile(profile_rec, title.kind);
+    let engine =
+        build_scoring_engine_for_profile(&profile, title.kind, &rule_packs).expect("engine");
+    let (_, ep2_live) = evaluate_release_for_title_with_context(
+        &engine,
+        &profile,
+        &title,
+        &episodes,
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264",
+            size_bytes: Some(700_000_000),
+            original_language: None,
+            existing: None,
+            wanted_seasons: &[1],
+        },
+    )
+    .expect("eval ep2");
+    assert!(
+        ep2_live.accepted,
+        "confirmed-aired ep2 must not be blocked by stale aired_episode_count: {:?}",
+        ep2_live.rejections
+    );
+
+    let grab = |event_id: &str, tid: &str, eid: &str, release_title: &str| LegacyDecision {
+        app: "sonarr".to_owned(),
+        release_title: release_title.to_owned(),
+        action: LegacyAction::Grabbed,
+        title_id: Some(tid.to_owned()),
+        episode_id: Some(eid.to_owned()),
+        custom_format_score: None,
+        occurred_at: Some(now - ChronoDuration::days(1)),
+        event_id: Some(event_id.to_owned()),
+        size_bytes: Some(700_000_000),
+        indexer_id: Some("idx-1".to_owned()),
+    };
+
+    let shadow = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-stale-count".to_owned()),
+            app: ShadowAppScope::Sonarr,
+            use_stored_history: false,
+            legacy_decisions: vec![
+                grab(
+                    "ev-44-2",
+                    &title_id,
+                    "sonarr:ep:44:2",
+                    "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264",
+                ),
+                grab(
+                    "ev-44-mixed",
+                    &title_id,
+                    "sonarr:ep:44:2",
+                    "[SubsPlease] Amber Blade S01E02-E03 1080p WEB-DL AAC2.0 H.264",
+                ),
+                grab(
+                    "ev-44b-2",
+                    &out_of_order_title_id,
+                    "sonarr:ep:44b:2",
+                    "Out Of Order Show S01E02 1080p WEB-DL AAC2.0 H.264",
+                ),
+            ],
+            now: Some(now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("shadow cycle");
+
+    let ep2_eval = shadow
+        .evaluations
+        .iter()
+        .find(|e| e.release_title.contains("Amber Blade S01E02 "))
+        .expect("ep2 eval");
+    assert!(ep2_eval.rustarrr_accepted);
+    assert_eq!(ep2_eval.divergence_kind, DivergenceKind::Match);
+
+    let mixed_eval = shadow
+        .evaluations
+        .iter()
+        .find(|e| e.release_title.contains("S01E02-E03"))
+        .expect("mixed E02-E03 eval");
+    assert!(!mixed_eval.rustarrr_accepted);
+    assert_eq!(
+        mixed_eval.divergence_kind,
+        DivergenceKind::AiredGuardRejected
+    );
+
+    let reg_eval = shadow
+        .evaluations
+        .iter()
+        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44b:2"))
+        .expect("out-of-order ep2 eval");
+    assert!(!reg_eval.rustarrr_accepted);
+    assert_eq!(
+        reg_eval.divergence_kind,
+        DivergenceKind::LegacyGrabbedRustarrrRejected
+    );
+    assert_eq!(shadow.total_intentional_improvements, 1);
+    assert_eq!(shadow.total_regressions, 1);
+
+    run_aired_episode_check_once(&ctx, today)
+        .await
+        .expect("aired check");
+    let persisted = store
+        .get_title(&title_id)
+        .await
+        .expect("get title")
+        .expect("title exists");
+    assert_eq!(persisted.aired_episode_count, Some(2));
+
+    let mut edited = persisted.clone();
+    edited.monitored = false;
+    edited.root_path = Some("/media/anime-v2".to_owned());
+    store.upsert_title(&edited).await.expect("concurrent edit");
+    store
+        .advance_title_aired_episode_count(&title_id, 1)
+        .await
+        .expect("lower count ignored");
+    assert_eq!(
+        store
+            .get_title(&title_id)
+            .await
+            .expect("get title")
+            .expect("title exists")
+            .aired_episode_count,
+        Some(2)
+    );
+    store
+        .advance_title_aired_episode_count(&title_id, 3)
+        .await
+        .expect("higher count persisted");
+    let after_advance = store
+        .get_title(&title_id)
+        .await
+        .expect("get title after advance")
+        .expect("title exists");
+    assert_eq!(after_advance.aired_episode_count, Some(3));
+    assert!(!after_advance.monitored);
+    assert_eq!(after_advance.root_path.as_deref(), Some("/media/anime-v2"));
+    store
+        .advance_title_aired_episode_count("sonarr:series:nonexistent", 5)
+        .await
+        .expect("nonexistent title");
+    assert!(
+        store
+            .get_title("sonarr:series:nonexistent")
+            .await
+            .expect("get nonexistent")
+            .is_none()
+    );
+
+    ctx.shutdown().await;
+}
