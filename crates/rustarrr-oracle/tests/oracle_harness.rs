@@ -614,7 +614,7 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
 
     let mut unicode_case = ordinal_subset.cases[0].clone();
     unicode_case.id = "synthetic-unicode-ordinal-season".to_owned();
-    unicode_case.raw_title = "[Group] 作品2nd Season - 05 [1080p].mkv".to_owned();
+    unicode_case.raw_title = "[Group] 作品 2nd Season - 05 [1080p].mkv".to_owned();
     unicode_case.expected.title = "作品2nd Season".to_owned();
     unicode_case.expected.season = None;
     unicode_case.expected.episodes = Vec::new();
@@ -625,4 +625,11 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
     };
     let unicode_report = diff_corpus(&unicode_fixture, 15, 3, rustarrr_parse::parse_release);
     assert_eq!(unicode_report.total_cases, 1);
+    assert!(
+        unicode_report.intentional_deviations.iter().any(|b| {
+            b.kind == rustarrr_oracle::diff::IntentionalDeviationKind::ExplicitSeasonDashEpisode
+        }),
+        "Unicode legacy expected title must exercise strip_trailing_explicit_season_marker without panic: {:?}",
+        unicode_report.intentional_deviations
+    );
 }
