@@ -55,13 +55,13 @@ use crate::engines::{
     DerivedExistingRelease, EffectiveQualityProfile, IndexerRuntime, ReleaseEvalContext,
     build_scoring_engine_for_profile, compute_wanted_seasons, default_native_anime_profile_record,
     default_native_media_profile_record, default_native_rule_packs, default_profile_record,
-    derive_existing_release, enrich_from_metadata_router, evaluate_release_for_title_with_context,
-    external_ids_overlap, external_match_title_id, from_domain_decision,
-    from_domain_download_state, from_domain_episode, from_domain_external_ids,
-    from_domain_health_issue, from_domain_kind, from_domain_media_file, from_domain_protocol,
-    from_domain_subtitle, indexer_record_to_schema, instantiate_indexer_from_record,
-    parse_external_ids_from_title_id, payload_expectation_for_release,
-    profile_record_to_effective_profile, profile_record_to_schema,
+    derive_existing_release, effective_aired_episode_count, enrich_from_metadata_router,
+    evaluate_release_for_title_with_context, external_ids_overlap, external_match_title_id,
+    from_domain_decision, from_domain_download_state, from_domain_episode,
+    from_domain_external_ids, from_domain_health_issue, from_domain_kind, from_domain_media_file,
+    from_domain_protocol, from_domain_subtitle, indexer_record_to_schema,
+    instantiate_indexer_from_record, parse_external_ids_from_title_id,
+    payload_expectation_for_release, profile_record_to_effective_profile, profile_record_to_schema,
     recorded_release_title_for_media_file, resolve_builtin_policy_source, rule_pack_to_schema,
     select_existing_media_file_for_release, to_domain_kind, to_domain_protocol,
     validate_policy_source,
@@ -1551,14 +1551,14 @@ impl AppContext {
             })
             .collect();
 
-        let episodes = self
+        let domain_episodes = self
             .store
             .list_episodes_for_title(&title.id)
             .await
-            .unwrap_or_default()
-            .iter()
-            .map(from_domain_episode)
-            .collect();
+            .unwrap_or_default();
+        let aired_episode_count =
+            effective_aired_episode_count(&title, &domain_episodes, Utc::now().date_naive());
+        let episodes = domain_episodes.iter().map(from_domain_episode).collect();
 
         let file_records = self
             .store
@@ -1623,7 +1623,7 @@ impl AppContext {
             external_ids: from_domain_external_ids(&title.external_ids),
             monitored: title.monitored,
             profile_id: title.profile_id,
-            aired_episode_count: title.aired_episode_count,
+            aired_episode_count,
             seasons,
             episodes,
             files,

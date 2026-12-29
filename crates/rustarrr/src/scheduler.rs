@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 use crate::bus::DomainEvent;
 use crate::engines::{
     DerivedExistingRelease, ReleaseEvalContext, compute_wanted_seasons, derive_existing_release,
-    evaluate_release_for_title_with_context, recorded_release_title_for_media_file,
-    select_existing_media_file_for_release,
+    effective_aired_episode_count, evaluate_release_for_title_with_context,
+    recorded_release_title_for_media_file, select_existing_media_file_for_release,
 };
 use crate::schema::{
     DownloadGrabInput, DownloadReleasesInput, EpisodeAiredPayload, HealthIssue, HealthSeverity,
@@ -890,7 +890,7 @@ pub async fn run_aired_episode_check_once(
 
     let mut outcome = AiredCheckOutcome::default();
 
-    for title in titles {
+    for mut title in titles {
         if !title.monitored
             || !matches!(title.kind, DomainMediaKind::Series | DomainMediaKind::Anime)
         {
@@ -901,6 +901,14 @@ pub async fn run_aired_episode_check_once(
             .list_episodes_for_title(&title.id)
             .await
             .map_err(|err| err.to_string())?;
+        let refreshed_aired = effective_aired_episode_count(&title, &episodes, today);
+        if refreshed_aired.is_some_and(|n| n > title.aired_episode_count.unwrap_or(0)) {
+            title.aired_episode_count = refreshed_aired;
+            ctx.store()
+                .upsert_title(&title)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
         let media_files = ctx
             .store()
             .list_media_files_for_title(&title.id)

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rustarrr_domain::{
-    Episode, EpisodeMetadata, IndexerRelease, MediaKind, ParsedRelease, PolicyDecision,
-    QualitySource, ReleaseType, Resolution, RuleScore, Season, Title, TitleMetadata,
+    Episode, IndexerRelease, MediaKind, ParsedRelease, PolicyDecision, QualitySource, ReleaseType,
+    Resolution, RuleScore, Season, Title,
 };
 use rustarrr_download::{DEFAULT_MIN_LARGE_PACK_VIDEO_BYTES, inspect_torrent_bytes};
 use rustarrr_indexers::{IndexerManager, IndexerOutcome};
@@ -24,10 +24,11 @@ use url::Url;
 
 use crate::engines::{
     DerivedExistingRelease, EffectiveQualityProfile,
-    build_scoring_engine as build_app_scoring_engine, build_unified_scoring_engine,
-    compute_wanted_seasons, derive_existing_release, derive_existing_release_filename_only,
-    payload_expectation_for_release, profile_record_to_effective_profile,
-    recorded_release_title_for_media_file, select_existing_media_file_for_release,
+    build_scoring_engine as build_app_scoring_engine, build_title_metadata,
+    build_unified_scoring_engine, compute_wanted_seasons, derive_existing_release,
+    derive_existing_release_filename_only, payload_expectation_for_release,
+    profile_record_to_effective_profile, recorded_release_title_for_media_file,
+    select_existing_media_file_for_release,
 };
 use crate::importer::{
     AppEndpointConfig, ImportError, fetch_recent_servarr_history, fnv1a_64_hex, redact_inline_urls,
@@ -676,7 +677,7 @@ pub async fn run_shadow_cycle(
 
         let aired_guard_rejections: Vec<String> =
             if matches!(title.kind, MediaKind::Series | MediaKind::Anime) {
-                let meta = build_title_metadata(title, title_episodes);
+                let meta = build_title_metadata(title, title_episodes, started_at.date_naive());
                 let guard = evaluate_aired_guard(&parsed, &meta, None, started_at);
                 if guard.allowed {
                     Vec::new()
@@ -888,6 +889,8 @@ pub async fn run_shadow_cycle(
                 final_accepted,
                 policy_accepted: policy_decision.accepted,
                 aired_guard_rejected: !aired_guard_rejections.is_empty(),
+                aired_guard_episode_already_aired: matched_episode
+                    .is_some_and(|ep| ep.air_date.is_some_and(|d| d <= started_at.date_naive())),
                 payload_rejected: !payload_rejections.is_empty(),
                 mediaprobe_changed_decision,
                 policy_rejections: &policy_decision.rejections,
@@ -1276,6 +1279,7 @@ struct DivergenceObservation<'a> {
     final_accepted: bool,
     policy_accepted: bool,
     aired_guard_rejected: bool,
+    aired_guard_episode_already_aired: bool,
     payload_rejected: bool,
     mediaprobe_changed_decision: bool,
     policy_rejections: &'a [String],
@@ -1303,7 +1307,10 @@ fn classify_divergence(
                     DivergenceKind::IntentionalImprovement,
                     Some(ImprovementReason::PayloadRejected),
                 )
-            } else if obs.policy_accepted && obs.aired_guard_rejected {
+            } else if obs.policy_accepted
+                && obs.aired_guard_rejected
+                && !obs.aired_guard_episode_already_aired
+            {
                 (
                     DivergenceKind::AiredGuardRejected,
                     Some(ImprovementReason::AiredGuardRejected),
@@ -1454,28 +1461,6 @@ fn default_permissive_profile(
     }
 }
 
-fn build_title_metadata(title: &Title, episodes: &[Episode]) -> TitleMetadata {
-    TitleMetadata {
-        kind: title.kind,
-        name: title.name.clone(),
-        year: title.year,
-        aliases: title.aliases.clone(),
-        external_ids: title.external_ids.clone(),
-        aired_episode_count: title.aired_episode_count,
-        episodes: episodes
-            .iter()
-            .map(|ep| EpisodeMetadata {
-                season_number: ep.season_number,
-                episode_number: ep.episode_number,
-                absolute_number: ep.absolute_number,
-                name: ep.name.clone(),
-                air_date: ep.air_date,
-                canon_status: ep.canon_status,
-            })
-            .collect(),
-    }
-}
-
 pub(crate) fn match_release_to_title<'a>(
     release_title: &str,
     titles: &'a [Title],
@@ -1560,4 +1545,50 @@ fn normalize_title_name(raw: &str) -> String {
 
 fn normalize_release_key(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aired_guard_rejection_on_already_aired_episode_is_regression_not_improvement() {
+        let parsed = parse_release(
+            "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264",
+            MediaKind::Anime,
+        );
+        let (kind, reason) = classify_divergence(&DivergenceObservation {
+            parsed: &parsed,
+            kind: MediaKind::Anime,
+            final_accepted: false,
+            policy_accepted: true,
+            aired_guard_rejected: true,
+            aired_guard_episode_already_aired: true,
+            payload_rejected: false,
+            mediaprobe_changed_decision: false,
+            policy_rejections: &[],
+            score: 100,
+            legacy_action: LegacyAction::Grabbed,
+            legacy_cf_score: Some(100),
+        });
+        assert_eq!(kind, DivergenceKind::LegacyGrabbedRustarrrRejected);
+        assert_eq!(reason, None);
+
+        let (future_kind, future_reason) = classify_divergence(&DivergenceObservation {
+            parsed: &parsed,
+            kind: MediaKind::Anime,
+            final_accepted: false,
+            policy_accepted: true,
+            aired_guard_rejected: true,
+            aired_guard_episode_already_aired: false,
+            payload_rejected: false,
+            mediaprobe_changed_decision: false,
+            policy_rejections: &[],
+            score: 100,
+            legacy_action: LegacyAction::Grabbed,
+            legacy_cf_score: Some(100),
+        });
+        assert_eq!(future_kind, DivergenceKind::AiredGuardRejected);
+        assert_eq!(future_reason, Some(ImprovementReason::AiredGuardRejected));
+    }
 }

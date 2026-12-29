@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use rustarrr_domain::{
     AudioStreamInfo, CanonStatus as DomainCanonStatus, DownloadProtocol as DomainProtocol,
     DownloadState as DomainDownloadState, Episode, EpisodeMetadata, ExtensionError,
@@ -1252,6 +1252,51 @@ pub struct ReleaseEvalContext<'a> {
     pub wanted_seasons: &'a [u32],
 }
 
+pub fn effective_aired_episode_count(
+    title: &Title,
+    episodes: &[Episode],
+    today: NaiveDate,
+) -> Option<u32> {
+    if !episodes.iter().any(|ep| ep.season_number > 0) {
+        return title.aired_episode_count;
+    }
+    let computed = episodes
+        .iter()
+        .filter(|ep| ep.season_number > 0 && ep.air_date.is_some_and(|d| d <= today))
+        .count() as u32;
+    Some(
+        title
+            .aired_episode_count
+            .map_or(computed, |stored| stored.max(computed)),
+    )
+}
+
+pub fn build_title_metadata(
+    title: &Title,
+    episodes: &[Episode],
+    today: NaiveDate,
+) -> TitleMetadata {
+    TitleMetadata {
+        name: title.name.clone(),
+        kind: title.kind,
+        year: title.year,
+        aliases: title.aliases.clone(),
+        external_ids: title.external_ids.clone(),
+        aired_episode_count: effective_aired_episode_count(title, episodes, today),
+        episodes: episodes
+            .iter()
+            .map(|ep| EpisodeMetadata {
+                season_number: ep.season_number,
+                episode_number: ep.episode_number,
+                absolute_number: ep.absolute_number,
+                name: ep.name.clone(),
+                air_date: ep.air_date,
+                canon_status: ep.canon_status,
+            })
+            .collect(),
+    }
+}
+
 pub fn evaluate_release_for_title_with_context(
     engine: &ScoringEngine,
     profile: &EffectiveQualityProfile,
@@ -1278,26 +1323,9 @@ pub fn evaluate_release_for_title_with_context(
     if matches!(title.kind, DomainMediaKind::Series | DomainMediaKind::Anime)
         && (title.aired_episode_count.is_some() || !episodes.is_empty())
     {
-        let meta = TitleMetadata {
-            name: title.name.clone(),
-            kind: title.kind,
-            year: title.year,
-            aliases: title.aliases.clone(),
-            external_ids: title.external_ids.clone(),
-            aired_episode_count: title.aired_episode_count,
-            episodes: episodes
-                .iter()
-                .map(|ep| EpisodeMetadata {
-                    season_number: ep.season_number,
-                    episode_number: ep.episode_number,
-                    absolute_number: ep.absolute_number,
-                    name: ep.name.clone(),
-                    air_date: ep.air_date,
-                    canon_status: ep.canon_status,
-                })
-                .collect(),
-        };
-        let guard = evaluate_aired_guard(&parsed, &meta, None, Utc::now());
+        let now = Utc::now();
+        let meta = build_title_metadata(title, episodes, now.date_naive());
+        let guard = evaluate_aired_guard(&parsed, &meta, None, now);
         if !guard.allowed {
             decision.accepted = false;
             for rej in guard.rejections {

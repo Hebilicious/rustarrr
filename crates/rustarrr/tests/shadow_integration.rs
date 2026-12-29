@@ -1450,3 +1450,224 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
 
     ctx.shutdown().await;
 }
+
+#[tokio::test]
+async fn stale_aired_episode_count_advances_across_live_shadow_title_get_and_scheduler() {
+    use chrono::NaiveDate;
+    use rustarrr::engines::{
+        ReleaseEvalContext, build_scoring_engine_for_profile,
+        evaluate_release_for_title_with_context, profile_record_to_effective_profile,
+    };
+    use rustarrr::scheduler::run_aired_episode_check_once;
+    use rustarrr::schema::TitleGetInput;
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx");
+    ctx.seed_native_defaults().await.expect("seed native");
+
+    let title_id = "sonarr:series:44".to_owned();
+    let season_id = "sonarr:season:44:1".to_owned();
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap();
+
+    let title = Title {
+        id: title_id.clone(),
+        kind: MediaKind::Anime,
+        name: "Amber Blade".to_owned(),
+        sort_name: "amber blade".to_owned(),
+        year: Some(2026),
+        aliases: Vec::new(),
+        external_ids: ExternalIds::default(),
+        monitored: true,
+        profile_id: Some("native-anime".to_owned()),
+        root_path: None,
+        aired_episode_count: Some(1),
+        added_at: Utc.with_ymd_and_hms(2026, 12, 24, 0, 0, 0).unwrap(),
+    };
+    store.upsert_title(&title).await.expect("upsert title");
+    store
+        .upsert_season(&Season {
+            id: season_id.clone(),
+            title_id: title_id.clone(),
+            season_number: 1,
+            monitored: true,
+        })
+        .await
+        .expect("upsert season");
+
+    let episodes = vec![
+        Episode {
+            id: "sonarr:ep:44:1".to_owned(),
+            title_id: title_id.clone(),
+            season_number: 1,
+            episode_number: 1,
+            absolute_number: Some(1),
+            name: Some("Ep 1".to_owned()),
+            air_date: NaiveDate::from_ymd_opt(2026, 12, 20),
+            monitored: true,
+            canon_status: CanonStatus::Canon,
+        },
+        Episode {
+            id: "sonarr:ep:44:2".to_owned(),
+            title_id: title_id.clone(),
+            season_number: 1,
+            episode_number: 2,
+            absolute_number: Some(2),
+            name: Some("Ep 2".to_owned()),
+            air_date: NaiveDate::from_ymd_opt(2026, 12, 26),
+            monitored: true,
+            canon_status: CanonStatus::Canon,
+        },
+        Episode {
+            id: "sonarr:ep:44:3".to_owned(),
+            title_id: title_id.clone(),
+            season_number: 1,
+            episode_number: 3,
+            absolute_number: Some(3),
+            name: Some("Ep 3".to_owned()),
+            air_date: NaiveDate::from_ymd_opt(2099, 1, 3),
+            monitored: true,
+            canon_status: CanonStatus::Canon,
+        },
+    ];
+    for ep in &episodes {
+        store
+            .upsert_episode(&season_id, ep)
+            .await
+            .expect("upsert ep");
+    }
+
+    let got = ctx
+        .title_get(TitleGetInput {
+            title_id: title_id.clone(),
+        })
+        .await
+        .expect("title_get");
+    assert_eq!(got.aired_episode_count, Some(2));
+
+    let profiles = store.list_profiles().await.expect("profiles");
+    let rule_packs = store.list_rule_packs().await.expect("rule_packs");
+    let profile_rec = profiles
+        .iter()
+        .find(|p| p.id == "native-anime")
+        .expect("native-anime profile");
+    let profile = profile_record_to_effective_profile(profile_rec, title.kind);
+    let engine =
+        build_scoring_engine_for_profile(&profile, title.kind, &rule_packs).expect("engine");
+    let (_, ep2_live) = evaluate_release_for_title_with_context(
+        &engine,
+        &profile,
+        &title,
+        &episodes,
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264",
+            size_bytes: Some(700_000_000),
+            original_language: None,
+            existing: None,
+            wanted_seasons: &[1],
+        },
+    )
+    .expect("eval ep2");
+    assert!(
+        ep2_live.accepted,
+        "confirmed-aired ep2 must not be blocked by stale aired_episode_count: {:?}",
+        ep2_live.rejections
+    );
+
+    let (_, ep3_live) = evaluate_release_for_title_with_context(
+        &engine,
+        &profile,
+        &title,
+        &episodes,
+        &ReleaseEvalContext {
+            release_title: "[SubsPlease] Amber Blade S01E03 1080p WEB-DL AAC2.0 H.264",
+            size_bytes: Some(700_000_000),
+            original_language: None,
+            existing: None,
+            wanted_seasons: &[1],
+        },
+    )
+    .expect("eval ep3");
+    assert!(!ep3_live.accepted);
+    assert!(
+        ep3_live
+            .rejections
+            .iter()
+            .any(|r| r.starts_with("aired_guard:")),
+        "future ep3 must still be rejected by aired_guard: {:?}",
+        ep3_live.rejections
+    );
+
+    let shadow = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-stale-count".to_owned()),
+            app: ShadowAppScope::Sonarr,
+            use_stored_history: false,
+            legacy_decisions: vec![
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Amber Blade S01E02 1080p WEB-DL AAC2.0 H.264"
+                        .to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some(title_id.clone()),
+                    episode_id: Some("sonarr:ep:44:2".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(Utc.with_ymd_and_hms(2026, 12, 26, 16, 0, 0).unwrap()),
+                    event_id: Some("ev-44-2".to_owned()),
+                    size_bytes: Some(700_000_000),
+                    indexer_id: Some("idx-1".to_owned()),
+                },
+                LegacyDecision {
+                    app: "sonarr".to_owned(),
+                    release_title: "[SubsPlease] Amber Blade S01E03 1080p WEB-DL AAC2.0 H.264"
+                        .to_owned(),
+                    action: LegacyAction::Grabbed,
+                    title_id: Some(title_id.clone()),
+                    episode_id: Some("sonarr:ep:44:3".to_owned()),
+                    custom_format_score: None,
+                    occurred_at: Some(Utc.with_ymd_and_hms(2026, 12, 28, 16, 0, 0).unwrap()),
+                    event_id: Some("ev-44-3".to_owned()),
+                    size_bytes: Some(700_000_000),
+                    indexer_id: Some("idx-1".to_owned()),
+                },
+            ],
+            now: Some(now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("shadow cycle");
+
+    let ep2_eval = shadow
+        .evaluations
+        .iter()
+        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44:2"))
+        .expect("ep2 eval");
+    assert!(ep2_eval.rustarrr_accepted);
+    assert_eq!(ep2_eval.divergence_kind, DivergenceKind::Match);
+
+    let ep3_eval = shadow
+        .evaluations
+        .iter()
+        .find(|e| e.target_id.as_deref() == Some("sonarr:ep:44:3"))
+        .expect("ep3 eval");
+    assert!(!ep3_eval.rustarrr_accepted);
+    assert_eq!(ep3_eval.divergence_kind, DivergenceKind::AiredGuardRejected);
+    assert_eq!(shadow.total_intentional_improvements, 1);
+    assert_eq!(shadow.total_regressions, 0);
+
+    run_aired_episode_check_once(&ctx, NaiveDate::from_ymd_opt(2026, 12, 29).unwrap())
+        .await
+        .expect("aired check");
+    let persisted = store
+        .get_title(&title_id)
+        .await
+        .expect("get title")
+        .expect("title exists");
+    assert_eq!(persisted.aired_episode_count, Some(2));
+
+    ctx.shutdown().await;
+}
