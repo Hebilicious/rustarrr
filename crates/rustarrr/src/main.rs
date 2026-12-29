@@ -5,8 +5,25 @@ use std::time::Duration;
 use acid_cat_core::cli::run_cli_process;
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{Outcome, Provider};
+use rustarrr::schema::{HealthGetOutput, HealthSeverity};
 use rustarrr::surfaces::cli_options;
 use rustarrr::{AppContext, RustarrrConfig, build_app, build_forwarded_app, render_config_schema};
+
+fn liveness_error(value: &serde_json::Value) -> Option<String> {
+    if !value.is_object() {
+        return Some("malformed health response: expected JSON object".to_owned());
+    }
+    let health: HealthGetOutput = match serde_json::from_value(value.clone()) {
+        Ok(parsed) => parsed,
+        Err(err) => return Some(format!("malformed health response: {err}")),
+    };
+    for issue in &health.issues {
+        if issue.component == "event_bus" && issue.severity == HealthSeverity::Error {
+            return Some(issue.cause.clone());
+        }
+    }
+    None
+}
 
 async fn run_healthcheck(api_url: &str) -> i32 {
     let client = match HttpClient::new(api_url.trim()) {
@@ -22,11 +39,13 @@ async fn run_healthcheck(api_url: &str) -> i32 {
     )
     .await;
     match result {
-        Ok(Outcome::Value(value)) if value.get("healthy") == Some(&serde_json::json!(true)) => 0,
-        Ok(Outcome::Value(value)) => {
-            eprintln!("healthcheck unhealthy: {value}");
-            1
-        }
+        Ok(Outcome::Value(value)) => match liveness_error(&value) {
+            None => 0,
+            Some(reason) => {
+                eprintln!("healthcheck unhealthy ({reason}): {value}");
+                1
+            }
+        },
         Ok(other) => {
             eprintln!("healthcheck failed: {other:?}");
             1
@@ -145,4 +164,40 @@ async fn main() {
     );
     let code = run_cli_process(app, context, cli_options(), cli_args).await;
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::liveness_error;
+
+    #[test]
+    fn liveness_allows_external_errors_and_rejects_event_bus_errors_and_malformed_payloads() {
+        assert_eq!(
+            liveness_error(&json!({
+                "healthy": false,
+                "issues": [{
+                    "component": "indexer:prowlarr:indexer:3",
+                    "severity": "error",
+                    "cause": "circuit tripped after repeated HTTP 405"
+                }]
+            })),
+            None
+        );
+        assert!(
+            liveness_error(&json!({
+                "healthy": false,
+                "issues": [{
+                    "component": "event_bus",
+                    "severity": "error",
+                    "cause": "SurrealDB LIVE SELECT event pump stopped unexpectedly"
+                }]
+            }))
+            .is_some()
+        );
+        assert!(liveness_error(&json!({ "healthy": false, "issues": null })).is_some());
+        assert!(liveness_error(&json!({ "issues": [] })).is_some());
+        assert!(liveness_error(&json!([false, []])).is_some());
+    }
 }
