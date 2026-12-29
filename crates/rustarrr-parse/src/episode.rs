@@ -56,6 +56,53 @@ static RE_VOL_RANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bvol[\s._-]+(?P<start>\d{1,3})-(?P<end>\d{1,3})\b").unwrap()
 });
 
+fn build_anime_dash_match(
+    caps: &regex::Captures<'_>,
+    m: regex::Match<'_>,
+    season: Option<u32>,
+) -> Option<EpisodeMatch> {
+    let first_ep: u32 = caps["ep"].parse().ok()?;
+    if season.is_some() && (1900..=2099).contains(&first_ep) {
+        return None;
+    }
+    let ver: u8 = caps
+        .name("ver")
+        .and_then(|v| v.as_str().parse().ok())
+        .unwrap_or(1);
+    let mut nums = vec![first_ep];
+    if let Some(end_m) = caps.name("end")
+        && let Ok(end_ep) = end_m.as_str().parse::<u32>()
+        && end_ep > first_ep
+        && end_ep - first_ep <= 200
+    {
+        nums.extend((first_ep + 1)..=end_ep);
+    }
+    let release_type = if nums.len() > 1 {
+        ReleaseType::MultiEpisode
+    } else {
+        ReleaseType::SingleEpisode
+    };
+    let ep_end = caps
+        .name("end")
+        .or_else(|| caps.name("ver"))
+        .or_else(|| caps.name("ep"))
+        .map_or(m.end(), |x| x.end());
+    let (seasons, episodes, absolute_episodes) = match season {
+        Some(s) => (vec![s], nums, Vec::new()),
+        None => (Vec::new(), Vec::new(), nums),
+    };
+    Some(EpisodeMatch {
+        title_end: m.start(),
+        meta_start: ep_end,
+        season,
+        seasons,
+        episodes,
+        absolute_episodes,
+        release_type,
+        anime_version: ver,
+    })
+}
+
 pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch> {
     if let Some(caps) = RE_SXXEXX.captures(body) {
         let m = caps.get(0)?;
@@ -167,40 +214,10 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             .or_else(|| caps.name("s_short"))?
             .as_str();
         let season: u32 = season_str.parse().ok()?;
-        let first_ep: u32 = caps["ep"].parse().ok()?;
-        if season > 0 && !(1900..=2099).contains(&first_ep) {
-            let ver: u8 = caps
-                .name("ver")
-                .and_then(|v| v.as_str().parse().ok())
-                .unwrap_or(1);
-            let mut episodes = vec![first_ep];
-            if let Some(end_m) = caps.name("end")
-                && let Ok(end_ep) = end_m.as_str().parse::<u32>()
-                && end_ep > first_ep
-                && end_ep - first_ep <= 100
-            {
-                episodes.extend((first_ep + 1)..=end_ep);
-            }
-            let release_type = if episodes.len() > 1 {
-                ReleaseType::MultiEpisode
-            } else {
-                ReleaseType::SingleEpisode
-            };
-            let ep_end = caps
-                .name("end")
-                .or_else(|| caps.name("ver"))
-                .or_else(|| caps.name("ep"))
-                .map_or(m.end(), |x| x.end());
-            return Some(EpisodeMatch {
-                title_end: m.start(),
-                meta_start: ep_end,
-                season: Some(season),
-                seasons: vec![season],
-                episodes,
-                absolute_episodes: Vec::new(),
-                release_type,
-                anime_version: ver,
-            });
+        if season > 0
+            && let Some(matched) = build_anime_dash_match(&caps, m, Some(season))
+        {
+            return Some(matched);
         }
     }
 
@@ -231,39 +248,9 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
 
     if let Some(caps) = RE_ANIME_DASH_EP.captures(body) {
         let m = caps.get(0)?;
-        let first_ep: u32 = caps["ep"].parse().ok()?;
-        let ver: u8 = caps
-            .name("ver")
-            .and_then(|v| v.as_str().parse().ok())
-            .unwrap_or(1);
-        let mut abs_eps = vec![first_ep];
-        if let Some(end_m) = caps.name("end")
-            && let Ok(end_ep) = end_m.as_str().parse::<u32>()
-            && end_ep > first_ep
-            && end_ep - first_ep <= 200
-        {
-            abs_eps.extend((first_ep + 1)..=end_ep);
+        if let Some(matched) = build_anime_dash_match(&caps, m, None) {
+            return Some(matched);
         }
-        let release_type = if abs_eps.len() > 1 {
-            ReleaseType::MultiEpisode
-        } else {
-            ReleaseType::SingleEpisode
-        };
-        let ep_end = caps
-            .name("end")
-            .or_else(|| caps.name("ver"))
-            .or_else(|| caps.name("ep"))
-            .map_or(m.end(), |x| x.end());
-        return Some(EpisodeMatch {
-            title_end: m.start(),
-            meta_start: ep_end,
-            season: None,
-            seasons: Vec::new(),
-            episodes: Vec::new(),
-            absolute_episodes: abs_eps,
-            release_type,
-            anime_version: ver,
-        });
     }
 
     if has_leading_group && let Some(caps) = RE_ANIME_SPACE_EP.captures(body) {

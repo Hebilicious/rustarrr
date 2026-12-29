@@ -664,7 +664,7 @@ pub async fn run_shadow_cycle(
         };
 
         if candidate.source == CandidateSource::Feed
-            && legacy.is_none()
+            && legacy.is_none_or(|d| d.action != LegacyAction::Grabbed)
             && matched_episode.is_some_and(|ep| !ep.monitored)
         {
             continue;
@@ -1547,13 +1547,6 @@ pub(crate) fn match_parsed_episode<'a>(
         && let Some(found) = episodes
             .iter()
             .find(|e| e.season_number == season && e.episode_number == ep_num)
-    {
-        return Some(found);
-    }
-    if let (Some(season), Some(&abs)) = (parsed.season, parsed.absolute_episodes.first())
-        && let Some(found) = episodes
-            .iter()
-            .find(|e| e.season_number == season && e.episode_number == abs)
     {
         return Some(found);
     }

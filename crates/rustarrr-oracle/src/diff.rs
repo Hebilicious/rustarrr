@@ -971,23 +971,20 @@ fn oracle_lang_name(tok: &str) -> Option<&'static str> {
 fn strip_trailing_explicit_season_marker(title: &str) -> Option<&str> {
     let trimmed = title.trim();
     if let Some(before) = strip_trailing_legacy_season_fragment(trimmed) {
-        let mut num_end = before.len();
         let lower = before.to_ascii_lowercase();
-        if let Some(stripped) = lower
+        let num_end = lower
             .strip_suffix("st")
             .or_else(|| lower.strip_suffix("nd"))
             .or_else(|| lower.strip_suffix("rd"))
             .or_else(|| lower.strip_suffix("th"))
-        {
-            num_end = stripped.len();
-        }
-        let num_start = before[..num_end]
-            .rfind(|c: char| !c.is_ascii_digit())
-            .map_or(0, |idx| idx + 1);
-        if num_start < num_end && before[num_start..num_end].parse::<u32>().is_ok() {
-            let prefix = before[..num_start].trim_end_matches([' ', '-', '.', '_', '(']);
-            if !prefix.is_empty() {
-                return Some(prefix);
+            .map_or(before.len(), str::len);
+        if before.is_char_boundary(num_end) {
+            let without_digits = before[..num_end].trim_end_matches(|c: char| c.is_ascii_digit());
+            if without_digits.len() < num_end {
+                let prefix = without_digits.trim_end_matches([' ', '-', '.', '_', '(']);
+                if !prefix.is_empty() {
+                    return Some(prefix);
+                }
             }
         }
     }
