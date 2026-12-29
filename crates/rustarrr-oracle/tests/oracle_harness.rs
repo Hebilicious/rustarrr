@@ -580,4 +580,22 @@ fn intentional_deviations_separate_honest_parsing_from_regressions() {
             .any(|b| b.field == DiffField::Title && b.category == "title_mismatch"),
         "truncated multi-season title must be reported as a title regression"
     );
+
+    let real_sonarr = diff_corpus(&sonarr, 15, 3, rustarrr_parse::parse_release);
+    assert!(
+        real_sonarr.intentional_deviations.iter().any(|b| {
+            b.kind == rustarrr_oracle::diff::IntentionalDeviationKind::ExplicitSeasonDashEpisode
+        }),
+        "real parser must classify ordinal season dash episodes as ExplicitSeasonDashEpisode: {:?}",
+        real_sonarr.intentional_deviations
+    );
+    assert!(
+        !real_sonarr.top_mismatches.iter().any(|b| {
+            b.samples.iter().any(|s| {
+                s.raw_title.contains("2nd Season - 12") || s.raw_title.contains("3rd Season - 12")
+            })
+        }),
+        "ordinal season dash episodes must not appear as regressions: {:?}",
+        real_sonarr.top_mismatches
+    );
 }

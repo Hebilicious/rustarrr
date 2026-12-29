@@ -1450,3 +1450,142 @@ async fn shadow_mode_classifies_intentional_improvements_and_batches_evaluations
 
     ctx.shutdown().await;
 }
+
+#[tokio::test]
+async fn shadow_maps_ordinal_season_dash_and_skips_unmonitored_feed_episodes() {
+    use chrono::NaiveDate;
+
+    let store = Arc::new(Store::connect_memory().await.expect("store"));
+    let ctx = AppContext::from_store(Arc::clone(&store), false)
+        .await
+        .expect("ctx");
+    ctx.seed_native_defaults().await.expect("seed native");
+
+    let title_id = "sonarr:series:46".to_owned();
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap();
+
+    store
+        .upsert_title(&Title {
+            id: title_id.clone(),
+            kind: MediaKind::Anime,
+            name: "Crimson Knight".to_owned(),
+            sort_name: "crimson knight".to_owned(),
+            year: Some(2020),
+            aliases: vec!["Crimson Knight 2nd Season".to_owned()],
+            external_ids: ExternalIds::default(),
+            monitored: true,
+            profile_id: Some("native-anime".to_owned()),
+            root_path: None,
+            aired_episode_count: Some(14),
+            added_at: now,
+        })
+        .await
+        .expect("upsert title");
+
+    for s in 1..=2u32 {
+        let sid = format!("sonarr:season:46:{s}");
+        store
+            .upsert_season(&Season {
+                id: sid.clone(),
+                title_id: title_id.clone(),
+                season_number: s,
+                monitored: s == 2,
+            })
+            .await
+            .expect("upsert season");
+    }
+
+    store
+        .upsert_episode(
+            "sonarr:season:46:1",
+            &Episode {
+                id: "sonarr:ep:46:s01e02".to_owned(),
+                title_id: title_id.clone(),
+                season_number: 1,
+                episode_number: 2,
+                absolute_number: Some(2),
+                name: Some("Old S01E02".to_owned()),
+                air_date: NaiveDate::from_ymd_opt(2020, 1, 15),
+                monitored: false,
+                canon_status: CanonStatus::Canon,
+            },
+        )
+        .await
+        .expect("upsert s01e02");
+
+    store
+        .upsert_episode(
+            "sonarr:season:46:2",
+            &Episode {
+                id: "sonarr:ep:46:s02e02".to_owned(),
+                title_id: title_id.clone(),
+                season_number: 2,
+                episode_number: 2,
+                absolute_number: Some(14),
+                name: Some("New S02E02".to_owned()),
+                air_date: NaiveDate::from_ymd_opt(2026, 12, 26),
+                monitored: true,
+                canon_status: CanonStatus::Canon,
+            },
+        )
+        .await
+        .expect("upsert s02e02");
+
+    let cycle = run_shadow_cycle(
+        &store,
+        None,
+        &ShadowCycleConfig {
+            run_id: Some("shadow-ordinal-season".to_owned()),
+            app: ShadowAppScope::Sonarr,
+            use_stored_history: false,
+            feed_releases: vec![
+                IndexerRelease {
+                    guid: "feed-s02e02".to_owned(),
+                    indexer_id: "idx-nyaa".to_owned(),
+                    title: "[Erai-raws] Crimson Knight 2nd Season - 02 [1080p CR WEBRip HEVC AAC][MultiSub][04E0A5C9]"
+                        .to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: Some("a1b2c3d4".to_owned()),
+                    size_bytes: Some(750_000_000),
+                    seeders: Some(40),
+                    leechers: Some(2),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
+                IndexerRelease {
+                    guid: "feed-unmonitored-s01e02".to_owned(),
+                    indexer_id: "idx-nyaa".to_owned(),
+                    title: "[SubsPlease] Crimson Knight S01E02 1080p WEB-DL AAC2.0 H.264"
+                        .to_owned(),
+                    download_url: None,
+                    magnet_uri: None,
+                    info_hash: Some("e5f60708".to_owned()),
+                    size_bytes: Some(750_000_000),
+                    seeders: Some(10),
+                    leechers: Some(1),
+                    published_at: Some(now),
+                    categories: vec![5070],
+                },
+            ],
+            now: Some(now),
+            ..ShadowCycleConfig::default()
+        },
+    )
+    .await
+    .expect("shadow cycle");
+
+    assert_eq!(
+        cycle.evaluations.len(),
+        1,
+        "unmonitored feed episode S01E02 must be skipped: {:?}",
+        cycle.evaluations
+    );
+    assert_eq!(
+        cycle.evaluations[0].target_id.as_deref(),
+        Some("sonarr:ep:46:s02e02"),
+        "2nd Season - 02 must map to S02E02, not S01E02"
+    );
+
+    ctx.shutdown().await;
+}

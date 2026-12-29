@@ -32,6 +32,10 @@ static RE_SEASON_PART: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+static RE_ANIME_SEASON_DASH_EP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?:(?P<ord>\d{1,2})(?:st|nd|rd|th)[\s._]+Season|Season[\s._]+(?P<sn>\d{1,2})|S(?P<s_short>\d{1,2}))\s*-\s+(?P<ep>\d{1,4})(?:v(?P<ver>\d))?(?:-(?P<end>\d{1,4}))?(?:\s*[\[\(]|\s+(?:1080|720|480|2160|x264|x265|hevc|avc|bd|web)|$)").unwrap()
+});
+
 static RE_SEASON_PACK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[\s._\-\(\[])(?:S(?P<s1>\d{1,2})(?:-S?(?P<s1_end>\d{1,2}))?|Season[\s._]+(?P<s2>\d{1,2})(?:-(?P<s2_end>\d{1,2}))?)(?:$|[\s._\-\)\]\(\[])").unwrap()
 });
@@ -153,6 +157,51 @@ pub fn parse_episode(body: &str, has_leading_group: bool) -> Option<EpisodeMatch
             release_type: ReleaseType::Unknown,
             anime_version: 1,
         });
+    }
+
+    if let Some(caps) = RE_ANIME_SEASON_DASH_EP.captures(body) {
+        let m = caps.get(0)?;
+        let season_str = caps
+            .name("ord")
+            .or_else(|| caps.name("sn"))
+            .or_else(|| caps.name("s_short"))?
+            .as_str();
+        let season: u32 = season_str.parse().ok()?;
+        let first_ep: u32 = caps["ep"].parse().ok()?;
+        if season > 0 && !(1900..=2099).contains(&first_ep) {
+            let ver: u8 = caps
+                .name("ver")
+                .and_then(|v| v.as_str().parse().ok())
+                .unwrap_or(1);
+            let mut episodes = vec![first_ep];
+            if let Some(end_m) = caps.name("end")
+                && let Ok(end_ep) = end_m.as_str().parse::<u32>()
+                && end_ep > first_ep
+                && end_ep - first_ep <= 100
+            {
+                episodes.extend((first_ep + 1)..=end_ep);
+            }
+            let release_type = if episodes.len() > 1 {
+                ReleaseType::MultiEpisode
+            } else {
+                ReleaseType::SingleEpisode
+            };
+            let ep_end = caps
+                .name("end")
+                .or_else(|| caps.name("ver"))
+                .or_else(|| caps.name("ep"))
+                .map_or(m.end(), |x| x.end());
+            return Some(EpisodeMatch {
+                title_end: m.start(),
+                meta_start: ep_end,
+                season: Some(season),
+                seasons: vec![season],
+                episodes,
+                absolute_episodes: Vec::new(),
+                release_type,
+                anime_version: ver,
+            });
+        }
     }
 
     if let Some(caps) = RE_SEASON_PACK.captures(body) {
