@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie AS builder
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie AS builder
 
 ARG BUILDARCH
 ARG TARGETARCH
