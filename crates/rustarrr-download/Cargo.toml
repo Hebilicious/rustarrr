@@ -22,7 +22,7 @@ rustarrr-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 url = "2.5.9"
 
 [dev-dependencies]
