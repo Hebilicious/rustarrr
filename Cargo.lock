@@ -1151,13 +1151,9 @@ dependencies = [
 
 [[package]]
 name = "crc-turbo"
-version = "1.13.1"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b973af6315ecc0b0851777bea276f27b8d65c615ab4938047d589f476e45894e"
-dependencies = [
- "digest 0.10.7",
- "spin 0.10.1",
-]
+checksum = "8740aed1f6ea9f1f844b5a7e5fa0f3bb0fe1409a6bf43efa7598533a7724ecef"
 
 [[package]]
 name = "crc32fast"
