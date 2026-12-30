@@ -1,5 +1,13 @@
 # rustarrr
 
+## [0.2.1](https://github.com/Hebilicious/rustarrr/compare/v0.2.0...v0.2.1) (2026-12-30)
+
+### Fixes
+
+- advance effective aired_episode_count with confirmed air dates ([#52](https://github.com/Hebilicious/rustarrr/pull/52), [`b87934b`](https://github.com/Hebilicious/rustarrr/commit/b87934b41a807a34df82628814b2a2017caa1005))
+- extract ordinal and named anime seasons before dash episodes ([#51](https://github.com/Hebilicious/rustarrr/pull/51), [`7b20675`](https://github.com/Hebilicious/rustarrr/commit/7b206756f3a5e4294f5539b9fcd804d7c77b0a0a))
+- keep liveness probe green during external degradations ([#50](https://github.com/Hebilicious/rustarrr/pull/50), [`6f20477`](https://github.com/Hebilicious/rustarrr/commit/6f20477b1ae2c5f285351a0a6f0ef6e83969f566))
+
 ## 0.2.0 (2026-12-25)
 
 ### Features
